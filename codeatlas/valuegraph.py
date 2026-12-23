@@ -174,13 +174,72 @@ def trace_value(snapshot: Any, target: str, *, build_id: Optional[str] = None,
                 if st is not None and st.get("id") not in {x.get("id") for x in states}:
                     states.append(_short_ent(st))
     segments = list((ent or anchor).get("segments") or [])
+    # Byte-range / projection contributors: a composite read state's content
+    # segments name the write state, value token and source byte for each
+    # covered interval.  Resolve them back to the ORIGINAL write operations,
+    # never to the reading instruction.
+    _scope_b = build_id or (state_ent or ent or {}).get("build_id")
+    _scope_f = function or (state_ent or ent or {}).get("function")
+
+    def _find_by_token(kind: str, token: Any) -> Optional[Dict[str, Any]]:
+        if token in (None, ""):
+            return None
+        pool = idx["states"] if kind == "state_version" else idx["values"]
+        for e in pool:
+            if str(e.get("token") or "") != str(token):
+                continue
+            if _scope_b and str(e.get("build_id") or "") != str(_scope_b):
+                continue
+            if _scope_f and str(e.get("function") or "") != str(_scope_f):
+                continue
+            return e
+        return None
+
+    contributors: List[Dict[str, Any]] = []
+    raw_content = ent if state_ent is None else (
+        idx["entities"].get(str(state_ent.get("content_value_id")))
+        if state_ent.get("content_value_id") else None)
+    if raw_content is not None:
+        by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for seg in raw_content.get("segments") or []:
+            if not isinstance(seg, dict):
+                continue
+            ws = str(seg.get("write_state") or "")
+            tok = str(seg.get("source") or "")
+            if not ws:
+                continue
+            key = (ws, tok)
+            item = by_key.get(key)
+            if item is None:
+                st_ent = _find_by_token("state_version", ws)
+                val_ent = _find_by_token("value_version", tok) if tok and tok != "unknown" else None
+                op_id = str(st_ent.get("defined_by_operation") or "") if st_ent is not None else ""
+                op = idx["ops"].get(op_id) if op_id else None
+                item = {
+                    "write_state": ws,
+                    "state_entity": str(st_ent.get("id")) if st_ent is not None else None,
+                    "write_operation_id": op_id or None,
+                    "write_operation": _short_op(op) if op is not None else None,
+                    "value": tok or None,
+                    "value_entity": str(val_ent.get("id")) if val_ent is not None else None,
+                    "ranges": [],
+                }
+                by_key[key] = item
+                contributors.append(item)
+            item["ranges"].append({
+                "start": seg.get("start"), "end": seg.get("end"),
+                "source_byte": seg.get("source_byte"),
+                "store_offset": seg.get("store_offset"),
+                "store_size": seg.get("store_size"),
+                "known_byte": seg.get("known_byte"),
+            })
     return {"found": True, "status": "recorded", "schema": SCHEMA,
             "entity": _short_ent(ent) if ent is not None else None,
             "state": _short_ent(state_ent) if state_ent is not None else None,
             "definitions": definitions, "uses": uses,
             "upstream": upstream, "downstream": downstream,
             "states_containing_value": states,
-            "segments": segments,
+            "segments": segments, "contributors": contributors,
             "note": "沿 DEFINES/USES/FLOWS_TO/CONTENT 追踪同一快照内的值版本；仅覆盖已记录符号路径，绑定/条件见 qualifiers 与 guards。"}
 
 

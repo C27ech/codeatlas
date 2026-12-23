@@ -715,20 +715,226 @@ def _t29(ctx: Any) -> Dict[str, Any]:
                 # results but remain compatible with the same pre-store state.
                 if len(reads) < 2 or any(e.get("intervening_write") for e in writes):
                     errors.append("two_reads 未区分读取结果与存储写入")
-        # Conditional same-location=2 / disjoint=1 branches keyed by an alias
-        # condition are not emitted yet; mark the item partial truthfully.
-        ok_base = not errors
+        # Common storage layer: all same/disjoint/unknown alias rows and the
+        # T32-linked write-direction / entry-exit comparisons.
+        from .storage_model import t29_alias_scenarios
+        table = t29_alias_scenarios()
+        model_ok: Dict[str, bool] = {}
+        # Row 1: overwrite then read, provider must be the actual write.
+        r1 = {a: table[a]["alias_overwrite_read"]["read_p"] for a in ("same", "disjoint", "unknown")}
+        c1 = (r1["same"].get("value") == 2 and r1["same"].get("provider") == "write:q=2"
+              and r1["disjoint"].get("value") == 1 and r1["disjoint"].get("provider") == "write:p=1"
+              and r1["unknown"].get("conditional") is True
+              and {(b["value"], b["provider"]) for b in r1["unknown"].get("branches", [])}
+              == {(2, "write:q=2"), (1, "write:p=1")})
+        model_ok["overwrite"] = c1
+        if not c1:
+            errors.append("公共存储层 row1：同址/分离/未定未分别给出 2(来自 q 写)/1(来自 p 写)/条件分支")
+        # Row 2: historical write direction vs pre-store direction vs entry-exit.
+        r2 = {a: table[a]["prewrite_direction"] for a in ("same", "disjoint", "unknown")}
+        c2 = (r2["same"]["prewrite_delta"] == 7 and r2["disjoint"]["prewrite_delta"] == -2
+              and r2["unknown"]["prewrite_delta"] == [7, -2]
+              and all(x["old_read"].get("value") == 10 and x["exit"].get("value") == 8 for x in r2.values()))
+        model_ok["prewrite_t32"] = c2
+        if not c2:
+            errors.append("公共存储层 row2：写前方向/历史读取/入口出口未按别名条件区分")
+        # Row 3: reread p then +2 -> 101 (alias) / 12 (distinct).
+        r3 = {a: table[a]["reread_plus"]["result"] for a in ("same", "disjoint", "unknown")}
+        c3 = (r3["same"].get("value") == 101 and r3["disjoint"].get("value") == 12
+              and r3["unknown"].get("conditional") is True
+              and {(b["value"], b["provider"]) for b in r3["unknown"].get("branches", [])}
+              == {(101, "write:q=99"), (12, "entry:obj:p:fuel")})
+        model_ok["reread_plus"] = c3
+        if not c3:
+            errors.append("公共存储层 row3：重读+2 未按别名条件给 101/12 并关联提供者")
+        # Row 4: first write proof survives; net change differs by alias.
+        r4 = {a: table[a]["reduce_then_other_write"] for a in ("same", "disjoint", "unknown")}
+        c4 = (r4["same"]["first_write"].get("delta") == -2 and r4["disjoint"]["first_write"].get("delta") == -2
+              and r4["unknown"]["first_write"].get("conditional") is True
+              and [b["delta"] for b in r4["unknown"]["first_write"].get("branches", [])] == [-2, -2]
+              and all(b["provider"] == "write:p=8" for b in r4["unknown"]["first_write"].get("branches", []))
+              and r4["same"]["net"].get("delta") == 89 and r4["disjoint"]["net"].get("delta") == -2
+              and {b["delta"] for b in r4["unknown"]["net"].get("branches", [])} == {89, -2}
+              and all(b["provider"] in ("write:q=99", "write:p=8")
+                      for b in r4["unknown"]["net"].get("branches", [])))
+        model_ok["reduce_then_other"] = c4
+        if not c4:
+            errors.append("公共存储层 row4：首次写入证明/净变化未按别名条件区分")
+        # Frontend bridge is still incomplete: Python snapshot unknown_alias keeps
+        # symbolic p.fuel result and distinct p/q locations; no conditional claims.
+        frontend_bridge_ok = False
+        ok_base = (not errors) and all(model_ok.values())
         detail = (
             f"对象身份/别名写入轨迹={details}；已知别名 q=p 的两次写入落在同一 p:fuel 并保留顺序；"
-            "两次无写读取仍对应同一存储状态（P1 读取结果/存储状态已分离）。"
-            "未完成：两形参可能同址时按别名条件同时给出 2 和 1、已证分离时给 1、每个结果反查到实际提供内容的写入；"
-            "未将该三组约束接入 T32 三基准。因此本项为部分通过。"
+            f"两次无写读取仍对应同一存储状态。公共存储层（storage_model.FieldAliasStore + T32 对照）"
+            f"四行={model_ok}，同址/已证分离/未定分支与实际写提供者均已核对。"
+            "未完成：Python/汇编前端尚未把全部别名证据接入该公共层（Python 未知形参仍返回符号 p.fuel，"
+            "汇编仅传对象/字节证据），快照也未发布带别名条件的返回/claim；因此本项仍为部分通过。"
         )
-        evidence = "固定合成 Tank.observe 输入；对象身份沿用 4583e12 审计后的 object_id；条件别名分支尚待通用别名模型。"
+        evidence = ("公共存储层 FieldAliasStore 提供同址/已证分离/未定三组输入、逐写提供者、写前方向与入口出口对照；"
+                    "T31 生命周期模型使用另一公共存储接口。前端桥接仍是下一批工作。")
         status = "partial" if ok_base else "fail"
         return _item("T29", title, "存储与别名", status, detail, evidence)
     except Exception as error:
         return _item("T29", title, "存储与别名", "fail", f"T29 检查异常：{type(error).__name__}: {error}", "")
+
+
+def _t30_unit5_provenance(snap: Dict[str, Any], arch: str) -> List[str]:
+    """Validate raw-byte providers, relation endpoints and reverse state contributors."""
+    from . import valuegraph
+    prefix = "%s/unit5" % arch
+    errs: List[str] = []
+
+    def err(msg: str) -> None:
+        errs.append("%s %s" % (prefix, msg))
+
+    ents = {e.get("id"): e for e in snap.get("entities") or [] if isinstance(e, dict)}
+    ops = {o.get("id"): o for o in snap.get("operations") or [] if isinstance(o, dict)}
+    rels = [r for r in snap.get("relations") or [] if isinstance(r, dict)]
+    states = [e for e in ents.values() if e.get("kind") == "state_version"
+              and e.get("function") == "unit5" and ":stack:" in str(e.get("location_id") or "")]
+    write_states = sorted([e for e in states if e.get("state_kind") == "write"],
+                          key=lambda e: int(str(e.get("token") or "s0")[1:] or 0))
+    comps = [e for e in states if e.get("state_kind") == "composite"]
+    values = [e for e in ents.values() if e.get("kind") == "value_version"
+              and e.get("function") == "unit5"]
+    recons = [e for e in values if e.get("value_kind") == "memory_reconstruct"]
+    if len(write_states) != 2:
+        err("应有两个原始写入状态，实际 %d" % len(write_states))
+    if len(comps) != 1:
+        err("应有一个合成读取投影状态，实际 %d" % len(comps))
+    if len(recons) != 1:
+        err("应有一个 memory_reconstruct 值，实际 %d" % len(recons))
+    if errs and (len(write_states) != 2 or len(comps) != 1 or len(recons) != 1):
+        return errs
+    first, second = write_states
+    comp, v = comps[0], recons[0]
+    if comp.get("content_value_id") != v.get("id"):
+        err("合成状态内容未指向重组值")
+    if comp.get("defined_by_operation"):
+        err("读取投影状态不应被定义为某个写操作")
+    for st in (first, second):
+        if not st.get("content_value_id") or st.get("content_value_id") not in ents:
+            err("写入状态 %s 缺少内容值" % st.get("token"))
+        if not st.get("defined_by_operation") or st.get("defined_by_operation") not in ops:
+            err("写入状态 %s 未指向真实写操作" % st.get("token"))
+    try:
+        width = int(v.get("width") or 0)
+    except (TypeError, ValueError):
+        width = 0
+    segs = list(v.get("segments") or [])
+    if width != 32 or len(segs) != 4:
+        err("重组值应为 32 位、4 个逐字节区间（实际 width=%s, segments=%d）" % (width, len(segs)))
+    # Coverage: exact contiguous [0,32), no gap/overlap, increasing order.
+    pos = 0
+    for i, seg in enumerate(segs):
+        try:
+            a, b = int(seg.get("start")), int(seg.get("end"))
+        except (TypeError, ValueError):
+            err("段 #%d 起止不是整数" % i); continue
+        if i == 0 and a != 0:
+            err("首段未从位 0 开始")
+        if a != pos or b <= a:
+            err("段 #%d 有缺口/重叠或顺序错误（[%d,%d) 期望起点 %d）" % (i, a, b, pos))
+        if b - a != 8:
+            err("段 #%d 应为单字节 8 位（实际 %d 位）" % (i, b - a))
+        pos = b
+    if pos != width:
+        err("段覆盖到达 %d 位而非宽度 %d" % (pos, width))
+    # Expected providers by absolute byte (p at offset4 width4, q at offset5 width4).
+    expected_provider: List[Tuple[Dict[str, Any], int]] = []
+    for idx in range(4):
+        ab = 4 + idx
+        if 5 <= ab < 9:
+            expected_provider.append((second, ab - 5))
+        else:
+            expected_provider.append((first, ab - 4))
+    sources_seen: List[str] = []
+    for i, seg in enumerate(segs):
+        if i >= 4:
+            break
+        provider, source_byte = expected_provider[i]
+        src = str(seg.get("source") or "")
+        ws = str(seg.get("write_state") or "")
+        if ws != str(provider.get("token")):
+            err("段 #%d 的写入状态应为 %s（实际 %s）" % (i, provider.get("token"), ws))
+        if src != str(provider.get("content_token") or ""):
+            err("段 #%d 的内容来源与提供该字节的写入状态不一致" % i)
+        src_ent = ents.get(str(provider.get("content_value_id")))
+        if src_ent is None or src_ent.get("kind") != "value_version":
+            err("段 #%d 的来源值不存在" % i)
+        else:
+            if src not in [ent.get("token") for ent in values]:
+                err("段 #%d 的来源 token 无法解析为值实体" % i)
+        if seg.get("source_byte") != source_byte:
+            err("段 #%d 的源字节下标应为 %d（实际 %s）" % (i, source_byte, seg.get("source_byte")))
+        try:
+            storesz = int(seg.get("store_size"))
+        except (TypeError, ValueError):
+            storesz = 0
+        if storesz <= 0 or not isinstance(seg.get("source_byte"), int) or not (0 <= int(seg["source_byte"]) < storesz):
+            err("段 #%d 的 store_size/source_byte 超出有效写入范围" % i)
+        if not isinstance(seg.get("store_offset"), int):
+            err("段 #%d 缺少写入偏移" % i)
+        if src and src not in sources_seen:
+            sources_seen.append(src)
+    derived = [str(x) for x in (v.get("derived_from") or [])]
+    expected_sources = [str(first.get("content_value_id")), str(second.get("content_value_id"))]
+    if set(derived) != set(expected_sources):
+        err("derived_from 应恰为两次写入的内容来源 %s（实际 %s）" % (expected_sources, derived))
+    if any(x not in ents for x in derived):
+        err("derived_from 含不存在来源编号")
+    # FLOWS_TO: each content source flows into the reconstruction value.
+    flow_sources = {r.get("source") for r in rels if r.get("type") == "FLOWS_TO" and r.get("target") == v.get("id")}
+    for st in (first, second):
+        cid = st.get("content_value_id")
+        if cid not in flow_sources:
+            err("缺少 %s -> 重组值的 FLOWS_TO 端点" % cid)
+    # STATE_OUT for both original writes, with real op endpoints.
+    for st in (first, second):
+        opid = st.get("defined_by_operation")
+        if not any(r.get("type") == "STATE_OUT" and r.get("target") == st.get("id")
+                   and r.get("source") == opid and r.get("source") in ops for r in rels):
+            err("写入状态 %s 缺少真实 STATE_OUT 端点" % st.get("token"))
+    # STATE_IN: the reading instruction must consume the composite projection.
+    state_in = [r for r in rels if r.get("type") == "STATE_IN" and r.get("target") == comp.get("id")
+                and r.get("source") in ops]
+    if not state_in:
+        err("合成状态缺少来自读取指令的 STATE_IN 端点")
+    elif any(r.get("source") in {first.get("defined_by_operation"), second.get("defined_by_operation")}
+             for r in state_in):
+        err("STATE_IN 错误地指向了原始写入操作而非读取")
+    # State lookup from the composite state must expose the original write ops,
+    # with per-byte ranges covering exactly the loaded bits.
+    tr = valuegraph.trace_value(snap, str(comp.get("id") or ""), direction="up")
+    contribs = tr.get("contributors") or []
+    if not tr.get("found") or not contribs:
+        err("trace_value(合成状态) 未返回 contributors")
+    expected_cover = {str(first.get("token")): set(range(0, 8)),
+                      str(second.get("token")): set(range(8, 32))}
+    cover: Dict[str, set] = {}
+    contrib_by_state = {}
+    for c in contribs:
+        ws = str(c.get("write_state") or "")
+        contrib_by_state[ws] = c
+        opid = c.get("write_operation_id")
+        if not opid or opid not in ops or not isinstance(c.get("write_operation"), dict):
+            err("contributor %s 缺少真实原始写操作" % ws)
+        else:
+            st_ent = next((x for x in (first, second) if x.get("token") == ws), None)
+            if st_ent is not None and opid != st_ent.get("defined_by_operation"):
+                err("contributor %s 的写操作与 STATE_OUT 不一致" % ws)
+        for rng in c.get("ranges") or []:
+            try:
+                cover.setdefault(ws, set()).update(range(int(rng.get("start")), int(rng.get("end"))))
+            except (TypeError, ValueError):
+                pass
+    if cover != expected_cover:
+        err("合成状态 contributors 的字节范围不能精确覆盖两次写入（实际 %s）" % {k: sorted(v)[:1] + sorted(v)[-1:] for k, v in cover.items()})
+    for st in (first, second):
+        if str(st.get("token")) not in contrib_by_state:
+            err("合成状态缺少对写入状态 %s 的反查" % st.get("token"))
+    return errs
 
 
 def _t30(ctx: Any) -> Dict[str, Any]:
@@ -798,15 +1004,7 @@ def _t30(ctx: Any) -> Dict[str, Any]:
                         content_vals = [v for v in g.get("values") or [] if v.get("value") == "513"]
                         if not content_vals:
                             errors.append("%s/unit5 值图未记录重组结果 513" % arch)
-                        comp = [v for v in g.get("values") or [] if v.get("value_kind") == "memory_reconstruct"]
-                        if not comp:
-                            errors.append("%s/unit5 缺少字节重组值节点与来源段" % arch)
-                        else:
-                            segs = comp[0].get("segments") or []
-                            srcs = [x.get("source") for x in segs]
-                            if not (len(segs) == 4 and len(set(srcs)) == 2 and srcs[0] != srcs[1]
-                                    and srcs[1:] == [srcs[1]] * 3 and len(comp[0].get("derived_from") or []) == 2):
-                                errors.append("%s/unit5 字节来源应按地址为 p、q、q、q（实际 %s）" % (arch, srcs))
+                        errors.extend(_t30_unit5_provenance(snap, arch))
                 rows[name] = {"status": ent.get("status"), "result": ent.get("result"),
                               "expected": expected, "summary": summary[:120]}
             results[arch] = rows
@@ -823,8 +1021,123 @@ def _t30(ctx: Any) -> Dict[str, Any]:
         return _item("T30", title, "存储与别名", "fail", f"T30 检查异常：{type(error).__name__}: {error}", "")
 
 
+def _t31(ctx: Any) -> Dict[str, Any]:
+    """T31: synthetic lifecycle/instance/layout isolation through the storage kernel."""
+    title = "同地址复用、多实例与未知布局"
+    try:
+        from .storage_model import LifecycleModel
+        errors: List[str] = []
+        details: Dict[str, Any] = {}
+
+        def need(cond: bool, msg: str) -> None:
+            if not cond:
+                errors.append(msg)
+
+        # 1) Address reuse across lifetimes: B must not inherit A's state/field name.
+        m = LifecycleModel()
+        m.allocate("A", "site:A", 0x1000, layout={"fuel": (0, 4)})
+        m.write("A", 0, 4, 7, op="write:A.fuel=7")
+        ra = m.read("A", 0, 4)
+        m.end_lifetime("A")
+        m.allocate("B", "site:B", 0x1000, layout={"hp": (0, 4)})
+        rb = m.read("B", 0, 4)
+        rb2 = None
+        need(ra.get("value") == 7 and ra.get("status") == "initialized", "A 生命周期内读应得 7")
+        need(rb.get("status") == "uninitialized" and rb.get("value") is None and not rb.get("initialized"),
+             "B 复用同地址首读必须按语言未初始化处理，不能继承 A 的值")
+        resid = rb.get("residual_bytes") or []
+        need(bool(resid) and resid[0].get("residual_byte") == 7
+             and resid[0].get("previous_instance") == "A"
+             and resid[0].get("previous_field") == "fuel"
+             and rb.get("residual_from") == ["A"],
+             "B 首读需明确区分物理残留字节及其旧实例/旧字段")
+        need(rb.get("field") == "hp" and rb.get("business_name") is None and not rb.get("provenance"),
+             "B 首读不得携带 A 的业务字段或状态证明")
+        m.write("B", 0, 4, 9, op="write:B.hp=9")
+        rb2 = m.read("B", 0, 4)
+        need(rb2.get("value") == 9 and rb2.get("initialized") is True
+             and rb2.get("field") == "hp" and rb2.get("business_name") == "hp"
+             and all(p.get("write_op") == "write:B.hp=9" and p.get("instance") == "B"
+                     for p in rb2.get("provenance") or []),
+             "B 自行写入后应只由 B 自己的写提供内容/来源")
+        details["lifetime_reuse"] = {"A_read": ra.get("value"), "B_first": rb.get("status"),
+                                     "residual": rb.get("residual_from"),
+                                     "B_after_write": rb2.get("value")}
+
+        # 2) Two simultaneously live instances at the same allocation site (known distinct addresses).
+        m2 = LifecycleModel()
+        m2.allocate("X", "site:S", 0x2000, layout={"fuel": (0, 4)})
+        m2.allocate("Y", "site:S", 0x2010, layout={"fuel": (0, 4)})
+        m2.write("X", 0, 4, 11, op="write:X.fuel=11")
+        m2.write("Y", 0, 4, 22, op="write:Y.fuel=22")
+        rx, ry = m2.read("X", 0, 4), m2.read("Y", 0, 4)
+        need(rx.get("value") == 11 and ry.get("value") == 22
+             and rx.get("provenance", [{}])[0].get("write_op") == "write:X.fuel=11"
+             and ry.get("provenance", [{}])[0].get("write_op") == "write:Y.fuel=22"
+             and rx.get("provenance", [{}])[0].get("instance") == "X"
+             and ry.get("provenance", [{}])[0].get("instance") == "Y",
+             "同分配点两个同时存活实例应各读回原值并反查各自写入")
+        details["two_instances"] = {"X": rx.get("value"), "Y": ry.get("value")}
+
+        # 3) Indistinguishable instances: only conditional update/read, never one global value.
+        m3 = LifecycleModel()
+        m3.allocate("C", "site:U", 0x3000, layout={"fuel": (0, 4)})
+        m3.allocate("D", "site:U", 0x3010, layout={"fuel": (0, 4)})
+        m3.write("C", 0, 4, 11, op="write:C=11")
+        m3.write("D", 0, 4, 22, op="write:D=22")
+        ambw = m3.ambiguous_write(["C", "D"], 0, 4, 99, op="conditional-write=99")
+        ambr = m3.ambiguous_read(["C", "D"], 0, 4)
+        need(ambw.get("conditional") is True and len(ambw.get("branches") or []) == 2
+             and {b["target"] for b in ambw["branches"]} == {"C", "D"}
+             and ambw.get("value") is None,
+             "实例身份无法区分时不能把更新认作全局唯一结果")
+        need(ambr.get("conditional") is True and len(ambr.get("branches") or []) == 2
+             and {b["value"] for b in ambr["branches"]} == {11, 22},
+             "无法区分实例的读取应保留按对象的条件结果")
+        details["ambiguous"] = {"write_targets": sorted(b["target"] for b in ambw["branches"]),
+                                "read_values": sorted(b["value"] for b in ambr["branches"])}
+
+        # 4) Unknown layout: keep physical offset/width and candidate fields; no business name.
+        m4 = LifecycleModel()
+        m4.allocate("U", "site:L", 0x4000, layout=None,
+                    candidate_layouts=[{"fuel": (0, 4)}, {"hp": (0, 4)}])
+        m4.write("U", 0, 4, 7, op="write:U[+0..4]=7")
+        ru = m4.read("U", 0, 4)
+        need(ru.get("value") == 7 and ru.get("offset") == 0 and ru.get("width") == 4
+             and ru.get("field") is None and ru.get("field_status") == "candidate"
+             and set(ru.get("candidates") or []) == {"fuel", "hp"}
+             and ru.get("business_name") is None
+             and ru.get("provenance", [{}])[0].get("write_op") == "write:U[+0..4]=7",
+             "未知布局必须保留物理偏移/候选字段，不能传播业务名")
+        m4.revoke_layout_mapping("U")
+        ru2 = m4.read("U", 0, 4)
+        need(ru2.get("value") == 7 and ru2.get("field") is None and ru2.get("business_name") is None
+             and set(ru2.get("candidates") or []) == {"fuel", "hp"},
+             "撤销映射后物理偏移/值/候选仍保留，名称不再作为事实")
+        details["unknown_layout"] = {"value": ru.get("value"), "field": ru.get("field"),
+                                     "candidates": ru.get("candidates"), "offset": ru.get("offset")}
+
+        # 5) Incremental rebuild from recorded events reproduces values without stale names.
+        rebuilt = m2.replay(m2.events)
+        rebuilt.write("X", 0, 4, 33, op="write:X=33")
+        rrx, rry = rebuilt.read("X", 0, 4), rebuilt.read("Y", 0, 4)
+        need(rrx.get("value") == 33 and rry.get("value") == 22
+             and rrx.get("field") is None and rry.get("field") is None,
+             "增量重建后值与实例隔离保持，未保留未经证实的业务名")
+        details["replay"] = {"X": rrx.get("value"), "Y": rry.get("value")}
+
+        ok = not errors
+        detail = f"合成生命周期/实例/布局事件：{details}；失败 {errors}。"
+        evidence = ("storage_model.LifecycleModel 用独立语言字节/物理残留字节、allocation_site/lifetime/instance"
+                    "与候选布局表示状态；同址复用首读按语言未初始化处理，同时保留物理残留字节及旧来源，"
+                    "不把旧字段名/状态证明传给新对象；同分配点多实例、身份未定条件更新、未知布局候选与撤销/重建均用合成事件验证。"
+                    "真实前端尚未派发这些生命周期事件。")
+        return _item("T31", title, "存储与别名", "pass" if ok else "fail", detail, evidence)
+    except Exception as error:
+        return _item("T31", title, "存储与别名", "fail", f"T31 检查异常：{type(error).__name__}: {error}", "")
+
+
 _PLACEHOLDERS: List[Tuple[str, str, str, str]] = [
-    ("T31", "同地址复用、多实例与未知布局", "存储与别名", "未实现堆分配/对象生命期/布局模型。"),
     ("T33", "分支合流、循环回边与未解出口", "存储与别名", "未做状态合流/循环回边记录。"),
     ("T34", "私有/原子/易变/设备/故障访问事件", "存储与别名", "未建模并发、原子、设备或故障语义。"),
     ("T35", "Python/C/两架构 O0/O2 跨域共享两倍主题与进位", "共同阅读视图", "跨语言主题与 2^31 边界的共同阅读视图未实现；仅独立数值/状态记录。"),
@@ -844,6 +1157,7 @@ def compute_extended(app: Any, raw: Dict[str, Any], decorated: Dict[str, Any],
                                    ("T28", "宽寄存器部分写入的保留/清零/未知高位来源可区分并逆查定义", "值版本与状态", _t28),
                                    ("T29", "同址/分离/部分重叠别名下写后重读", "存储与别名", _t29),
                                    ("T30", "非对齐小端字节重叠写读 513", "存储与别名", _t30),
+                                   ("T31", "同地址复用、多实例与未知布局", "存储与别名", _t31),
                                    ("T32", "回调干扰下 captured_read / pre_write / entry_exit 三基准", "存储与别名", _t32)]:
         try:
             it = fn(type("_C", (), {"app": app, "raw": raw, "decorated": decorated,

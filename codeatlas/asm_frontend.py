@@ -1666,6 +1666,9 @@ class _Session:
         self._locseq: Dict[str, int] = {}
         self._pending: Dict[str, Any] = {}
         self._active: Optional[Dict[str, Any]] = None
+        # Stable read projections over byte-addressed storage: repeated reads
+        # of the same underlying write coverage reuse one logical state.
+        self._mem_projections: Dict[Any, Tuple[str, str]] = {}
         for i, p in enumerate(self.declared):
             if i >= len(self.arg_regs):
                 break
@@ -2337,15 +2340,18 @@ class _Session:
         if isinstance(base, Addr):
             return Addr(base.offset + offset)
         if isinstance(base, Const):
-            return Addr(base.n + offset)
+            # A numeric base is an absolute address, not an SP-relative stack
+            # offset.  Equal numeric values (e.g. SP+8192 vs constant 8192)
+            # are not provably the same location without a known SP value.
+            raise AsmUnsupported("非栈帧基址 %s（数值 0x%x）上的内存访问未建模：常量基址不能视为 SP 相对栈槽" % (base_name, int(base.n)))
         raise AsmUnsupported("非栈帧基址 %s 上的内存访问未建模" % base_name)
 
     def _mem_load(self, st: _State, addr: Addr, size: int) -> Value:
         off = addr.offset
         out: Optional[Value] = None
         hit_loc: Optional[str] = None
-        byte_content: Optional[str] = None
-        byte_state: Optional[str] = None
+        projection_content: Optional[str] = None
+        projection_state: Optional[str] = None
         # Prefer an exact slot; otherwise find a wider stored value covering it.
         if off in st.mem:
             s, v = st.mem[off]
@@ -2372,27 +2378,12 @@ class _Session:
             cells = [st.mem_bytes.get(off + i) for i in range(size)]
             written = [c for c in cells if c is not None]
             if written:
-                if all(c is not None and c.get("known") and isinstance(c.get("byte"), int) for c in cells):
+                all_known = all(c is not None and c.get("known")
+                                and isinstance(c.get("byte"), int) for c in cells)
+                if all_known:
                     # Little-endian byte reconstruction from the covering writes.
                     n = sum(int(c["byte"]) << (8 * i) for i, c in enumerate(cells))
                     out = _const(n, size * 8)
-                    hit_loc = self._loc_stack(off, size)
-                    if self._tracking(st) and self._active is not None:
-                        segs = []
-                        src_tokens: List[str] = []
-                        for i, c in enumerate(cells):
-                            tok = c.get("content_token") or "unknown"
-                            if tok not in src_tokens:
-                                src_tokens.append(tok)
-                            segs.append({"start": 8 * i, "end": 8 * (i + 1),
-                                         "source": tok, "role": "memory_byte"})
-                        byte_content = self._make_value(
-                            out, "memory_reconstruct", size * 8, segs, st,
-                            op_info=self._active, derived_from=src_tokens,
-                            note="按字节区间重叠后的实际内容重组（小端；来源按字节偏移）")
-                        byte_state = self._make_state(hit_loc, byte_content, "composite", st,
-                                                      op_info=self._active,
-                                                      note="字节范围重组后的合成状态（含各字节内容来源）")
                 else:
                     bad = []
                     for i, c in enumerate(cells):
@@ -2401,19 +2392,70 @@ class _Session:
                         elif not c.get("known"):
                             bad.append("字节%d（%s）" % (off + i, c.get("reason") or "来源未知"))
                     out = Unknown("栈槽 [sp%+d] 部分字节重叠/符号写入后无法完整重组：%s；保留原始写入，不把已写字节当作未初始化" % (off, "、".join(bad[:6])))
+                hit_loc = self._loc_stack(off, size)
+                # Reading is a projection of the byte overlay, never a write to
+                # it.  Build stable segments identifying each byte's write state,
+                # content value, source byte index and target interval.
+                if self._tracking(st) and self._active is not None:
+                    descriptors = tuple(
+                        (off + i,
+                         (c.get("write_state") if c else "unwritten"),
+                         (c.get("content_token") if c else None),
+                         (c.get("source_byte") if c else None),
+                         (bool(c.get("known")) if c else False))
+                        for i, c in enumerate(cells))
+                    pkey = (self.entry, hit_loc, descriptors)
+                    cached = self._mem_projections.get(pkey)
+                    if cached is None:
+                        segs: List[Dict[str, Any]] = []
+                        src_tokens: List[str] = []
+                        for i, c in enumerate(cells):
+                            if c is None:
+                                segs.append({"start": 8 * i, "end": 8 * (i + 1),
+                                             "source": "unknown", "role": "unwritten"})
+                                continue
+                            tok = c.get("content_token") or "unknown"
+                            if tok != "unknown" and tok not in src_tokens:
+                                src_tokens.append(tok)
+                            segs.append({
+                                "start": 8 * i, "end": 8 * (i + 1),
+                                "source": tok, "role": "memory_byte",
+                                "write_state": c.get("write_state"),
+                                "source_byte": c.get("source_byte"),
+                                "store_offset": c.get("store_offset"),
+                                "store_size": c.get("store_size"),
+                                "known_byte": bool(c.get("known")),
+                            })
+                        note = ("按字节区间重叠后的实际内容重组（小端；来源按字节偏移）"
+                                if all_known else
+                                "部分字节已知/符号写入时的读取投影；保留每个字节的写入来源与未知覆盖")
+                        projection_content = self._make_value(
+                            out, "memory_reconstruct", size * 8, segs, st,
+                            op_info=self._active, derived_from=src_tokens, note=note)
+                        # Projection state is not a write: no op_info, so it has
+                        # no STATE_OUT/DEFINES and contributors resolve to writes.
+                        projection_state = self._make_state(
+                            hit_loc, projection_content, "composite", st, op_info=None,
+                            note="字节范围读取投影响应；底层写入状态与字节来源见内容段")
+                        self._mem_projections[pkey] = (projection_content, projection_state)
+                    else:
+                        projection_content, projection_state = cached
             else:
                 out = Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
         if self._tracking(st) and self._active is not None:
             if out is not None:
                 out = _truncate(out, size * 8)
-            if hit_loc is None:
+            if projection_content is not None:
+                content_tok, state_tok = projection_content, projection_state
+            elif hit_loc is None:
                 hit_loc = self._loc_stack(off, size)
                 mv = st.mem_versions.get(off)
                 if mv is not None and mv.get("size") == size:
                     state_tok, content_tok = mv["state"], mv.get("value")
                 else:
-                    # An uninitialised read keeps an explicit unknown entry
-                    # state instead of inventing a stored value.
+                    # Only a genuinely unwritten location establishes an entry
+                    # read state; it must never overwrite an existing narrow
+                    # write state in mem_versions.
                     unk = self._make_value(out, "read_unknown", size * 8,
                                            [{"start": 0, "end": size * 8,
                                              "source": "unknown", "role": "uninitialized"}],
@@ -2421,11 +2463,10 @@ class _Session:
                                            note="栈槽尚未写入，内容未知")
                     state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
                                                  note="未初始化的栈槽状态；内容未知")
-                    st.mem_versions[off] = {"state": state_tok, "size": size, "value": None}
+                    st.mem_versions.setdefault(off, {"state": state_tok, "size": size, "value": None})
                     content_tok = None
             else:
                 mv = st.mem_versions.get(off) or st.mem_versions.get(off if hit_loc == self._loc_stack(off, size) else off)
-                # Find the state version belonging to the covering location.
                 state_tok, content_tok = None, None
                 for _o, cand in st.mem_versions.items():
                     if self._loc_stack(_o, int(cand.get("size", 0))) == hit_loc:
@@ -2434,8 +2475,6 @@ class _Session:
                 if state_tok is None:
                     state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
                                                  note="未记录的栈槽状态；内容未知")
-            if byte_content is not None:
-                content_tok, state_tok = byte_content, byte_state
             self._mem_read_record(st, addr, size, content_tok, state_tok, hit_loc, out)
         if out is not None:
             out = _truncate(out, size * 8)
@@ -2449,8 +2488,8 @@ class _Session:
                 if _o == off:
                     old_state = mv.get("state")
                     break
-        # Drop overlapping slots (conservative: overlapping writes are rare in
-        # clang -O0 output and always same-size in this subset).
+        # Drop overlapping exact slots; the byte overlay below preserves the
+        # actual per-byte coverage and origin identities.
         for o in list(st.mem):
             s, _ = st.mem[o]
             if o < off + size and off < o + s:
@@ -2465,23 +2504,28 @@ class _Session:
             n = int(stored.n) & ((1 << (size * 8)) - 1)
             for i in range(size):
                 st.mem_bytes[off + i] = {"known": True, "byte": (n >> (8 * i)) & 0xFF,
-                                         "store_offset": off, "store_size": size}
+                                         "store_offset": off, "store_size": size,
+                                         "source_byte": i}
         else:
             for i in range(size):
                 st.mem_bytes[off + i] = {"known": False,
                                          "reason": "写入值 %s 不是常量，无法静态拆分字节" % fmt(stored),
-                                         "store_offset": off, "store_size": size}
+                                         "store_offset": off, "store_size": size,
+                                         "source_byte": i}
         st.mem[off] = (size, stored)
         if self._tracking(st) and self._active is not None:
             self._mem_write_record(st, addr, size, stored, old_state, original_value=value)
-            # Remember the content-version token that owns each covered byte.
-            mv = st.mem_versions.get(off)
-            ctoken = (mv or {}).get("value")
-            if ctoken:
-                for i in range(size):
-                    cell = st.mem_bytes.get(off + i)
-                    if cell is not None:
-                        cell["content_token"] = ctoken
+            # Remember the write state, content value and source byte that own
+            # each covered byte.  Equal content values from two writes still
+            # have distinct write states/source indices.
+            mv = st.mem_versions.get(off) or {}
+            ctoken = mv.get("value")
+            stoken = mv.get("state")
+            for i in range(size):
+                cell = st.mem_bytes.get(off + i)
+                if cell is not None:
+                    cell["content_token"] = ctoken
+                    cell["write_state"] = stoken
 
     def _arm_addr_of(self, st: _State, mem_tok: str) -> Tuple[str, int]:
         parsed = _arm_mem(mem_tok)

@@ -644,6 +644,42 @@ class _Analyzer:
             return chosen
         return Val(kind, "if", None, (cond, yes, no))
 
+    def _read_field(self, base: Val, owner: str, field_name: str, display: str,
+                    loc_key: str, state: State, current_fn: str, line: int, col: int,
+                    span: Optional[Dict[str, Any]] = None, record: bool = True) -> Val:
+        """Unified field-read interface for ordinary reads and augmented-assignment LHS.
+
+        Every call produces a fresh value/read result version and read event;
+        reads never reuse a prior result's read identity, while the actual
+        storage state is tracked separately by write events and version scans.
+        """
+        val = self._next_field_val(base, owner, field_name, display, state)
+        state.heap[loc_key] = val
+        state.stale_locs.discard(loc_key)
+        if not record:
+            return val
+        meta = getattr(val, "meta", ())
+        self.session.field_events.append({
+            "kind": "read", "loc_key": loc_key, "display": display,
+            "object_id": str(base.value), "owner_type": owner, "field": field_name,
+            "read_seq": int(meta[3]) if len(meta) > 4 else None,
+            "read_version": int(meta[4]) if len(meta) > 4 else None,
+            "line": line, "col": col, "caller": current_fn,
+            "epoch": int(state.unknown_epoch), "value": val,
+            "path": self._fn_path(current_fn),
+        })
+        self.session.reads.append({
+            "span": span if span is not None else {"start_line": line, "start_col": col,
+                                                   "end_line": line, "end_col": col + 1,
+                                                   "path": self._fn_path(current_fn)},
+            "line": line, "col": col, "caller": current_fn, "entry": self.entry,
+            "loc_key": loc_key, "display": display,
+            "owner_type": owner, "field": field_name,
+            "field_entity": _field_entity(self.program, owner, field_name),
+            "value": str(val), "guards": _guard_strings(state.guards), "value_kind": val.kind,
+        })
+        return val
+
     def eval_attr(self, expr: Expr, state: State, stack: List[str], current_fn: str,
                   record: bool = True) -> Tuple[Val, Dict[str, Any]]:
         base = self.eval_expr(expr.args[0], state, stack, current_fn)
@@ -657,29 +693,9 @@ class _Analyzer:
         loc_key = f"{base.value}:{field_name}"
         # A new read is a new value version even without an intervening write;
         # only identical stable locals are reusable, not ambient storage reads.
-        if record:
-            val = self._next_field_val(base, owner, field_name, display, state)
-            state.heap[loc_key] = val
-            # An explicit read observes the current (possibly externally mutated) value.
-            state.stale_locs.discard(loc_key)
-            meta = getattr(val, "meta", ())
-            self.session.field_events.append({
-                "kind": "read", "loc_key": loc_key, "display": display,
-                "object_id": str(base.value), "owner_type": owner, "field": field_name,
-                "read_seq": int(meta[3]) if len(meta) > 4 else None,
-                "read_version": int(meta[4]) if len(meta) > 4 else None,
-                "line": expr.span.start_line, "col": expr.span.start_col,
-                "caller": current_fn, "epoch": int(state.unknown_epoch), "value": val,
-                "path": self._fn_path(current_fn),
-            })
-            self.session.reads.append({
-                "span": expr.span.to_dict(), "line": expr.span.start_line, "col": expr.span.start_col,
-                "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
-                "owner_type": owner, "field": field_name,
-                "field_entity": _field_entity(self.program, owner, field_name),
-                "value": str(val), "guards": _guard_strings(state.guards),
-                "value_kind": val.kind,
-            })
+        val = self._read_field(base, owner, field_name, display, loc_key, state, current_fn,
+                               expr.span.start_line, expr.span.start_col,
+                               expr.span.to_dict(), record=record)
         return val, {"base": base, "owner": owner, "field": field_name, "display": display, "loc_key": loc_key}
 
     # ---------- calls ----------
@@ -1271,27 +1287,15 @@ class _Analyzer:
             obj_id = str(base_val.value) if base_val.value not in (None, "") else base_name
             display = f"{base_name}.{field_name}"
             loc_key = f"{obj_id}:{field_name}"
-            old_val = state.heap.get(loc_key)
-            if old_val is None or old_val.op != "field":
-                old_val = self._field_val(base_val, owner, field_name, display, state)
-            old_meta = self._field_meta(old_val)
             captured_epoch = int(state.unknown_epoch)
-            self.session.reads.append({
-                "span": target.span.to_dict(), "line": target.span.start_line, "col": target.span.start_col,
-                "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
-                "owner_type": owner, "field": field_name,
-                "field_entity": _field_entity(self.program, owner, field_name),
-                "value": str(old_val), "guards": _guard_strings(state.guards), "value_kind": old_val.kind,
-            })
-            self.session.field_events.append({
-                "kind": "read", "loc_key": loc_key, "display": display,
-                "object_id": obj_id, "owner_type": owner, "field": field_name,
-                "read_seq": self._meta_read_seq(old_meta),
-                "read_version": self._meta_version(old_meta),
-                "line": target.span.start_line, "col": target.span.start_col,
-                "caller": current_fn, "epoch": captured_epoch, "value": old_val,
-                "path": self._fn_path(current_fn),
-            })
+            # Augmented assignment evaluates the target value BEFORE the RHS.
+            # Use the shared field-read interface: distinct read event/result
+            # version, observing current storage state (including any prior
+            # hook/may-alias write), never reusing an older read's identity.
+            old_val = self._read_field(
+                base_val, owner, field_name, display, loc_key, state, current_fn,
+                target.span.start_line, target.span.start_col, target.span.to_dict())
+            old_meta = self._field_meta(old_val)
             # RHS may write the same object field (e.g. change(t)) or call an unknown helper.
             rhs = self.eval_expr(stmt.value, state, stack, current_fn)
             pre_val = state.heap.get(loc_key)

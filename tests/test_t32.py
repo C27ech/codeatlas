@@ -119,9 +119,9 @@ class TemporalBasisTests(unittest.TestCase):
         self.assertEqual(statuses["T32"], "pass")
         self.assertEqual((statuses["T27"], statuses["T28"]), ("pass", "pass"))
         self.assertEqual((ext["passed"], ext["partial"], ext["failed"], ext["not_run"], ext["total"]),
-                         (4, 1, 0, 9, 14))
-        self.assertEqual((statuses["T29"], statuses["T30"], statuses["T31"]), ("partial", "pass", "not_run"))
-        self.assertTrue(all(statuses["T%02d" % n] == "not_run" for n in [31] + list(range(33, 41))))
+                         (5, 1, 0, 8, 14))
+        self.assertEqual((statuses["T29"], statuses["T30"], statuses["T31"]), ("partial", "pass", "pass"))
+        self.assertTrue(all(statuses["T%02d" % n] == "not_run" for n in range(33, 41)))
 
 
 if __name__ == "__main__":

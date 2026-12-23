@@ -53,13 +53,13 @@ class ValueVersionTests(unittest.TestCase):
         self.assertEqual(statuses["T27"], "pass")
         self.assertEqual(statuses["T28"], "pass")
         self.assertEqual(statuses["T32"], "pass")
-        self.assertEqual((statuses["T29"], statuses["T30"], statuses["T31"]), ("partial", "pass", "not_run"))
-        self.assertEqual(ext["passed"], 4)
+        self.assertEqual((statuses["T29"], statuses["T30"], statuses["T31"]), ("partial", "pass", "pass"))
+        self.assertEqual(ext["passed"], 5)
         self.assertEqual(ext["partial"], 1)
         self.assertEqual(ext["failed"], 0)
-        self.assertEqual(ext["not_run"], 9)
+        self.assertEqual(ext["not_run"], 8)
         self.assertEqual(ext["total"], 14)
-        self.assertTrue(all(statuses["T%02d" % n] == "not_run" for n in [31] + list(range(33, 41))))
+        self.assertTrue(all(statuses["T%02d" % n] == "not_run" for n in range(33, 41)))
 
     def test_value_queries_and_missing_extension_is_not_zero_access(self):
         summary = search_snapshot(self.snap, "ARM64 O0 sum 的逻辑摘要", limit=20)
