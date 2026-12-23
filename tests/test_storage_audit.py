@@ -301,9 +301,9 @@ class ValidatorAndT29T30Tests(unittest.TestCase):
         self.assertIn("513", t30["detail"])
         ext = acc.compute_extended(None, self.snap, self.snap, [])
         st = {i["id"]: i["status"] for i in ext["items"]}
-        self.assertEqual((st["T29"], st["T30"], st["T31"]), ("partial", "pass", "pass"))
+        self.assertEqual((st["T29"], st["T30"], st["T31"]), ("partial", "pass", "partial"))
         self.assertEqual((ext["passed"], ext["partial"], ext["failed"], ext["not_run"], ext["total"]),
-                         (5, 1, 0, 8, 14))
+                         (4, 2, 0, 8, 14))
 
 
 if __name__ == "__main__":

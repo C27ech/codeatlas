@@ -1232,7 +1232,7 @@ function buildSnapshot(seq: number): Snapshot {
     published_at: def.created_at,
     parent_id: def.parent_id,
     source_hash: 'aa968b2dd8a1421e37d86a98d7f284c20b141ccc695a25d85303a1c5c7aa63d1',
-    analysis_version: 'ca-2026.12.9',
+    analysis_version: 'ca-2026.12.10',
     rules_version: 'rules-v0.3',
     workspace: { name: 'CodeAtlas 示例工作区', root_name: '代码可读性改良', description: '对 dispatch 样例、health 字段合成场景与四份 Apple Clang 汇编样本的静态语义观察。' },
     stats: { ...BASE_STATS, model_requests: 0 },

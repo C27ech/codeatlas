@@ -181,7 +181,7 @@ class TemporalTraceAndBasisTests(unittest.TestCase):
         ext = acc.compute_extended(None, root, root, [])
         statuses = {i["id"]: i["status"] for i in ext["items"]}
         self.assertEqual(statuses["T32"], "pass")
-        self.assertEqual((ext["passed"], ext["partial"], ext["failed"], ext["not_run"]), (5, 1, 0, 8))
+        self.assertEqual((ext["passed"], ext["partial"], ext["failed"], ext["not_run"]), (4, 2, 0, 8))
 
 
 if __name__ == "__main__":

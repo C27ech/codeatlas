@@ -288,13 +288,13 @@ class ValidatorAndModelTests(unittest.TestCase):
         t29 = acc._t29(type("C", (), {"raw": root})())
         t31 = acc._t31(type("C", (), {"raw": root})())
         self.assertEqual(t29["status"], "partial")
-        self.assertEqual(t31["status"], "pass", t31["detail"])
+        self.assertEqual(t31["status"], "partial", t31["detail"])
         ext = acc.compute_extended(None, root, root, [])
         st = {i["id"]: i["status"] for i in ext["items"]}
         self.assertEqual((st["T29"], st["T30"], st["T31"], st["T32"]),
-                         ("partial", "pass", "pass", "pass"))
+                         ("partial", "pass", "partial", "pass"))
         self.assertEqual((ext["passed"], ext["partial"], ext["failed"], ext["not_run"], ext["total"]),
-                         (5, 1, 0, 8, 14))
+                         (4, 2, 0, 8, 14))
 
 
 if __name__ == "__main__":

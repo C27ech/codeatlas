@@ -671,10 +671,11 @@ def _t32(ctx: Any) -> Dict[str, Any]:
 
 
 def _t29(ctx: Any) -> Dict[str, Any]:
-    """T29 (partial): object identity through aliases; conditional alias branches pending."""
+    """T29 (partial): object identity + complete common alias table; frontend bridge pending."""
     title = "同址/分离/部分重叠别名下写后重读"
     try:
         from .pipeline import build_snapshot
+        from .storage_model import t29_alias_scenarios
         header = ("from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\n\n"
                   "def observe(p: Tank, q: Tank) -> int:\n")
         bodies = {
@@ -707,74 +708,142 @@ def _t29(ctx: Any) -> Dict[str, Any]:
                         and any(e.get("kind") == "read" for e in trace)):
                     errors.append("known_alias 未把 q=p 后的两次写入归到同一 p:fuel 位置/顺序")
             elif name == "unknown_alias":
-                locs = {e.get("location") for e in writes}
-                if locs != {"p:fuel", "q:fuel"}:
+                if {e.get("location") for e in writes} != {"p:fuel", "q:fuel"}:
                     errors.append("unknown_alias 未按可能独立的 p/q 形参保留两条写入")
             elif name == "two_reads":
-                # Two read events without an intervening write create separate read
-                # results but remain compatible with the same pre-store state.
                 if len(reads) < 2 or any(e.get("intervening_write") for e in writes):
                     errors.append("two_reads 未区分读取结果与存储写入")
-        # Common storage layer: all same/disjoint/unknown alias rows and the
-        # T32-linked write-direction / entry-exit comparisons.
-        from .storage_model import t29_alias_scenarios
+
+        def rows(row: Any) -> List[Dict[str, Any]]:
+            if isinstance(row, dict) and row.get("branches"):
+                return list(row["branches"])
+            return [row] if isinstance(row, dict) else []
+
+        def possible(row: Any) -> List[Any]:
+            return sorted({r.get("value") for r in rows(row) if isinstance(r.get("value"), int)})
+
+        def by_cond(row: Any) -> Dict[str, Dict[str, Any]]:
+            return {str(r.get("condition")): r for r in rows(row)}
+
         table = t29_alias_scenarios()
-        model_ok: Dict[str, bool] = {}
-        # Row 1: overwrite then read, provider must be the actual write.
+        checks: Dict[str, bool] = {}
+
+        # Row 1: overwrite then read; exact guard/value/provider per branch.
         r1 = {a: table[a]["alias_overwrite_read"]["read_p"] for a in ("same", "disjoint", "unknown")}
         c1 = (r1["same"].get("value") == 2 and r1["same"].get("provider") == "write:q=2"
+              and r1["same"].get("object") == "obj:p" and r1["same"].get("state")
               and r1["disjoint"].get("value") == 1 and r1["disjoint"].get("provider") == "write:p=1"
-              and r1["unknown"].get("conditional") is True
-              and {(b["value"], b["provider"]) for b in r1["unknown"].get("branches", [])}
-              == {(2, "write:q=2"), (1, "write:p=1")})
-        model_ok["overwrite"] = c1
+              and r1["disjoint"].get("object") == "obj:p" and r1["disjoint"].get("state"))
+        um = by_cond(r1["unknown"])
+        c1 = bool(c1 and set(um) == {"same_object", "distinct_objects"}
+                  and um["same_object"].get("value") == 2
+                  and um["same_object"].get("provider") == "write:q=2"
+                  and um["same_object"].get("object") == "obj:p"
+                  and um["distinct_objects"].get("value") == 1
+                  and um["distinct_objects"].get("provider") == "write:p=1"
+                  and um["distinct_objects"].get("object") == "obj:p"
+                  and um["same_object"].get("state") != um["distinct_objects"].get("state"))
+        checks["overwrite"] = c1
         if not c1:
-            errors.append("公共存储层 row1：同址/分离/未定未分别给出 2(来自 q 写)/1(来自 p 写)/条件分支")
-        # Row 2: historical write direction vs pre-store direction vs entry-exit.
-        r2 = {a: table[a]["prewrite_direction"] for a in ("same", "disjoint", "unknown")}
-        c2 = (r2["same"]["prewrite_delta"] == 7 and r2["disjoint"]["prewrite_delta"] == -2
-              and r2["unknown"]["prewrite_delta"] == [7, -2]
-              and all(x["old_read"].get("value") == 10 and x["exit"].get("value") == 8 for x in r2.values()))
-        model_ok["prewrite_t32"] = c2
-        if not c2:
-            errors.append("公共存储层 row2：写前方向/历史读取/入口出口未按别名条件区分")
-        # Row 3: reread p then +2 -> 101 (alias) / 12 (distinct).
-        r3 = {a: table[a]["reread_plus"]["result"] for a in ("same", "disjoint", "unknown")}
-        c3 = (r3["same"].get("value") == 101 and r3["disjoint"].get("value") == 12
-              and r3["unknown"].get("conditional") is True
-              and {(b["value"], b["provider"]) for b in r3["unknown"].get("branches", [])}
-              == {(101, "write:q=99"), (12, "entry:obj:p:fuel")})
-        model_ok["reread_plus"] = c3
-        if not c3:
-            errors.append("公共存储层 row3：重读+2 未按别名条件给 101/12 并关联提供者")
-        # Row 4: first write proof survives; net change differs by alias.
-        r4 = {a: table[a]["reduce_then_other_write"] for a in ("same", "disjoint", "unknown")}
-        c4 = (r4["same"]["first_write"].get("delta") == -2 and r4["disjoint"]["first_write"].get("delta") == -2
-              and r4["unknown"]["first_write"].get("conditional") is True
-              and [b["delta"] for b in r4["unknown"]["first_write"].get("branches", [])] == [-2, -2]
-              and all(b["provider"] == "write:p=8" for b in r4["unknown"]["first_write"].get("branches", []))
-              and r4["same"]["net"].get("delta") == 89 and r4["disjoint"]["net"].get("delta") == -2
-              and {b["delta"] for b in r4["unknown"]["net"].get("branches", [])} == {89, -2}
-              and all(b["provider"] in ("write:q=99", "write:p=8")
-                      for b in r4["unknown"]["net"].get("branches", [])))
-        model_ok["reduce_then_other"] = c4
-        if not c4:
-            errors.append("公共存储层 row4：首次写入证明/净变化未按别名条件区分")
-        # Frontend bridge is still incomplete: Python snapshot unknown_alias keeps
-        # symbolic p.fuel result and distinct p/q locations; no conditional claims.
-        frontend_bridge_ok = False
-        ok_base = (not errors) and all(model_ok.values())
+            errors.append("row1：同址/分离/未定的条件、值、提供者或状态不一致")
+
+        # Row 2: old read, q write 1 (must not be shadowed by a later write),
+        # p write 8, exit read; pre-store direction / history / net separated.
+        for a in ("same", "disjoint", "unknown"):
+            z = table[a]["prewrite_direction"]
+            if "write_q" not in z:
+                raise KeyError("prewrite_direction.write_q missing")
+            wq, old, wp, ex = z["write_q"], z["old_read"], z["write_p"], z["exit"]
+            ok = (possible(wq) == [1] and all(r.get("provider") == "write:q=1" for r in rows(wq))
+                  and possible(old) == [10] and all(str(r.get("provider", "")).startswith("entry:") for r in rows(old))
+                  and possible(wp) == [8] and possible(ex) == [8]
+                  and all(r.get("provider") == "write:p=max(0,old-2)" for r in rows(ex))
+                  and all(r.get("provider") == "write:p=max(0,old-2)" for r in rows(wp)))
+            if a == "same":
+                ok = ok and wp.get("delta") == 7 and wp.get("direction") == "increase"
+            elif a == "disjoint":
+                ok = ok and wp.get("delta") == -2 and wp.get("direction") == "decrease"
+            else:
+                wm, em = by_cond(wp), by_cond(ex)
+                ok = bool(ok and set(wm) == {"same_object", "distinct_objects"}
+                          and set(em) == set(wm)
+                          and wm["same_object"].get("delta") == 7
+                          and wm["distinct_objects"].get("delta") == -2
+                          and all(v.get("value") == 8 for v in wm.values())
+                          and all(em[c].get("value") == 8 and wm[c].get("provider") == "write:p=max(0,old-2)"
+                                  for c in wm))
+            checks["prewrite_" + a] = ok
+            if not ok:
+                errors.append("row2/%s：写前方向、中间写提供者、历史读取或入口出口不一致" % a)
+
+        # Row 3: q writes 99, reread p, +2, branch-specific writeback, reread exit.
+        for a in ("same", "disjoint", "unknown"):
+            z = table[a]["reread_plus"]
+            wq, rr, wp, ex = z["write_q"], z["reread"], z["write_p"], z["exit"]
+            ok = (possible(wq) == [99] and all(r.get("provider") == "write:q=99" for r in rows(wq))
+                  and possible(wp) == ([101] if a == "same" else [12] if a == "disjoint" else [12, 101])
+                  and possible(ex) == possible(wp)
+                  and all(r.get("provider") == "write:p=reread+2" for r in rows(wp))
+                  and all(r.get("provider") == "write:p=reread+2" for r in rows(ex)))
+            if a == "same":
+                ok = ok and possible(rr) == [99] and all(r.get("provider") == "write:q=99" for r in rows(rr))
+            elif a == "disjoint":
+                ok = ok and possible(rr) == [10] and all(str(r.get("provider", "")).startswith("entry:") for r in rows(rr))
+            else:
+                rm, wm, em = by_cond(rr), by_cond(wp), by_cond(ex)
+                ok = bool(ok and set(rm) == set(wm) == set(em) == {"same_object", "distinct_objects"}
+                          and rm["same_object"].get("value") == 99
+                          and rm["same_object"].get("provider") == "write:q=99"
+                          and rm["distinct_objects"].get("value") == 10
+                          and str(rm["distinct_objects"].get("provider", "")).startswith("entry:")
+                          and wm["same_object"].get("value") == 101 and em["same_object"].get("value") == 101
+                          and wm["distinct_objects"].get("value") == 12 and em["distinct_objects"].get("value") == 12
+                          and all(rm[c].get("provider") != em[c].get("provider") for c in rm))
+            checks["reread_" + a] = ok
+            if not ok:
+                errors.append("row3/%s：重读数值、分支写回、输入/最终提供者未区分" % a)
+
+        # Row 4: first write proof survives; final provider/net change by alias.
+        for a in ("same", "disjoint", "unknown"):
+            z = table[a]["reduce_then_other_write"]
+            first, wq, final, net = z["first_write"], z["write_q"], z["final_read"], z["net"]
+            ok = (possible(wq) == [99] and possible(first) == [8]
+                  and all(r.get("provider") == "write:p=8" and r.get("delta") == -2 for r in rows(first))
+                  and possible(final) == ([99] if a == "same" else [8] if a == "disjoint" else [8, 99]))
+            if a == "same":
+                ok = ok and final.get("provider") == "write:q=99" and net.get("delta") == 89 \
+                    and net.get("provider") == "write:q=99" and net.get("direction") == "increase"
+            elif a == "disjoint":
+                ok = ok and final.get("provider") == "write:p=8" and net.get("delta") == -2 \
+                    and net.get("provider") == "write:p=8" and net.get("direction") == "decrease"
+            else:
+                fm, nm = by_cond(final), by_cond(net)
+                ok = bool(ok and set(fm) == set(nm) == {"same_object", "distinct_objects"}
+                          and fm["same_object"].get("value") == 99
+                          and fm["same_object"].get("provider") == "write:q=99"
+                          and fm["distinct_objects"].get("value") == 8
+                          and fm["distinct_objects"].get("provider") == "write:p=8"
+                          and nm["same_object"].get("delta") == 89
+                          and nm["same_object"].get("provider") == "write:q=99"
+                          and nm["distinct_objects"].get("delta") == -2
+                          and nm["distinct_objects"].get("provider") == "write:p=8"
+                          and all(nm[c].get("provider") == fm[c].get("provider") for c in fm)
+                          and all(nm[c].get("provider") != "write:p=8" or c == "distinct_objects" for c in nm))
+            checks["reduce_" + a] = ok
+            if not ok:
+                errors.append("row4/%s：首次写入证明、净变化或最终提供写不一致" % a)
+
+        ok_base = (not errors) and all(checks.values())
         detail = (
-            f"对象身份/别名写入轨迹={details}；已知别名 q=p 的两次写入落在同一 p:fuel 并保留顺序；"
-            f"两次无写读取仍对应同一存储状态。公共存储层（storage_model.FieldAliasStore + T32 对照）"
-            f"四行={model_ok}，同址/已证分离/未定分支与实际写提供者均已核对。"
-            "未完成：Python/汇编前端尚未把全部别名证据接入该公共层（Python 未知形参仍返回符号 p.fuel，"
-            "汇编仅传对象/字节证据），快照也未发布带别名条件的返回/claim；因此本项仍为部分通过。"
+            f"对象身份/别名写入轨迹={details}；公共存储层四行={checks}，按条件逐行核对值、"
+            "提供写、分支对象/状态、写前方向、重读输入与最终写回、历史/净变化及首次写入证明。"
+            "仍未完成：Python/汇编前端尚未把全部别名证据接入公共层，Python 未知形参仍返回符号 p.fuel，"
+            "快照未发布带别名条件的返回/claim；因此本项仍为部分通过。"
         )
-        evidence = ("公共存储层 FieldAliasStore 提供同址/已证分离/未定三组输入、逐写提供者、写前方向与入口出口对照；"
-                    "T31 生命周期模型使用另一公共存储接口。前端桥接仍是下一批工作。")
-        status = "partial" if ok_base else "fail"
-        return _item("T29", title, "存储与别名", status, detail, evidence)
+        evidence = ("公共 FieldAliasStore 支持至多两个引用的完整同址/分离/未定联合分支、"
+                    "条件写回、显式/自动操作号不冲突、缺失字段显式 unknown；三引用以上显式拒绝，"
+                    "不以其不完整划分冒充全部结果。前端桥接是下一批工作。")
+        return _item("T29", title, "存储与别名", "partial" if ok_base else "fail", detail, evidence)
     except Exception as error:
         return _item("T29", title, "存储与别名", "fail", f"T29 检查异常：{type(error).__name__}: {error}", "")
 
@@ -1022,7 +1091,8 @@ def _t30(ctx: Any) -> Dict[str, Any]:
 
 
 def _t31(ctx: Any) -> Dict[str, Any]:
-    """T31: synthetic lifecycle/instance/layout isolation through the storage kernel."""
+    """T31 (partial): common-model conditional joint states/lifecycles/replay are verified;
+    real frontends do not yet emit lifecycle/layout events into snapshots."""
     title = "同地址复用、多实例与未知布局"
     try:
         from .storage_model import LifecycleModel
@@ -1033,106 +1103,161 @@ def _t31(ctx: Any) -> Dict[str, Any]:
             if not cond:
                 errors.append(msg)
 
-        # 1) Address reuse across lifetimes: B must not inherit A's state/field name.
+        def rows(row: Any) -> List[Dict[str, Any]]:
+            if isinstance(row, dict) and row.get("branches"):
+                return list(row["branches"])
+            return [row] if isinstance(row, dict) else []
+
+        def possible(row: Any) -> List[Any]:
+            return sorted({r.get("value") for r in rows(row) if isinstance(r.get("value"), int)})
+
+        def by_cond(row: Any) -> Dict[str, Dict[str, Any]]:
+            return {str(r.get("condition")): r for r in rows(row)}
+
+        def view(model: Any, k: str) -> Dict[str, Any]:
+            r = model.read(k, 0, 4)
+            return {key: r.get(key) for key in ("status", "field_status", "value", "field",
+                                                "business_name", "candidates")}
+
+        # 1) Lifetime reuse + partial initialization provenance.
         m = LifecycleModel()
-        m.allocate("A", "site:A", 0x1000, layout={"fuel": (0, 4)})
-        m.write("A", 0, 4, 7, op="write:A.fuel=7")
+        m.allocate("A", "S", 100, layout={"fuel": (0, 4)})
+        m.write("A", 0, 4, 0x12345678, op="A4")
         ra = m.read("A", 0, 4)
         m.end_lifetime("A")
-        m.allocate("B", "site:B", 0x1000, layout={"hp": (0, 4)})
-        rb = m.read("B", 0, 4)
-        rb2 = None
-        need(ra.get("value") == 7 and ra.get("status") == "initialized", "A 生命周期内读应得 7")
-        need(rb.get("status") == "uninitialized" and rb.get("value") is None and not rb.get("initialized"),
-             "B 复用同地址首读必须按语言未初始化处理，不能继承 A 的值")
-        resid = rb.get("residual_bytes") or []
-        need(bool(resid) and resid[0].get("residual_byte") == 7
-             and resid[0].get("previous_instance") == "A"
-             and resid[0].get("previous_field") == "fuel"
-             and rb.get("residual_from") == ["A"],
-             "B 首读需明确区分物理残留字节及其旧实例/旧字段")
-        need(rb.get("field") == "hp" and rb.get("business_name") is None and not rb.get("provenance"),
-             "B 首读不得携带 A 的业务字段或状态证明")
-        m.write("B", 0, 4, 9, op="write:B.hp=9")
-        rb2 = m.read("B", 0, 4)
-        need(rb2.get("value") == 9 and rb2.get("initialized") is True
-             and rb2.get("field") == "hp" and rb2.get("business_name") == "hp"
-             and all(p.get("write_op") == "write:B.hp=9" and p.get("instance") == "B"
-                     for p in rb2.get("provenance") or []),
-             "B 自行写入后应只由 B 自己的写提供内容/来源")
-        details["lifetime_reuse"] = {"A_read": ra.get("value"), "B_first": rb.get("status"),
-                                     "residual": rb.get("residual_from"),
-                                     "B_after_write": rb2.get("value")}
+        m.allocate("B", "S", 100, layout={"hp": (0, 4)})
+        empty = m.read("B", 0, 4)
+        need(ra.get("value") == 0x12345678 and ra.get("status") == "initialized", "A 生命周期内读错误")
+        need([empty.get(k) for k in ("status", "value", "business_name", "residual_from")]
+             == ["uninitialized", None, None, ["A"]], "B 首读必须未初始化且残留来自 A")
+        need(all(r.get("previous_instance") == "A" and r.get("previous_field") == "fuel"
+                 and r.get("previous_op") == "A4" for r in empty.get("residual_bytes") or []),
+             "B 首读残留字节的旧实例/旧字段/写操作标注错误")
+        m.write("B", 1, 2, 0xAABB, op="B2")
+        part = m.read("B", 0, 4)
+        need(part.get("missing_bytes") == [0, 3], "部分初始化应缺失字节 [0,3]")
+        need([[x.get("byte_offset"), x.get("previous_op")] for x in part.get("residual_bytes") or []]
+             == [[0, "A4"], [3, "A4"]], "部分读取的残留字节来源错误")
+        need([[x.get("byte_offset"), x.get("write_op"), x.get("source_byte")]
+              for x in part.get("provenance") or []] == [[1, "B2", 0], [2, "B2", 1]],
+             "部分初始化已写字节必须保留 B2 写操作/源字节来源")
+        m.write("B", 0, 1, 0x11, op="B0")
+        m.write("B", 3, 1, 0x22, op="B3")
+        full = m.read("B", 0, 4)
+        need(full.get("value") == 0x22AABB11 and full.get("status") == "initialized",
+             "B 完整写入后数值应正确")
+        need([x.get("write_op") for x in full.get("provenance") or []] == ["B0", "B2", "B2", "B3"],
+             "B 完整写入后四字节来源应为 B0,B2,B2,B3")
+        need(full.get("business_name") == "hp" and [x.get("source_byte") for x in full.get("provenance") or []]
+             == [0, 0, 1, 0], "B 完整写入后的字段名或源字节下标错误")
+        details["lifetime"] = {"A": ra.get("value"), "B_empty": empty.get("status"),
+                               "partial_prov": [[x.get("write_op"), x.get("source_byte")]
+                                                for x in part.get("provenance") or []],
+                               "full": full.get("value")}
 
-        # 2) Two simultaneously live instances at the same allocation site (known distinct addresses).
-        m2 = LifecycleModel()
-        m2.allocate("X", "site:S", 0x2000, layout={"fuel": (0, 4)})
-        m2.allocate("Y", "site:S", 0x2010, layout={"fuel": (0, 4)})
-        m2.write("X", 0, 4, 11, op="write:X.fuel=11")
-        m2.write("Y", 0, 4, 22, op="write:Y.fuel=22")
-        rx, ry = m2.read("X", 0, 4), m2.read("Y", 0, 4)
-        need(rx.get("value") == 11 and ry.get("value") == 22
-             and rx.get("provenance", [{}])[0].get("write_op") == "write:X.fuel=11"
-             and ry.get("provenance", [{}])[0].get("write_op") == "write:Y.fuel=22"
-             and rx.get("provenance", [{}])[0].get("instance") == "X"
-             and ry.get("provenance", [{}])[0].get("instance") == "Y",
-             "同分配点两个同时存活实例应各读回原值并反查各自写入")
-        details["two_instances"] = {"X": rx.get("value"), "Y": ry.get("value")}
+        # 2) Same allocation site, two live known-distinct addresses; conditional write joint states.
+        md = LifecycleModel()
+        for name, address, value in (("C", 100, 11), ("D", 116, 22)):
+            md.allocate(name, "S", address, layout={"fuel": (0, 4)})
+            md.write(name, 0, 4, value, op="init_" + name)
+        need([md.read(k, 0, 4)["value"] for k in "CD"] == [11, 22], "同分配点同时存活实例未隔离")
+        w = md.ambiguous_write(["C", "D"], 0, 4, 99, op="choose")
+        need(w.get("conditional") is True and sorted(x.get("target") for x in w.get("branches") or []) == ["C", "D"],
+             "条件写应返回 C/D 两个目标分支")
+        need(all(x.get("value") == 99 and x.get("target") in ("C", "D") for x in w.get("branches") or []),
+             "条件写分支的值/目标被篡改")
+        need({x.get("target"): x.get("pre_value") for x in w.get("branches") or []} == {"C": 11, "D": 22},
+             "条件写各分支应有真实写前值")
+        rc, rd = md.read("C", 0, 4), md.read("D", 0, 4)
+        need(possible(rc) == [11, 99], "条件写后 C 应可能为 11 或 99")
+        need(possible(rd) == [22, 99], "条件写后 D 应可能为 22 或 99")
+        amb = md.ambiguous_read(["C", "D"], 0, 4)
+        need(possible(amb) == [11, 22, 99], "独立未决引用读取应可能看到 11、22、99")
+        same_ref = md.ambiguous_read(["C", "D"], 0, 4, same_reference=True)
+        need(possible(same_ref) == [99], "与刚才写目标相同的引用重读应只能得到 99")
+        # Replay the conditional prefix and append a deterministic overwrite.
+        prefix = json.loads(json.dumps(md.events))
+        rp = md.replay(prefix)
+        need(possible(rp.read("C", 0, 4)) == [11, 99] and possible(rp.read("D", 0, 4)) == [22, 99],
+             "条件事件重放后的联合状态与直接执行不一致")
+        rp.write("C", 0, 4, 55, op="overwrite_C")
+        rc2, rd2 = rp.read("C", 0, 4), rp.read("D", 0, 4)
+        need(possible(rc2) == [55], "确定写 C=55 后 C 应只可能为 55")
+        need(possible(rd2) == [22, 99], "确定写 C=55 后 D 仍可能为 22 或 99")
+        cm, dm = by_cond(rc2), by_cond(rd2)
+        joint = {(cm[k].get("value"), dm[k].get("value")) for k in cm} if set(cm) == set(dm) else set()
+        need(joint == {(55, 22), (55, 99)}, "联合状态被错误笛卡尔积或丢失相关性（实际 %s）" % joint)
+        details["conditional"] = {"C_after_maybe": possible(rc), "D_after_maybe": possible(rd),
+                                  "independent_read": possible(amb), "same_ref": possible(same_ref),
+                                  "joint_after_overwrite": sorted(joint)}
+        # Ended lifetimes are not live write targets.
+        me = LifecycleModel()
+        for name, address, value in (("E", 200, 11), ("F", 216, 22)):
+            me.allocate(name, "S2", address, layout={"fuel": (0, 4)})
+            me.write(name, 0, 4, value, op="init_" + name)
+        me.end_lifetime("E")
+        need(me.read("E", 0, 4).get("status") == "ended_lifetime", "已结束生命周期读取应报 ended_lifetime")
+        try:
+            me.write("E", 0, 4, 77)
+            ended_write_blocked = False
+        except (ValueError, KeyError):
+            ended_write_blocked = True
+        need(ended_write_blocked, "已结束生命周期实例不得作为正常写目标")
+        wa = me.ambiguous_write(["E", "F"], 0, 4, 77, op="after_end")
+        need(not any(x.get("target") == "E" and x.get("value") == 77 and x.get("status") not in ("ended_lifetime", "invalid")
+                     for x in wa.get("branches") or []),
+             "条件写不得把已结束实例列为正常写入目标")
+        details["ended"] = {"read": me.read("E", 0, 4).get("status"), "write_blocked": ended_write_blocked,
+                            "ambiguous_targets": [x.get("target") for x in wa.get("branches") or []]}
 
-        # 3) Indistinguishable instances: only conditional update/read, never one global value.
-        m3 = LifecycleModel()
-        m3.allocate("C", "site:U", 0x3000, layout={"fuel": (0, 4)})
-        m3.allocate("D", "site:U", 0x3010, layout={"fuel": (0, 4)})
-        m3.write("C", 0, 4, 11, op="write:C=11")
-        m3.write("D", 0, 4, 22, op="write:D=22")
-        ambw = m3.ambiguous_write(["C", "D"], 0, 4, 99, op="conditional-write=99")
-        ambr = m3.ambiguous_read(["C", "D"], 0, 4)
-        need(ambw.get("conditional") is True and len(ambw.get("branches") or []) == 2
-             and {b["target"] for b in ambw["branches"]} == {"C", "D"}
-             and ambw.get("value") is None,
-             "实例身份无法区分时不能把更新认作全局唯一结果")
-        need(ambr.get("conditional") is True and len(ambr.get("branches") or []) == 2
-             and {b["value"] for b in ambr["branches"]} == {11, 22},
-             "无法区分实例的读取应保留按对象的条件结果")
-        details["ambiguous"] = {"write_targets": sorted(b["target"] for b in ambw["branches"]),
-                                "read_values": sorted(b["value"] for b in ambr["branches"])}
-
-        # 4) Unknown layout: keep physical offset/width and candidate fields; no business name.
-        m4 = LifecycleModel()
-        m4.allocate("U", "site:L", 0x4000, layout=None,
-                    candidate_layouts=[{"fuel": (0, 4)}, {"hp": (0, 4)}])
-        m4.write("U", 0, 4, 7, op="write:U[+0..4]=7")
-        ru = m4.read("U", 0, 4)
-        need(ru.get("value") == 7 and ru.get("offset") == 0 and ru.get("width") == 4
-             and ru.get("field") is None and ru.get("field_status") == "candidate"
-             and set(ru.get("candidates") or []) == {"fuel", "hp"}
-             and ru.get("business_name") is None
-             and ru.get("provenance", [{}])[0].get("write_op") == "write:U[+0..4]=7",
-             "未知布局必须保留物理偏移/候选字段，不能传播业务名")
-        m4.revoke_layout_mapping("U")
-        ru2 = m4.read("U", 0, 4)
-        need(ru2.get("value") == 7 and ru2.get("field") is None and ru2.get("business_name") is None
-             and set(ru2.get("candidates") or []) == {"fuel", "hp"},
-             "撤销映射后物理偏移/值/候选仍保留，名称不再作为事实")
-        details["unknown_layout"] = {"value": ru.get("value"), "field": ru.get("field"),
-                                     "candidates": ru.get("candidates"), "offset": ru.get("offset")}
-
-        # 5) Incremental rebuild from recorded events reproduces values without stale names.
-        rebuilt = m2.replay(m2.events)
-        rebuilt.write("X", 0, 4, 33, op="write:X=33")
-        rrx, rry = rebuilt.read("X", 0, 4), rebuilt.read("Y", 0, 4)
-        need(rrx.get("value") == 33 and rry.get("value") == 22
-             and rrx.get("field") is None and rry.get("field") is None,
-             "增量重建后值与实例隔离保持，未保留未经证实的业务名")
-        details["replay"] = {"X": rrx.get("value"), "Y": rry.get("value")}
+        # 3) Selective layout revocation + JSON replay; only revoked name disappears.
+        mr = LifecycleModel()
+        for name, address, value in (("C", 100, 11), ("D", 116, 22)):
+            mr.allocate(name, "S", address, layout={"fuel": (0, 4)})
+            mr.write(name, 0, 4, value, op="init_" + name)
+        mr.allocate("U", "S", 132, candidate_layouts=[{"hp": (0, 4)}, {"fuel": (0, 4)}])
+        mr.write("U", 0, 4, 30, op="init_U")
+        mr.revoke_layout_mapping("C")
+        expected_views = {
+            "C": {"status": "initialized", "field_status": "candidate", "value": 11, "field": None,
+                  "business_name": None, "candidates": ["fuel"]},
+            "D": {"status": "initialized", "field_status": "known", "value": 22, "field": "fuel",
+                  "business_name": "fuel", "candidates": []},
+            "U": {"status": "initialized", "field_status": "candidate", "value": 30, "field": None,
+                  "business_name": None, "candidates": ["hp", "fuel"]},
+        }
+        for k, want in expected_views.items():
+            got = view(mr, k)
+            need(got == want, "撤销映射后 %s 视图错误：期望 %s，实际 %s" % (k, want, got))
+        rebuilt = mr.replay(json.loads(json.dumps(mr.events)))
+        for k, want in expected_views.items():
+            got = view(rebuilt, k)
+            need(got == want, "重放后 %s 视图错误：期望 %s，实际 %s" % (k, want, got))
+        need([rebuilt.read(k, 0, 4).get("value") for k in "CDU"] == [11, 22, 30], "重放后数值错误")
+        details["revoke_replay"] = {k: view(rebuilt, k) for k in "CDU"}
+        # Replay op counter must not collide with a new auto-numbered write.
+        mo = LifecycleModel()
+        mo.allocate("Z", "S", 300)
+        mo.read("Z", 0, 4)
+        old_w = mo.write("Z", 0, 4, 20)
+        rb = mo.replay(json.loads(json.dumps(mo.events)))
+        new_w = rb.write("Z", 0, 4, 30)
+        need(old_w.get("op") != new_w.get("op"), "重放后自动编号写与旧操作 ID 冲突")
+        need(rb.read("Z", 0, 4).get("value") == 30, "重放后追加写未生效")
+        details["replay_op"] = [old_w.get("op"), new_w.get("op")]
 
         ok = not errors
-        detail = f"合成生命周期/实例/布局事件：{details}；失败 {errors}。"
-        evidence = ("storage_model.LifecycleModel 用独立语言字节/物理残留字节、allocation_site/lifetime/instance"
-                    "与候选布局表示状态；同址复用首读按语言未初始化处理，同时保留物理残留字节及旧来源，"
-                    "不把旧字段名/状态证明传给新对象；同分配点多实例、身份未定条件更新、未知布局候选与撤销/重建均用合成事件验证。"
-                    "真实前端尚未派发这些生命周期事件。")
-        return _item("T31", title, "存储与别名", "pass" if ok else "fail", detail, evidence)
+        detail = (
+            f"公共模型合成事件：{details}；失败 {errors}。条件写实际更新联合分支，"
+            "后续直接读/条件读/确定覆盖/重放均从联合状态求值；已结束生命周期拒绝正常写；"
+            "部分初始化保留已写字节来源；布局撤销与重放仅移除被撤销名称。"
+            "**范围说明**：本项通过仅指公共 storage_model 合成模型层；真实 Python/汇编前端尚未派发"
+            "生命周期/布局事件到快照与查询，因此整项标为部分通过。"
+        )
+        evidence = ("storage_model.LifecycleModel：语言初始化字节与物理残留分离、条件写联合分支、"
+                    "同分配点多实例、未知布局候选、选择性撤销与 JSON 重放/操作编号恢复。"
+                    "前端事件/快照/查询层待接入。")
+        return _item("T31", title, "存储与别名", "partial" if ok else "fail", detail, evidence)
     except Exception as error:
         return _item("T31", title, "存储与别名", "fail", f"T31 检查异常：{type(error).__name__}: {error}", "")
 
