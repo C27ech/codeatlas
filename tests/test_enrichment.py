@@ -334,8 +334,8 @@ def make_health_snapshot(seq=3, include_apply=True):
 
     return {
         "schema_version": 1, "id": "snap_test_0001", "seq": seq, "label": "测试快照",
-        "status": "published", "is_current": True, "rules_version": "rules-v0.2",
-        "analysis_version": "ca-2026.12.1", "workspace": {"name": "测试工作区"},
+        "status": "published", "is_current": True, "rules_version": "rules-v0.3",
+        "analysis_version": "ca-2026.12.2", "workspace": {"name": "测试工作区"},
         "files": files, "builds": [], "entities": entities, "relations": rels,
         "operations": ops, "claims": claims,
         "structure": {"families": [family], "similar_pairs": [], "hubs": {"functions": [], "fields": []}},
@@ -396,7 +396,7 @@ def make_generic_snapshot(seq=1):
     ]
     return {
         "schema_version": 1, "id": "snap_generic_0001", "seq": seq, "status": "published",
-        "rules_version": "rules-v0.2", "analysis_version": "ca-2026.12.1",
+        "rules_version": "rules-v0.3", "analysis_version": "ca-2026.12.2",
         "files": files, "builds": [], "entities": entities, "relations": rels,
         "operations": ops, "claims": claims,
         "structure": {"families": [], "similar_pairs": [], "hubs": {"functions": [], "fields": []}},
@@ -1056,7 +1056,7 @@ class PlanningTests(unittest.TestCase):
     def test_cache_key_stable_and_sensitive_to_evidence_template_rules_model_scope(self):
         task = self._get("M02", "PlayerState.field_18")
         base = task["cache_key"]
-        args = dict(rules_version="rules-v0.2", template_version="v1")
+        args = dict(rules_version="rules-v0.3", template_version="v1")
         self.assertEqual(base, E.task_cache_key("M02", task["target_id"], task["scope"], task["evidence"], **args))
         # 同实体同证据稳定；快照易变字段不影响
         scope2 = copy.deepcopy(task["scope"])
@@ -1079,7 +1079,7 @@ class PlanningTests(unittest.TestCase):
         self.assertNotEqual(base, E.task_cache_key("M02", task["target_id"], task["scope"], task["evidence"],
                                                    rules_version="rules-v9.9", template_version="v1"))
         self.assertNotEqual(base, E.task_cache_key("M02", task["target_id"], task["scope"], task["evidence"],
-                                                   rules_version="rules-v0.2", template_version="v2"))
+                                                   rules_version="rules-v0.3", template_version="v2"))
         self.assertNotEqual(base, E.task_cache_key("M02", task["target_id"], task["scope"], task["evidence"],
                                                    model_version="remote-model-x", template_version="v1"))
         self.assertNotEqual(base, E.task_cache_key("M02", task["target_id"], task["scope"], task["evidence"],

@@ -66,6 +66,9 @@ class Val:
             return f"{self.op}({', '.join(str(a) for a in self.args)})"
         if self.op == "if" and len(self.args) == 3:
             return f"({self.args[0]} ? {self.args[1]} : {self.args[2]})"
+        if self.op == "compare" and len(self.args) == 2:
+            op = str(self.meta[0]) if self.meta else "=="
+            return f"({self.args[0]} {op} {self.args[1]})"
         if self.op in ("==", "!=", "<", "<=", ">", ">=") and len(self.args) == 2:
             return f"({self.args[0]} {self.op} {self.args[1]})"
         if self.op in ("and", "or"):
@@ -169,9 +172,14 @@ class State:
     env_types: Dict[str, str]
     heap: Dict[str, Val]
     guards: List[Tuple[Val, bool]] = field(default_factory=list)
+    # Field locations whose current value may have been changed by an opaque call
+    # after the last explicit read/write. A later explicit read clears the mark;
+    # an F02 decrease claim cannot treat the stale heap value as the pre-store value.
+    stale_locs: set = field(default_factory=set)
 
     def copy(self) -> "State":
-        return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards))
+        return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
+                     set(self.stale_locs))
 
 
 @dataclass
@@ -290,6 +298,17 @@ class _Analyzer:
         if text and text not in self.assumption_set:
             self.assumption_set.add(text)
             self.session.assumptions.append(text)
+
+    def _function(self, name: str) -> Tuple[Optional[FunctionModel], Optional[str]]:
+        """Resolve a local function or an explicitly imported function model."""
+        fn = self.program.functions.get(name)
+        if fn is not None:
+            return fn, self.program.path
+        imported = getattr(self.program, "imported_functions", None) or {}
+        fn = imported.get(name)
+        if fn is not None:
+            return fn, (getattr(fn, "module_path", None) or self.program.path)
+        return None, None
 
     def nonnegative_assumed(self, name: str) -> bool:
         for text in self.session.assumptions:
@@ -421,7 +440,8 @@ class _Analyzer:
             name = expr.name or ""
             if name in state.env:
                 return state.env[name]
-            if name in self.program.functions:
+            resolved_fn, _resolved_path = self._function(name)
+            if resolved_fn is not None:
                 return Val(RULE, "fn", name)
             if name in ("True", "False", "None"):
                 return {"True": val_true(), "False": val_false(), "None": Val(VOID, "literal", None)}[name]
@@ -469,16 +489,35 @@ class _Analyzer:
         if tag == "boolop":
             if any(_expr_has_effectful_call(a) for a in expr.args):
                 raise EvalError("短路布尔表达式中的调用尚未建模", expr.span, "short_circuit_effect")
-            vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
-            for v in vals:
+            op = expr.op or "and"
+            if op not in ("and", "or"):
+                raise EvalError(f"未知布尔运算 {op}", expr.span)
+            vals: List[Val] = []
+            for idx, arg in enumerate(expr.args):
+                v = self.eval_expr(arg, state, stack, current_fn)
                 if v.kind not in (NUM, BOOL):
                     raise EvalError("布尔运算需要数值或布尔操作数", expr.span, "type_error")
-            op = expr.op or "and"
-            if all(v.op == "literal" for v in vals):
-                if op == "and":
-                    return vals[0] if not bool(vals[0].value) else vals[-1]
-                return vals[0] if bool(vals[0].value) else vals[-1]
-            return Val(BOOL, op, None, tuple(vals))
+                vals.append(v)
+                if v.op == "literal":
+                    truth = bool(v.value)
+                    # Python and/or return the actual operand, not a coerced bool.
+                    if op == "and" and not truth:
+                        return v
+                    if op == "or" and truth:
+                        return v
+                    continue
+                # Unknown truth value: preserve this operand and every evaluated pure
+                # operand after it. No constant equals the whole expression.
+                rest = [self.eval_expr(a2, state, stack, current_fn) for a2 in expr.args[idx + 1:]]
+                for r in rest:
+                    if r.kind not in (NUM, BOOL):
+                        raise EvalError("布尔运算需要数值或布尔操作数", expr.span, "type_error")
+                kind = BOOL if all(x.kind == BOOL for x in [v] + rest) else NUM
+                return Val(kind, op, None, tuple([v] + rest))
+            if not vals:
+                raise EvalError("布尔表达式缺少操作数", expr.span)
+            # All operands were literals and none short-circuited: return the last one.
+            return vals[-1]
         if tag == "ifexp":
             cond = self.eval_expr(expr.args[0], state, stack, current_fn)
             if cond.kind not in (BOOL, NUM):
@@ -584,6 +623,8 @@ class _Analyzer:
         if record:
             val = self._next_field_val(base, owner, field_name, display)
             state.heap[loc_key] = val
+            # An explicit read observes the current (possibly externally mutated) value.
+            state.stale_locs.discard(loc_key)
             self.session.reads.append({
                 "span": expr.span.to_dict(), "line": expr.span.start_line, "col": expr.span.start_col,
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
@@ -599,11 +640,17 @@ class _Analyzer:
         func_expr = expr.func
         if func_expr is None:
             raise EvalError("调用缺少被调用表达式", expr.span, "type_error")
+        # Scope before builtins: a local definition/import named max/min/abs shadows
+        # the builtin. Only genuinely unbound builtins take the pure numeric path.
+        resolved_before = None
+        if func_expr.tag == "name" and func_expr.name not in state.env:
+            resolved_before, _rp = self._function(func_expr.name or "")
         # Built-in pure numeric helpers are modelled, not treated as external calls.
-        if func_expr.tag == "name" and func_expr.name in BUILTINS and func_expr.name not in state.env:
+        if (func_expr.tag == "name" and func_expr.name in BUILTINS and func_expr.name not in state.env
+                and resolved_before is None):
             return self.eval_builtin(func_expr.name or "", expr, state, stack, current_fn)
         # Unknown named functions (e.g. health_bar) are external opaque interfaces.
-        if func_expr.tag == "name" and func_expr.name not in state.env and func_expr.name not in self.program.functions:
+        if func_expr.tag == "name" and func_expr.name not in state.env and resolved_before is None:
             name = func_expr.name or "?"
             arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
             return self.opaque_call(name, name, arg_vals, state, expr.span, current_fn, stack,
@@ -669,6 +716,9 @@ class _Analyzer:
             "span": span.to_dict(), "caller": current_fn, "chain": list(stack) + [callee_expr],
             "callee": callee_name, "args": [str(a) for a in arg_vals],
         })
+        # An unknown callback may write any field visible to it. Values already
+        # read into heap are no longer proven to be the current pre-store value.
+        state.stale_locs.update(state.heap.keys())
         return Val(NUM, "result", token)
 
     def invoke_target(self, target: Val, args: List[Val], callee_expr: str, state: State,
@@ -696,11 +746,10 @@ class _Analyzer:
             return self.make_if(cond, yes_val, no_val, span)
         if target.op == "fn":
             name = str(target.value)
-            fn = self.program.functions.get(name)
+            fn, target_path = self._function(name)
             if fn is None:
                 return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
                                         reason="目标函数不在当前输入中", call_kind="indirect")
-            is_recursive = name in stack or (not stack and name == self.entry and current_fn == self.entry and getattr(self, "_in_entry", False))
             # stack holds the currently inlined caller chain; recursion is detected below in _invoke_named.
             if name in stack:
                 return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
@@ -710,11 +759,13 @@ class _Analyzer:
             if func_expr is not None and func_expr.tag == "name" and func_expr.name != name:
                 # local variable or parameter name differing from target
                 kind = "indirect"
-                if func_expr.name in [p.name for p in self.program.functions.get(current_fn, FunctionModel("", [], "", "", [], Span(), "", "")).params if p.kind == RULE]:
+                caller_fn, _cp = self._function(current_fn)
+                caller_params = caller_fn.params if caller_fn is not None else []
+                if func_expr.name in [p.name for p in caller_params if p.kind == RULE]:
                     kind = "callback"
             call_rec = self._record_call(name, callee_expr, current_fn, state, span, args,
                                          resolved=True, call_kind=kind, closure="closed",
-                                         result=None, target_kind="local")
+                                         result=None, target_kind="local", target_path=target_path)
             if len(stack) + 1 > MAX_INLINE_DEPTH:
                 raise EvalError("跨函数展开深度超过上限，未静默裁剪调用路径", span, "analysis_budget")
             result = self._invoke_named(name, args, state, stack, record_call=False)
@@ -730,7 +781,8 @@ class _Analyzer:
 
     def _record_call(self, name: str, callee_expr: str, current_fn: str, state: State, span: Span,
                      args: List[Val], resolved: bool, call_kind: str, closure: str,
-                     result: Optional[str], target_kind: str) -> Dict[str, Any]:
+                     result: Optional[str], target_kind: str,
+                     target_path: Optional[str] = None) -> Dict[str, Any]:
         when = _guard_strings(state.guards)
         rec = {
             "callee_name": name, "callee_expr": callee_expr, "caller": current_fn,
@@ -741,14 +793,14 @@ class _Analyzer:
             "resolved": resolved, "call_kind": call_kind, "target_closure": closure,
             "result": result or "", "effect": False,
             "op_key": f"{current_fn}:{span.start_line}:{span.start_col}:{callee_expr}",
-            "target_kind": target_kind,
+            "target_kind": target_kind, "target_path": target_path or self.program.path,
         }
         self.session.calls.append(rec)
         return rec
 
     def _invoke_named(self, name: str, args: List[Val], state: State, stack: List[str],
                       record_call: bool = False) -> Val:
-        fn = self.program.functions.get(name)
+        fn, _target_path = self._function(name)
         if fn is None:
             raise EvalError(f"找不到函数 {name}", None, "unknown_function")
         if len(args) != len(fn.params):
@@ -977,6 +1029,7 @@ class _Analyzer:
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
                 old_val = self._field_val(base_val, owner, field_name, display)
+            intervening_unknown = loc_key in state.stale_locs
             # Record the write before setting a fresh version for later reads.
             write_record = {
                 "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
@@ -987,12 +1040,13 @@ class _Analyzer:
                 "old_value": str(old_val), "new_value": str(rhs),
                 "guards": _guard_strings(state.guards), "effect": True,
             }
-            f02 = self.detect_f02(old_val, rhs, state, stmt.span)
+            f02 = self.detect_f02(old_val, rhs, state, stmt.span, intervening_unknown=intervening_unknown)
             if f02:
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
             self.session.writes.append(write_record)
             state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的赋值目标", target.span, "unsupported_assign")
 
@@ -1024,6 +1078,7 @@ class _Analyzer:
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
                 old_val = self._field_val(base_val, owner, field_name, display)
+            intervening_unknown = loc_key in state.stale_locs
             self.session.reads.append({
                 "span": target.span.to_dict(), "line": target.span.start_line, "col": target.span.start_col,
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
@@ -1041,17 +1096,19 @@ class _Analyzer:
                 "old_value": str(old_val), "new_value": str(new),
                 "guards": _guard_strings(state.guards), "effect": True,
             }
-            f02 = self.detect_f02(old_val, new, state, stmt.span)
+            f02 = self.detect_f02(old_val, new, state, stmt.span, intervening_unknown=intervening_unknown)
             if f02:
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
             self.session.writes.append(write_record)
             state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的复合赋值目标", target.span)
 
     # ---------- F02: clamped decrement ----------
-    def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span) -> Optional[Dict[str, Any]]:
+    def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span,
+                   intervening_unknown: bool = False) -> Optional[Dict[str, Any]]:
         if self.domain != "int":
             # Wrap-around unsigned subtraction cannot establish decrease from a max() shape alone.
             return None
@@ -1079,13 +1136,14 @@ class _Analyzer:
         dec_name = dec.value if (dec.op == "param" and isinstance(dec.value, str)) else None
         dec_nonneg = (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value >= 0) or (
             dec_name is not None and self.nonnegative_assumed(dec_name))
-        noninc = ["旧值 ≥ 0"]
+        basis_prefix = "读取时旧值" if intervening_unknown else "旧值"
+        noninc = [f"{basis_prefix} ≥ 0"]
         if not dec_nonneg:
             noninc.append(f"{dec_text} ≥ 0")
-        strict = ["旧值 > 0"]
+        strict = [f"{basis_prefix} > 0"]
         if not (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value > 0):
             strict.append(f"{dec_text} > 0")
-        return {
+        f02: Dict[str, Any] = {
             "pattern": "clamp_decrement", "lower_bound": 0, "decrement": dec_text,
             "old_expr": str(old_val), "new_expr": str(new_val),
             "non_increasing_when": noninc, "strict_decrease_when": strict,
@@ -1093,7 +1151,17 @@ class _Analyzer:
             "strict_decrease_strength": "conditional",
             "proof_scope": "数学整数域，扣减前无回绕",
             "source_span": span.to_dict(), "line": span.start_line,
+            "intervening_unknown": bool(intervening_unknown),
+            "comparison_basis": "captured_read" if intervening_unknown else "pre_store_value",
         }
+        if intervening_unknown:
+            f02["coverage"] = "partial"
+            f02["unknowns"] = [
+                "读取旧值之后、写回之前存在未展开调用，可能已修改同一字段；下降结论仅相对于所捕获的读取值（basis=captured_read），不相对写回前的当前值",
+                "不能把该读取值当作写回前的当前旧值；需证明调用无写入或重新读取后才可断言相对当前值下降",
+            ]
+            f02["proof_scope"] = "数学整数域，扣减前无回绕；仅相对读取时捕获的旧值，写回前当前值可能已被未展开调用改变"
+        return f02
 
     def _poly_signature(self, val: Val, fn: FunctionModel) -> Optional[Dict[str, int]]:
         """A domain-tagged polynomial normal form over the function's numeric params.
@@ -1257,8 +1325,11 @@ class _Analyzer:
         f02_writes = [w for w in writes if w.get("f02")]
         if f02_writes:
             add("clamp_decrement")
-            add("strict_decrease")
-            add("conditional_strict_decrease")
+            if any(not w["f02"].get("intervening_unknown") for w in f02_writes):
+                add("strict_decrease")
+                add("conditional_strict_decrease")
+            else:
+                add("decrease_relative_to_captured_read")
         if result_val is not None and result_val.kind == NUM:
             if result_val.op == "literal" and not isinstance(result_val.value, bool):
                 add("returns_constant")
@@ -1298,7 +1369,10 @@ class _Analyzer:
             w = f02_writes[0]
             f02 = w["f02"]
             parts.append(f"写回 {w['display']}：{f02['new_expr']}（下界为零的钳位扣减）。")
-            parts.append(f"当 {' 且 '.join(f02['strict_decrease_when'])} 时严格下降；正常返回表达式为 {result_str}。")
+            if f02.get("intervening_unknown"):
+                parts.append(f"读取旧值与写回之间存在未展开调用，可能已修改同字段；只能相对读取时旧值成立：当 {' 且 '.join(f02['strict_decrease_when'])} 时，写入值严格小于所捕获的读取值；不能断言相对写回前当前值下降。正常返回表达式为 {result_str}。")
+            else:
+                parts.append(f"当 {' 且 '.join(f02['strict_decrease_when'])} 时严格下降；正常返回表达式为 {result_str}。")
         elif result_str is not None:
             parts.append(f"正常返回 {result_str}。")
         if status == "partial":

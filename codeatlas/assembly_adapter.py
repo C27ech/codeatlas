@@ -159,6 +159,7 @@ class _AsmIntegrator:
         self.build_functions: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.op_at: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
         self.op_at_hex: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        self.ops_at_line: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {}
         self.fn_meta: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.build_diags: List[Dict[str, Any]] = []
 
@@ -171,16 +172,21 @@ class _AsmIntegrator:
             return
         ab = analysis.get("build") or {}
         bid = str(ab.get("id") or meta.get("id") or "build")
-        arch = str(meta.get("architecture") or ab.get("architecture") or "unknown")
-        opt = str(meta.get("optimization") or ab.get("optimization") or "unknown")
+        arch = str(meta.get("architecture") or "")
+        if not arch or arch == "unknown":
+            arch = str(ab.get("architecture") or "unknown")
+        opt = str(meta.get("optimization") or "")
+        if not opt or opt == "unknown":
+            opt = str(ab.get("optimization") or "unknown")
         arch_label = ARCH_LABELS.get(arch, arch.upper())
         asm_rel = meta.get("file_path") or meta.get("assembly") or ab.get("assembly") or ""
         file_id = b.path_file_id.get(asm_rel)
         listing_rel = meta.get("listing_path") or meta.get("listing")
         listing_file_id = b.path_file_id.get(listing_rel) if listing_rel else None
         source_rel = meta.get("source") or ab.get("source")
-        source_file_id = b.path_file_id.get(source_rel) if source_rel else None
-        source_program = b.source_programs.get(source_rel) if source_rel else None
+        source_verified = bool(meta.get("source_verified"))
+        source_file_id = b.path_file_id.get(source_rel) if (source_rel and source_verified) else None
+        source_program = b.source_programs.get(source_rel) if (source_rel and source_verified) else None
         obj_hash = meta.get("object_hash") or ab.get("object_hash") or ""
         source_hash = meta.get("measured_source_hash") or meta.get("source_hash") or ab.get("source_hash") or ""
         build_entry = {
@@ -188,6 +194,10 @@ class _AsmIntegrator:
             "optimization": opt, "file_id": file_id, "listing_file_id": listing_file_id,
             "object_hash": obj_hash, "object_hash_short": obj_hash[:12],
             "source_file_id": source_file_id, "source_hash": source_hash,
+            "manifest_source_hash": meta.get("manifest_source_hash") or source_hash,
+            "source_hash_matches": bool(meta.get("source_hash_matches", source_verified)),
+            "object_hash_matches": bool(meta.get("object_hash_matches", True)),
+            "source_verified": source_verified,
             "compiler": meta.get("compiler") or ab.get("compiler") or "unknown",
             "flags": meta.get("flags") or ab.get("flags") or "",
             "section": ab.get("section") or "__TEXT,__text",
@@ -403,6 +413,12 @@ class _AsmIntegrator:
             if raw.get("address") is not None:
                 self.op_at[(bid, fname, int(raw["address"]))] = op
                 self.op_at_hex[(bid, fname, str(raw.get("address_hex") or _hex(raw["address"])))] = op
+            try:
+                line_no = int(raw.get("line") or 0)
+            except (TypeError, ValueError):
+                line_no = 0
+            if line_no > 0:
+                self.ops_at_line.setdefault((bid, fname, line_no), []).append(op)
             return op
 
         for raw in fr.get("operations") or []:
@@ -495,13 +511,37 @@ class _AsmIntegrator:
                         "label": f"未解：{_short(msg, 60)}", "detail": msg, "condition": []})
         data["ops"] = ops
 
-    def _op_at(self, bid: str, fname: str, address: Any, address_hex: Any = None) -> Optional[Dict[str, Any]]:
+    def _op_at(self, bid: str, fname: str, address: Any, address_hex: Any = None,
+               line: Any = None, prefer_kinds: Optional[Sequence[str]] = None) -> Optional[Dict[str, Any]]:
         if isinstance(address, int):
             op = self.op_at.get((bid, fname, address))
             if op:
                 return op
         if address_hex:
-            return self.op_at_hex.get((bid, fname, str(address_hex)))
+            op = self.op_at_hex.get((bid, fname, str(address_hex)))
+            if op:
+                return op
+        # Independent assembly text has no machine addresses: use the stable
+        # (file, function, source line, instruction occurrence) key, never a
+        # fabricated numeric address.
+        if line is not None and address is None and not address_hex:
+            try:
+                line_no = int(line)
+            except (TypeError, ValueError):
+                line_no = 0
+            cands = list(self.ops_at_line.get((bid, fname, line_no), []))
+            if prefer_kinds:
+                for kind in prefer_kinds:
+                    hit = next((c for c in cands if c.get("kind") == kind), None)
+                    if hit is not None:
+                        return hit
+            if cands:
+                # Prefer transfer/call operations when a line has multiple ops.
+                for kind in ("transfer", "call", "select", "branch"):
+                    hit = next((c for c in cands if c.get("kind") == kind), None)
+                    if hit is not None:
+                        return hit
+                return cands[0]
         return None
 
     def _make_function_relations(self, bid: str, fname: str) -> None:
@@ -512,7 +552,8 @@ class _AsmIntegrator:
 
         # Direct calls (actual call instructions in this function body).
         for call in fr.get("calls") or []:
-            op = self._op_at(bid, fname, call.get("address"), call.get("address_hex"))
+            op = self._op_at(bid, fname, call.get("address"), call.get("address_hex"),
+                             line=call.get("line"), prefer_kinds=("call",))
             if op is None:
                 continue
             target_name = _strip_underscore(call.get("target")) if call.get("target") else None
@@ -550,7 +591,8 @@ class _AsmIntegrator:
         # Actual transfers in this function body. `entries` tells which entry contexts
         # share the target and condition; one edge is recorded per entry.
         for t in fr.get("transfers") or []:
-            op = self._op_at(bid, fname, t.get("address"), t.get("address_hex"))
+            op = self._op_at(bid, fname, t.get("address"), t.get("address_hex"),
+                             line=t.get("line"), prefer_kinds=("transfer", "call"))
             if op is None:
                 continue
             entries = list(t.get("entries") or [fname])
@@ -594,16 +636,40 @@ class _AsmIntegrator:
             callee = ctx.get("callee") or (via[0] if via else None)
             target_name = _strip_underscore(ctx.get("target")) if ctx.get("target") else None
             cond = list(ctx.get("condition") or [])
-            transfer_op = self._op_at(bid, callee, ctx.get("address"), ctx.get("address_hex")) if callee else None
+            transfer_op = (self._op_at(bid, callee, ctx.get("address"), ctx.get("address_hex"),
+                                       line=ctx.get("line"), prefer_kinds=("transfer", "call"))
+                           if callee else None)
             for entry in entries:
                 # Locate the caller's call-site operation (inside the root entry function).
-                call_op = self._op_at(bid, entry, ctx.get("call_address"), ctx.get("call_address_hex"))
+                call_op = self._op_at(bid, entry, ctx.get("call_address"), ctx.get("call_address_hex"),
+                                      line=ctx.get("call_address_line"), prefer_kinds=("call",))
                 if call_op is None and ctx.get("call_address") is not None:
                     for fn_name in self.build_functions.get(bid, {}):
-                        cand = self._op_at(bid, fn_name, ctx.get("call_address"), ctx.get("call_address_hex"))
+                        cand = self._op_at(bid, fn_name, ctx.get("call_address"), ctx.get("call_address_hex"),
+                                           prefer_kinds=("call",))
                         if cand is not None and cand["kind"] == "call":
                             call_op = cand
                             break
+                if call_op is None and not ctx.get("call_address") and not ctx.get("call_address_hex"):
+                    # Addressless text: only bind to a caller call op when the
+                    # callee target, guards and single/relevant call site identify
+                    # it unambiguously. Never invent a caller site.
+                    call_ops = [o for o in (self.build_functions.get(bid, {}).get(entry, {}).get("ops") or [])
+                                if o.get("kind") == "call"]
+                    callee_name = _strip_underscore(callee) if callee else None
+                    candidates = [o for o in call_ops
+                                  if o.get("callee_name") in (callee_name, callee_name and "_" + callee_name)
+                                  or (o.get("targets") and any(t.get("name") == callee_name for t in o.get("targets") or []))]
+                    if not candidates and len(call_ops) == 1:
+                        candidates = call_ops
+                    ccond = set(ctx.get("condition") or [])
+                    exact = [o for o in candidates if set(o.get("condition") or []) == ccond]
+                    if len(exact) == 1:
+                        call_op = exact[0]
+                    elif len(candidates) == 1 and not ccond:
+                        call_op = candidates[0]
+                    elif len(candidates) == 1 and set(candidates[0].get("condition") or []) == ccond:
+                        call_op = candidates[0]
                 if target_name and (bid, target_name) in b.asm_fn_by_build_name:
                     target_id = b.asm_fn_by_build_name[(bid, target_name)]
                     if call_op is not None:
@@ -737,7 +803,7 @@ class _AsmIntegrator:
             via = list(t.get("via") or [])
             addr = t.get("address")
             ahex = t.get("address_hex") or _hex(addr)
-            op = self._op_at(bid, fname, addr, ahex)
+            op = self._op_at(bid, fname, addr, ahex, line=t.get("line"), prefer_kinds=("transfer", "call"))
             subject = op["id"] if op else fn_id
             span = op["span"] if op else ent["span"]
             target_kind = t.get("target_kind") or "transfer"

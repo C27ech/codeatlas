@@ -131,7 +131,7 @@ __all__ = [
 
 TEMPLATE_VERSION = "v1"
 #: 与 ``docs/INTERNAL_CONTRACT.md`` §1 一致的默认语义规则版本（快照自带则优先）。
-RULES_VERSION = "rules-v0.2"
+RULES_VERSION = "rules-v0.3"
 DEFAULT_MODEL_VERSION = "provider-agnostic-v1"
 DEFAULT_MODEL_PARAMS_VERSION = "temperature=0;max_tokens=900;json-object=v1"
 

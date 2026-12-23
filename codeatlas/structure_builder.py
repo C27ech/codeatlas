@@ -11,7 +11,9 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .builder import _sha
+from .builder import _sha, TAG_LABELS
+
+_TOKEN_LABEL_CACHE: Dict[str, str] = {}
 
 
 def _jaccard(a: Set[str], b: Set[str]) -> float:
@@ -59,21 +61,45 @@ class _Structure:
     def __init__(self, builder: Any):
         self.b = builder
         self.functions = [e for e in builder.entities if e["kind"] == "function"]
+        # One pass over operations; avoid O(functions × operations) scans for the
+        # large syntax-only graphs produced for an entire real repository.
+        self._calls_by_entity: Dict[str, List[Dict[str, Any]]] = {}
+        self._call_names_by_entity: Dict[str, List[str]] = {}
+        self._call_counts_by_entity: Dict[str, Dict[str, int]] = {}
+        self._fields_by_entity: Dict[str, Set[str]] = {}
+        self._branch_counts: Dict[str, int] = {}
+        for op in builder.operations:
+            eid = op.get("entity_id")
+            if not eid:
+                continue
+            kind = op.get("kind")
+            if kind == "call":
+                self._calls_by_entity.setdefault(eid, []).append(op)
+            elif kind in ("read", "write"):
+                loc = op.get("location") or {}
+                fld = loc.get("key") or (op.get("field_entity") or "")
+                if fld:
+                    self._fields_by_entity.setdefault(eid, set()).add(fld)
+            elif kind == "branch":
+                self._branch_counts[eid] = self._branch_counts.get(eid, 0) + 1
+        for eid, own in self._calls_by_entity.items():
+            names: List[str] = []
+            counts: Dict[str, int] = defaultdict(int)
+            for op in own:
+                target_names = [t.get("name") for t in (op.get("targets") or []) if t.get("name")]
+                if not target_names:
+                    target_names = [op.get("callee_name") or op.get("callee_expr") or "?"]
+                for t in target_names:
+                    counts[t] += 1
+                    if t not in names:
+                        names.append(t)
+            names.sort()
+            self._call_names_by_entity[eid] = names
+            self._call_counts_by_entity[eid] = dict(counts)
 
-    def own_call_info(self, ent: Dict[str, Any]) -> Tuple[List[str], int, List[str]]:
-        own = [o for o in self.b.operations
-               if o["kind"] == "call" and o.get("entity_id") == ent["id"]]
-        names: List[str] = []
-        for op in own:
-            targets = op.get("targets") or []
-            if targets:
-                for t in targets:
-                    if t.get("name") and t["name"] not in names:
-                        names.append(t["name"])
-            elif op.get("callee_name") and op["callee_name"] not in names:
-                names.append(op["callee_name"])
-        names.sort()
-        return own, len(own), names
+    def own_call_info(self, ent: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], int, List[str]]:
+        own = self._calls_by_entity.get(ent["id"], [])
+        return own, len(own), list(self._call_names_by_entity.get(ent["id"], []))
 
     # ---------------- value equivalence families ----------------
     def value_families(self) -> List[Dict[str, Any]]:
@@ -210,22 +236,11 @@ class _Structure:
     # ---------------- similarity ----------------
     def _feature_groups(self, ent: Dict[str, Any]) -> Dict[str, Set[str]]:
         tags = set(ent.get("behavior_tags") or [])
-        own_calls, _, names = self.own_call_info(ent)
-        call_counts = defaultdict(int)
-        for op in own_calls:
-            target_names = [t.get("name") for t in (op.get("targets") or []) if t.get("name")]
-            if not target_names:
-                target_names = [op.get("callee_name") or op.get("callee_expr") or "?"]
-            for tn in target_names:
-                call_counts[tn] += 1
-        fields: Set[str] = set()
-        for op in self.b.operations:
-            if op.get("entity_id") == ent["id"] and op["kind"] in ("read", "write"):
-                loc = op.get("location") or {}
-                fld = loc.get("key") or (op.get("field_entity") or "")
-                if fld:
-                    fields.add(fld)
-        branches = sum(1 for o in self.b.operations if o["kind"] == "branch" and o.get("entity_id") == ent["id"])
+        # Cached per-entity aggregates (same content as the former scans).
+        names = self._call_names_by_entity.get(ent["id"], [])
+        call_counts = self._call_counts_by_entity.get(ent["id"], {})
+        fields = set(self._fields_by_entity.get(ent["id"], set()))
+        branches = self._branch_counts.get(ent["id"], 0)
         ops = set(tags)
         if ent.get("domain"):
             ops.add("domain:" + str(ent.get("domain")))
@@ -265,13 +280,18 @@ class _Structure:
         return {"operations": ops, "adjacency": adjacency, "control": control, "effects": effects}
 
     def similar_pairs(self) -> List[Dict[str, Any]]:
-        feats = {e["id"]: self._feature_groups(e) for e in self.functions}
+        # Syntax-only nodes have no semantic features; comparing hundreds of them
+        # would manufacture similarity from shared placeholder tags. Similarity
+        # claims remain restricted to semantically analysed functions.
+        eligible = [e for e in self.functions
+                    if "structural_only" not in (e.get("behavior_tags") or [])]
+        feats = {e["id"]: self._feature_groups(e) for e in eligible}
         candidates = []
-        n = len(self.functions)
+        n = len(eligible)
         for i in range(n):
-            a = self.functions[i]
+            a = eligible[i]
             for j in range(i + 1, n):
-                b = self.functions[j]
+                b = eligible[j]
                 fa, fb = feats[a["id"]], feats[b["id"]]
                 dims = {k: round(_jaccard(fa[k], fb[k]), 3) for k in ("operations", "adjacency", "control", "effects")}
                 same_poly = (a.get("domain") == b.get("domain") and bool(a.get("poly_signature"))
@@ -303,18 +323,24 @@ class _Structure:
                 diff_tokens = set().union(*[fa[k] ^ fb[k] for k in fa])
 
                 def token_label(t: str) -> str:
-                    from .builder import TAG_LABELS
+                    cached = _TOKEN_LABEL_CACHE.get(t)
+                    if cached is not None:
+                        return cached
                     if t in TAG_LABELS:
+                        _TOKEN_LABEL_CACHE[t] = TAG_LABELS[t]
                         return TAG_LABELS[t]
                     if t.startswith("callcount:"):
-                        return "调用次数 " + t.split(":", 1)[1].replace("=", " × ")
-                    if t.startswith("call:"):
-                        return "调用 " + t.split(":", 1)[1]
-                    if t.startswith("field:"):
-                        return "字段 " + t.split(":", 1)[1]
-                    if t.startswith("expr:"):
-                        return t.split(":", 1)[1]
-                    return t
+                        val = "调用次数 " + t.split(":", 1)[1].replace("=", " × ")
+                    elif t.startswith("call:"):
+                        val = "调用 " + t.split(":", 1)[1]
+                    elif t.startswith("field:"):
+                        val = "字段 " + t.split(":", 1)[1]
+                    elif t.startswith("expr:"):
+                        val = t.split(":", 1)[1]
+                    else:
+                        val = t
+                    _TOKEN_LABEL_CACHE[t] = val
+                    return val
 
                 shared = sorted({token_label(t) for t in shared_tokens})
                 differences = sorted({token_label(t) for t in diff_tokens})

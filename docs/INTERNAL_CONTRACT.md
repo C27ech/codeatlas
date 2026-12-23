@@ -6,8 +6,8 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.1`
-- 规则版本：`rules-v0.2`
+- 分析器版本：`ca-2026.12.2`
+- 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
 
@@ -27,8 +27,8 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.1",
-  "rules_version": "rules-v0.2",
+  "analysis_version": "ca-2026.12.2",
+  "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
     "files": 0, "entities": 0, "functions": 0, "fields": 0, "relations": 0,
@@ -216,6 +216,10 @@
 
 `scope.entry` 与 `condition` 必须保留；同一调用点在 `fixed` / `choice` / `same_result` 下有不同边时，不能混拼路径。
 
+**语法候选（第二阶段补充，向后兼容）**：语义求值未覆盖的 Python 函数/方法/嵌套体仍登记为 `kind=function`、`status=unknown`、`behavior_tags` 含 `structural_only` 的实体；它们与顶层未建模函数上的调用点可带 `syntactic=true`、`strength=candidate`、`target_closure=open`、`callee_name/callee_expr`，目标候选写进 `targets` 并以 `CALLS`（局部定义/显式导入）或 `MAY_CALL`（模块属性/唯一全局名启发式）关系发布。此类关系的 `certainty` 为 `candidate`，`qualifiers` 至少含 `binding`、`verified=false`、`syntactic=true`，不得被当作已证运行时绑定、数值等价依据或传播到其他实体的证明。矩阵/验收中对“候选调用位置”的计数必须与已证调用分列。
+
+**哈希校验（第二阶段补充）**：`builds[].source_hash`/`object_hash` 是从实际文件重算的值；`manifest_source_hash`/`manifest_object_hash` 保存清单声明；`source_hash_matches`、`object_hash_matches`、`source_verified` 记录核对结果。只有 `source_verified=true` 才可携带源码签名并发布 `MAPS_TO`；失配发布 `asm-source-hash-mismatch` / `asm-object-hash-mismatch` 诊断，保留独立汇编分析。无 listing 的汇编操作 `address/address_hex` 为 `null`，操作 ID 使用文件/函数/行/序号键，不生成伪地址。
+
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）
 
 `analyze_program(model, entry=None, bindings=None, collect_... )` 留给核心实现；外部只依赖其生成的 `AnalysisResult` 再经快照构建器转成上节形状。
@@ -291,7 +295,7 @@
 def analyze_build(build_meta, asm_text, listing_text=None, signatures=None, source_functions=None) -> dict
 ```
 
-- `build_meta`: manifest 中的一条 build（含 `id, architecture, optimization, flags, object_hash, source, source_hash, compiler`）。
+- `build_meta`: manifest 中的一条 build（含 `id, architecture, optimization, flags, object_hash, source, source_hash, compiler`）。`pipeline` 在加载时以实际文件摘要覆盖 `source_hash/object_hash` 并附 `manifest_*`、`*_matches`、`source_verified`；调用方不要用清单声明替代实际核对。
 - `asm_text`: `.s` 原文；`listing_text`: `otool -tvV` 输出（可选，用于取真实地址）。
 - `signatures`: `{function_name: {"params":[{"name","kind"}], "result": "…"}}`，来自匹配源码；可为空。`kind` 取 `num` 或 `bool`，`result` 为 `num`。
 - 返回值：

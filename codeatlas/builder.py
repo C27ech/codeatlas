@@ -46,6 +46,8 @@ TAG_LABELS = {
     "branch": "含条件分支", "no_branch": "无分支", "calls": "含调用", "leaf": "叶节点",
     "memory": "读写字段", "effectful": "含外部效果", "domain:int": "数值域 int",
     "domain:u32": "数值域 u32", "assembly": "汇编语义",
+    "decrease_relative_to_captured_read": "仅相对早先读取值的下降（写回前可能已被未知调用修改）",
+    "structural_only": "仅语法结构索引（语义未建模）", "syntax_only": "语法级",
 }
 
 RULE_LABELS = {
@@ -175,6 +177,7 @@ class SnapshotBuilder:
         self.diagnostics: List[Dict[str, Any]] = list(getattr(inputs, "diagnostics", []))
         self.assembly_entities: Dict[str, List[Dict[str, Any]]] = {}
         self.function_summaries: Dict[str, Dict[str, Any]] = {}
+        self.python_structures: Dict[str, Dict[str, Any]] = {}
 
     # ---------------- primitive registration ----------------
     def add_entity(self, entity: Dict[str, Any]) -> str:
@@ -342,6 +345,9 @@ class SnapshotBuilder:
             "assumptions": program.assumptions,
             "functions": {n: program.functions[n].to_dict() for n in sorted(closure)},
             "all_function_names": sorted(program.functions),
+            "imports": list(getattr(program, "imports", []) or []),
+            "imported_functions": {n: fn.to_dict() for n, fn in
+                                   sorted((getattr(program, "imported_functions", {}) or {}).items())},
             "types": {n: {"name": t.name, "span": t.span.to_dict(),
                           "fields": [[f.name, f.type_name, f.kind, f.span.to_dict()] for f in t.fields]}
                       for n, t in sorted(program.types.items())},
@@ -460,6 +466,247 @@ class SnapshotBuilder:
             tags.append("effectful")
         return tags
 
+    # ---------------- syntax-level Python structure (independent of semantic coverage) ----------------
+    def _load_python_structures(self) -> None:
+        try:
+            from . import python_structure
+        except Exception:
+            return
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            if getattr(program, "language", None) != "python":
+                continue
+            rec = self.inputs.file_records.get(program.path)
+            if not rec:
+                continue
+            try:
+                info = python_structure.analyze_file(program.path, rec.get("content") or "")
+            except Exception:
+                info = {"ok": False, "functions": [], "calls": [], "imports": []}
+            self.python_structures[program.path] = info
+
+    def _create_python_structural_entities(self) -> None:
+        """Register methods/nested/async/untyped definitions that the semantic frontend
+        does not model. They remain honest structural nodes (status unknown), but all
+        syntax call sites and candidate bindings are queryable."""
+        for path, info in self.python_structures.items():
+            program = self.source_programs.get(path)
+            file_id = self.path_file_id.get(path)
+            if program is None or not file_id or not info.get("ok"):
+                continue
+            semantic_names = set(program.functions)
+            function_entities = {}
+            for f in info.get("functions") or []:
+                key = str(f.get("key") or f.get("name") or "")
+                if not key:
+                    continue
+                fid = f"fn:{path}:{key}"
+                function_entities[key] = fid
+                if key in semantic_names or fid in self.entity_by_id:
+                    continue
+                span = f.get("span") or {"start_line": 1, "start_col": 1, "end_line": 1, "end_col": 1}
+                params_raw = f.get("params") or []
+                params = [{"name": str(p.get("name") or "arg"),
+                           "kind": "unknown", "type": str(p.get("annotation") or "unknown")}
+                          for p in params_raw if isinstance(p, dict)]
+                signature = "(" + ", ".join(
+                    (str(p.get("name") or "arg") + (": " + str(p["annotation"]) if p.get("annotation") else ""))
+                    for p in params_raw if isinstance(p, dict)
+                ) + ") -> " + str(f.get("returns") or "?")
+                own_calls = sum(1 for c in (info.get("calls") or [])
+                                if c.get("caller_key") == key)
+                metrics = {
+                    "cyclomatic": 1, "branches": 0, "calls": own_calls,
+                    "external_calls": 0, "reads": 0, "writes": 0, "unknowns": 1,
+                    "lines": max(1, int(span.get("end_line", 1)) - int(span.get("start_line", 1)) + 1),
+                }
+                ent = {
+                    "id": fid, "kind": "function", "name": str(f.get("name") or key),
+                    "qualified_name": f"{path}::{f.get('qualname') or key}", "path": path,
+                    "file_id": file_id, "language": "python", "domain": program.domain,
+                    "span": {k: span.get(k) for k in ("start_line", "start_col", "end_line", "end_col",
+                                                      "start_offset", "end_offset")},
+                    "signature": signature, "params": params, "return_kind": "unknown",
+                    "status": "unknown", "result": None, "normal_return": None,
+                    "summary": "仅完成语法结构索引（方法 / 嵌套 / 异步或未建模函数）；语义未分析，不推断返回值或副作用。",
+                    "behavior_tags": ["structural_only", "unknown"],
+                    "structure_tags": ["syntax_only", "calls" if own_calls else "leaf"],
+                    "metrics": metrics, "poly_signature": None,
+                    "call_count": 0, "caller_count": 0,
+                    "is_entry_candidate": bool(not f.get("is_method") and not f.get("is_nested")),
+                    "build_id": None, "architecture": None, "optimization": None,
+                    "entry_address": None, "entry_hex": None, "claim_ids": [],
+                    "syntactic": True,
+                }
+                self.add_entity(ent)
+                self.fn_id_by_path_name[(path, key)] = fid
+                self.function_summaries[fid] = {"status": "unknown", "result": None}
+            # Deferred: reference self.python_structures_with_entities for call resolution
+            info["_function_entities"] = function_entities
+
+    def _project_python_symbols(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Top-level function symbols across the analysed workspace for conservative syntax lookup."""
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for path, info in self.python_structures.items():
+            if not info.get("ok"):
+                continue
+            fmap = info.get("_function_entities") or {}
+            for f in info.get("functions") or []:
+                if f.get("is_method") or f.get("is_nested") or f.get("parent_key"):
+                    continue
+                key = str(f.get("key") or "")
+                eid = fmap.get(key)
+                if not eid or eid not in self.entity_by_id:
+                    continue
+                out.setdefault(str(f.get("name") or key), []).append(
+                    {"id": eid, "name": str(f.get("name") or key), "path": path, "key": key}
+                )
+        return out
+
+    def _build_python_structural_calls(self) -> None:
+        try:
+            from . import python_structure
+        except Exception:
+            return
+        if not self.python_structures:
+            return
+        known_paths = sorted(self.python_structures.keys())
+        project_symbols = self._project_python_symbols()
+        existing_positions = {(o.get("path"), o.get("line"), o.get("col"))
+                              for o in self.operations
+                              if o.get("kind") == "call" and o.get("language") == "python"}
+        for path, info in self.python_structures.items():
+            if not info.get("ok"):
+                continue
+            program = self.source_programs.get(path)
+            file_id = self.path_file_id.get(path)
+            if program is None or not file_id:
+                continue
+            fmap = info.get("_function_entities") or {}
+            local_names = {str(f.get("name")) for f in (info.get("functions") or []) if f.get("name")}
+            imported_names = set()
+            module_names = set()
+            for imp in info.get("imports") or []:
+                if imp.get("kind") == "from":
+                    for local in (imp.get("names") or []):
+                        imported_names.add(str(local.get("alias") or local.get("name") or ""))
+                    if not imp.get("module"):
+                        for local in (imp.get("names") or []):
+                            module_names.add(str(local.get("alias") or local.get("name") or ""))
+                else:
+                    for loc in (imp.get("names") or []):
+                        alias = str(loc.get("alias") or loc.get("name") or "")
+                        module_names.add(alias)
+                        module_names.add(alias.split(".")[0])
+                    if imp.get("module"):
+                        module_names.add(str(imp.get("module")))
+                        module_names.add(str(imp.get("module")).split(".")[0])
+            for call in info.get("calls") or []:
+                line = int(call.get("line") or 1)
+                col = int(call.get("col") or 1)
+                pos = (path, line, col)
+                if pos in existing_positions:
+                    continue
+                # Preserve multiple calls at exactly the same node (rare chained f()()).
+                existing_positions.add(pos)
+                callee_name = str(call.get("callee_name") or "")
+                callee_spelling = str(call.get("callee_spelling") or callee_name or "?")
+                caller_key = str(call.get("caller_key") or "")
+                caller_name = str(call.get("caller_qualname") or caller_key or "")
+                caller_id = fmap.get(caller_key) if caller_key else None
+                if not caller_id and caller_key:
+                    caller_id = self.fn_id_by_path_name.get((path, caller_key))
+                if not caller_id:
+                    caller_id = file_id
+                    caller_name = "<module>"
+                # Resolve syntax candidates conservatively. Cheap prefilter: avoid
+                # asking the resolver about obvious builtins/arbitrary attributes.
+                resolved: Dict[str, Any] = {}
+                is_attr = bool(call.get("is_attribute"))
+                if is_attr:
+                    base = str(call.get("callee_base") or callee_spelling.rsplit(".", 1)[0] if "." in callee_spelling else "")
+                    maybe = (base in ("self", "cls") or base in module_names or base in imported_names
+                             or any(base.startswith(m + ".") for m in module_names if m)
+                             or (callee_name in project_symbols and callee_name not in ("get", "set", "append", "items", "keys", "values", "format", "join", "split")))
+                else:
+                    maybe = (callee_name in local_names or callee_name in imported_names
+                             or callee_name in project_symbols or callee_name in ("self", "super"))
+                if maybe:
+                    try:
+                        resolved = python_structure.resolve_call_candidates(call, info, project_symbols, known_paths)
+                    except Exception:
+                        resolved = {}
+                basis = resolved.get("basis")
+                cands = list(resolved.get("candidates") or [])
+                if not basis and is_attr and callee_name:
+                    glob = project_symbols.get(callee_name) or []
+                    if len(glob) == 1:
+                        cands = glob
+                        basis = "unique_global_name_attribute"
+                target_ids: List[str] = []
+                target_names: Dict[str, str] = {}
+                for cand in cands:
+                    if not isinstance(cand, dict):
+                        continue
+                    cid = cand.get("id")
+                    if not cid and cand.get("key"):
+                        cid = self.fn_id_by_path_name.get((cand.get("path") or path, cand.get("key")))
+                    if not cid and cand.get("path") and cand.get("symbol"):
+                        cid = self.fn_id_by_path_name.get((cand.get("path"), cand.get("symbol")))
+                    if cid and cid in self.entity_by_id and cid not in target_ids:
+                        target_ids.append(cid)
+                        target_names[cid] = str(cand.get("name") or (self.entity_by_id[cid].get("name") if cid in self.entity_by_id else ""))
+                span = call.get("span") or {"start_line": line, "start_col": col, "end_line": line, "end_col": col}
+                op_id = self.next_op_id(path, line, col, "call")
+                label = f"调用 {callee_spelling}(…)" if callee_spelling else "调用点"
+                detail = ("语法结构索引：真实调用点；" +
+                          (f"按{basis}得到候选目标，但绑定未核实，不声称运行时必然调用。" if target_ids else
+                           "未解析到候选目标（可能是内建、外部、动态或属性方法）；保留调用位置。"))
+                targets = [{"entity_id": tid, "name": target_names.get(tid) or callee_name,
+                            "condition": [], "certainty": "candidate", "entries": [],
+                            "basis": basis or "unresolved", "verified": False} for tid in target_ids]
+                op = {
+                    "id": op_id, "kind": "call", "entity_id": caller_id,
+                    "function": caller_name or "<module>", "path": path, "file_id": file_id,
+                    "language": "python", "span": span, "line": line, "col": col,
+                    "label": label, "detail": detail, "condition": [],
+                    "strength": "candidate", "evidence_ids": [],
+                    "callee_name": callee_name or callee_spelling,
+                    "callee_expr": callee_spelling, "callee_entity": None,
+                    "targets": targets, "target_closure": "open",
+                    "call_kind": "unknown", "result": None, "effect": False,
+                    "args": [], "arg_origins": [], "param_map": {},
+                    "binding_scope": {"entry": caller_name if caller_key else None, "context": "syntactic"},
+                    "address": None, "address_hex": None, "build_id": None,
+                    "location": None, "field_entity": None, "value": None,
+                    "old_value": None, "new_value": None, "role_labels": [],
+                    "syntactic": True, "binding_basis": basis or "unresolved",
+                    "binding_verified": False, "args_count": call.get("args_count"),
+                    "syntactic_call": True,
+                }
+                self.op_by_id[op_id] = op
+                self.operations.append(op)
+                if target_ids:
+                    rel_type = "CALLS" if basis in ("local_definition", "explicit_import") else "MAY_CALL"
+                    for tid in target_ids:
+                        bname = target_names.get(tid) or callee_name
+                        label_rel = (f"语法候选调用 {bname}（{basis}，绑定未核实）")
+                        rid = self.add_relation(
+                            rel_type, op_id, tid, label=label_rel, certainty="candidate",
+                            span=span, condition=[],
+                            scope={"entry": caller_name if caller_key else None, "build_id": None,
+                                   "context": "syntactic", "caller_path": path},
+                            qualifiers={"binding": basis, "verified": False, "syntactic": True,
+                                        "callee_spelling": callee_spelling},
+                        )
+                        if rid:
+                            self.call_edges.append({
+                                "caller": caller_id, "target": tid,
+                                "entry": caller_name if caller_key else None,
+                                "guards": [], "call_kind": "syntactic",
+                                "op_id": op_id, "line": line,
+                            })
+
     # ---------------- source operations ----------------
     def _build_source_operations(self) -> None:
         for src in self.inputs.source_programs:
@@ -515,8 +762,9 @@ class SnapshotBuilder:
             for name, res in results.items():
                 self._make_source_unknowns_and_claims(program, name, res, file_id)
 
-    def _call_target_id(self, path: str, target_name: str) -> Optional[str]:
-        return self.fn_id_by_path_name.get((path, target_name))
+    def _call_target_id(self, path: str, target_name: str,
+                        target_path: Optional[str] = None) -> Optional[str]:
+        return self.fn_id_by_path_name.get((target_path or path, target_name))
 
     def _make_call_op(self, program: Any, records: List[Tuple[str, Dict[str, Any]]],
                       file_id: str) -> None:
@@ -547,7 +795,7 @@ class SnapshotBuilder:
         target_map: Dict[Tuple[str, Tuple[str, ...]], Dict[str, Any]] = {}
         for e, r in all_resolved:
             tname = r["callee_name"]
-            tid = self._call_target_id(path, tname)
+            tid = self._call_target_id(path, tname, r.get("target_path"))
             if tid is None:
                 continue
             g = tuple(r.get("guards", []))
@@ -648,7 +896,7 @@ class SnapshotBuilder:
         seen_edges: set = set()
         for e, r in all_resolved:
             tname = r["callee_name"]
-            tid = self._call_target_id(path, tname)
+            tid = self._call_target_id(path, tname, r.get("target_path"))
             if tid is None:
                 continue
             g = tuple(r.get("guards", []))
@@ -950,26 +1198,43 @@ class SnapshotBuilder:
                           "observables": ["writes"]}
             strict = list(f02.get("strict_decrease_when", []))
             noninc = list(f02.get("non_increasing_when", []))
+            intervening = bool(f02.get("intervening_unknown"))
+            f02_unknowns = list(f02.get("unknowns") or []) if intervening else []
+            f02_coverage = "partial" if intervening else "closed"
+            display_name = op["display"] if "display" in op else op["location"]["key"]
+            basis_scope = {"comparison_basis": f02.get("comparison_basis", "pre_store_value")}
             # strict decrease
+            if intervening:
+                strict_summary = (f"写回 {display_name}：读取旧值与写回之间存在未展开调用，可能已修改同字段；"
+                                  f"只能相对读取时捕获的值成立——当 {' 且 '.join(strict)} 时，写入值严格小于该读取值；"
+                                  "不能断言相对写回前当前值下降（下界 0）。")
+            else:
+                strict_summary = f"写回 {display_name}：当 {' 且 '.join(strict)} 时，新值严格小于旧值（下界 0）。"
             self.add_claim(
-                op["id"], "strict_decrease", " 且 ".join(strict),
-                f"写回 {op['display'] if 'display' in op else op['location']['key']}：当 {' 且 '.join(strict)} 时，新值严格小于旧值（下界 0）。",
-                strength="conditional", quantifier="all", coverage="closed",
-                scope={**base_scope, "condition": strict, "preconditions": noninc + ["数学整数域，扣减前无回绕"]},
-                observables=["writes"], basis="rule", evidence=ev, assumptions=assumptions,
-                unknowns=[],
+                op["id"], "strict_decrease", " 且 ".join(strict), strict_summary,
+                strength="conditional", quantifier="all", coverage=f02_coverage,
+                scope={**base_scope, **basis_scope, "condition": strict,
+                       "preconditions": noninc + ["数学整数域，扣减前无回绕"]},
+                observables=["writes"], basis="rule",
+                evidence=ev, assumptions=assumptions, unknowns=f02_unknowns,
                 counterexamples=[{"inputs": "d = 0", "difference": "max(0, 旧值 − 0) = 旧值，不下降"},
                                  {"inputs": "旧值 = 0, d > 0", "difference": "max(0, −d) = 0，等于旧值"}],
                 discriminator=f"strict-{f02.get('decrement')}",
             )
             # non-increase
+            if intervening:
+                noninc_summary = (f"写回 {display_name}：读取旧值与写回之间存在未展开调用，可能已修改同字段；"
+                                  f"只能相对读取时捕获的值成立——当 {' 且 '.join(noninc)} 时，写入值不大于该读取值；"
+                                  "不能断言相对写回前当前值不增。")
+            else:
+                noninc_summary = f"写回 {display_name}：当 {' 且 '.join(noninc)} 时，新值不大于旧值。"
             self.add_claim(
-                op["id"], "non_increasing", " 且 ".join(noninc),
-                f"写回 {op['display'] if 'display' in op else op['location']['key']}：当 {' 且 '.join(noninc)} 时，新值不大于旧值。",
-                strength="conditional", quantifier="all", coverage="closed",
-                scope={**base_scope, "condition": noninc, "preconditions": ["数学整数域，扣减前无回绕"]},
-                observables=["writes"], basis="rule", evidence=ev, assumptions=assumptions,
-                unknowns=[],
+                op["id"], "non_increasing", " 且 ".join(noninc), noninc_summary,
+                strength="conditional", quantifier="all", coverage=f02_coverage,
+                scope={**base_scope, **basis_scope, "condition": noninc,
+                       "preconditions": ["数学整数域，扣减前无回绕"]},
+                observables=["writes"], basis="rule",
+                evidence=ev, assumptions=assumptions, unknowns=f02_unknowns,
                 counterexamples=[{"inputs": "旧值 = −1, d = 0", "difference": "max(0, −1) = 0 > −1，更新上升"}],
                 discriminator=f"noninc-{f02.get('decrement')}",
             )
@@ -1031,17 +1296,12 @@ class SnapshotBuilder:
             if ent["kind"] == "function":
                 ent["claim_ids"] = list(self.claim_ids_by_subject.get(ent["id"], []))
 
-        # counts and metrics
+        # counts and metrics (aggregated once in _precompute_entity_counts)
         for ent in self.entities:
-            if ent["kind"] != "function":
-                continue
-            eid = ent["id"]
-            ent["call_count"] = sum(1 for op in self.operations
-                                    if op["kind"] == "call" and op.get("entity_id") == eid)
-            callers = {e["caller"] for e in self.call_edges if e["target"] == eid}
-            ent["caller_count"] = len(callers)
-        for ent in self.entities:
-            if ent["kind"] == "field":
+            if ent["kind"] == "function":
+                ent["call_count"] = self._call_count_map.get(ent["id"], 0)
+                ent["caller_count"] = self._caller_count_map.get(ent["id"], 0)
+            elif ent["kind"] == "field":
                 ent["read_count"] = len(self.field_reads.get(ent["id"], set()))
                 ent["write_count"] = len(self.field_writes.get(ent["id"], set()))
 
@@ -1141,21 +1401,32 @@ class SnapshotBuilder:
         return out
 
     def _precompute_entity_counts(self) -> None:
+        from collections import defaultdict
+        call_counts: Dict[str, int] = defaultdict(int)
+        for op in self.operations:
+            if op.get("kind") == "call" and op.get("entity_id"):
+                call_counts[op["entity_id"]] += 1
+        caller_sets: Dict[str, set] = defaultdict(set)
+        for edge in self.call_edges:
+            caller_sets[edge.get("target")].add(edge.get("caller"))
+        self._call_count_map = dict(call_counts)
+        self._caller_count_map = {k: len(v) for k, v in caller_sets.items()}
         for ent in self.entities:
             if ent["kind"] == "function":
-                eid = ent["id"]
-                ent["call_count"] = sum(1 for op in self.operations
-                                        if op["kind"] == "call" and op.get("entity_id") == eid)
-                ent["caller_count"] = len({e["caller"] for e in self.call_edges if e["target"] == eid})
-            if ent["kind"] == "field":
+                ent["call_count"] = self._call_count_map.get(ent["id"], 0)
+                ent["caller_count"] = self._caller_count_map.get(ent["id"], 0)
+            elif ent["kind"] == "field":
                 ent["read_count"] = len(self.field_reads.get(ent["id"], set()))
                 ent["write_count"] = len(self.field_writes.get(ent["id"], set()))
 
     def build(self) -> Dict[str, Any]:
         self._build_directories_and_files()
         self._analyze_sources()
+        self._load_python_structures()
         self._create_source_entities()
+        self._create_python_structural_entities()
         self._build_source_operations()
+        self._build_python_structural_calls()
         self._build_assembly()
         self._precompute_entity_counts()
         self._build_structure()

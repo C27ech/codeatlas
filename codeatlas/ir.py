@@ -140,6 +140,7 @@ class FunctionModel:
     class_name: Optional[str] = None
     parse_error: Optional[str] = None
     assumptions: List[str] = field(default_factory=list)
+    module_path: Optional[str] = None
 
     def signature(self) -> str:
         parts = []
@@ -158,6 +159,7 @@ class FunctionModel:
             "domain": self.domain, "language": self.language, "doc": self.doc,
             "preconditions": self.preconditions, "class_name": self.class_name,
             "parse_error": self.parse_error, "assumptions": self.assumptions,
+            "module_path": self.module_path,
         }
 
 
@@ -187,6 +189,8 @@ class ProgramModel:
     assumptions: List[str] = field(default_factory=list)
     diagnostics: List[Dict[str, Any]] = field(default_factory=list)
     source_hash: str = ""
+    imports: List[Dict[str, Any]] = field(default_factory=list)
+    imported_functions: Dict[str, "FunctionModel"] = field(default_factory=dict)
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def function(self, name: str) -> Optional[FunctionModel]:

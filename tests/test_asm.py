@@ -162,7 +162,8 @@ def _insert_after(asm_text, function_label, anchor, new_line):
     return "".join(lines)
 
 
-_TOKEN_RE = re.compile(r"\s*(!=|==|<=|>=|&&|\|\||[()?:!<>&|^+*\-]|[A-Za-z_]\w*|\d+)")
+_TOKEN_RE = re.compile(
+    r"\s*(>>s|>>|<<|!=|==|<=|>=|&&|\|\||[()?:!<>&|^+*\-]|[A-Za-z_]\w*|\d+)")
 
 
 class _ExprParser:
@@ -220,7 +221,7 @@ class _ExprParser:
 
     def multiplicative(self):
         value = self.unary()
-        while self.peek() in ("*", "&", "|", "^"):
+        while self.peek() in ("*", "&", "|", "^", ">>", ">>s", "<<"):
             op = self.take()
             value = ("bin", op, value, self.unary())
         return value
@@ -246,10 +247,23 @@ class _ExprParser:
             return True
         if tok == "false":
             return False
+        if tok in ("sext8", "sext16", "sext32"):
+            self.take("(")
+            arg = self.expr()
+            self.take(")")
+            return ("sext", int(tok[4:]), arg)
         return ("var", tok)
 
 
-def _eval_expr(text, env):
+def _eval_expr(text, env, bits=32):
+    """Evaluate an emitted expression in ``bits``-bit unsigned arithmetic.
+
+    Supports arithmetic, comparisons, shifts and the frontend's ``sextN(x)``
+    node so the tests can check both 32-bit and 64-bit semantics numerically.
+    """
+
+    mask = (1 << bits) - 1
+
     def ev(node):
         if isinstance(node, (int, bool)):
             return node
@@ -259,23 +273,38 @@ def _eval_expr(text, env):
         if tag == "not":
             return not ev(node[1])
         if tag == "neg":
-            return -ev(node[1])
+            return (-ev(node[1])) & mask
         if tag == "if":
             return ev(node[2]) if ev(node[1]) else ev(node[3])
+        if tag == "sext":
+            frm = node[1]
+            v = ev(node[2]) & ((1 << frm) - 1)
+            if v & (1 << (frm - 1)):
+                v -= 1 << frm
+            return v & mask
         if tag == "bin":
             a, b = ev(node[2]), ev(node[3])
             if node[1] == "+":
-                return (a + b) & 0xFFFFFFFF
+                return (a + b) & mask
             if node[1] == "-":
-                return (a - b) & 0xFFFFFFFF
+                return (a - b) & mask
             if node[1] == "*":
-                return (a * b) & 0xFFFFFFFF
+                return (a * b) & mask
             if node[1] == "&":
                 return a & b
             if node[1] == "|":
                 return a | b
             if node[1] == "^":
                 return a ^ b
+            if node[1] == "<<":
+                return (a << b) & mask
+            if node[1] == ">>":
+                return (a & mask) >> b
+            if node[1] == ">>s":
+                signed = a & mask
+                if signed & (1 << (bits - 1)):
+                    signed -= 1 << bits
+                return (signed >> b) & mask
             raise AssertionError("unknown binary op %r" % node[1])
         if tag == "cmp":
             a, b = ev(node[2]), ev(node[3])
@@ -1217,6 +1246,329 @@ class FrontendTests(unittest.TestCase):
         o0 = self.outputs["arm64-o0"]["functions"]["same_result"]
         text = "\n".join(op["detail"] for op in o0["operations"])
         self.assertIn("栈槽", text)
+
+
+ARM_SHIFT_REPRO = """    .section    __TEXT,__text,regular,pure_instructions
+    .globl  _thrice
+    .p2align 2
+_thrice:
+    .cfi_startproc
+    add w0, w0, w0, lsl #1
+    ret
+    .cfi_endproc
+    .globl  _duo
+    .p2align 2
+_duo:
+    .cfi_startproc
+    lsl w0, w0, #1
+    ret
+    .cfi_endproc
+"""
+
+
+def _arm_analyze(instructions, signatures=None):
+    asm = (
+        "\t.section\t__TEXT,__text,regular,pure_instructions\n"
+        "_f:\n"
+        + "".join("\t" + line + "\n" for line in instructions)
+    )
+    out = asm_frontend.analyze_build(
+        {"id": "arm-mod", "architecture": "arm64", "optimization": "O2"},
+        asm, None, signatures)
+    return out, out["functions"]["f"]
+
+
+def _arm_single(instruction, signatures=None):
+    return _arm_analyze([instruction, "ret"], signatures)
+
+
+class ArmOperandModifierTests(unittest.TestCase):
+    """Regression tests for the independent review's ARM_SHIFT finding.
+
+    `add w0, w0, w0, lsl #1` is x + (x << 1) = 3x, not x * 2.  Modifiers must
+    be applied in the 32/64-bit domain of the destination register, and any
+    unmodelled modifier combination must degrade to unknown instead of being
+    silently ignored.
+    """
+
+    def test_arm_shift_reproducer_thrice_is_not_double(self):
+        out = asm_frontend.analyze_build(
+            {"id": "fresh", "architecture": "arm64", "optimization": "O2"},
+            ARM_SHIFT_REPRO, None, None)
+        fns = out["functions"]
+        self.assertEqual(set(fns), {"thrice", "duo"})
+        thrice, duo = fns["thrice"], fns["duo"]
+        self.assertEqual(thrice["status"], "modeled")
+        self.assertEqual(duo["status"], "modeled")
+        # No signatures: arg0 naming.  The 3x expression may be written as
+        # (arg0 * 3) or as an equivalent shifted-add expression, but must never
+        # be the buggy 2x result.
+        self.assertIn(thrice["result"],
+                      {"(arg0 * 3)", "(arg0 + (arg0 * 2))", "(arg0 + (arg0 << 1))"})
+        self.assertNotEqual(thrice["result"], "(arg0 * 2)")
+        self.assertEqual(duo["result"], "(arg0 * 2)")
+        for x in (0, 1, 2, 3, 7, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+            got = _eval_expr(thrice["result"], {"arg0": x})
+            self.assertEqual(got, (3 * x) & 0xFFFFFFFF,
+                             "thrice(%#x) should be 3x mod 2^32" % x)
+            self.assertEqual(_eval_expr(duo["result"], {"arg0": x}),
+                             (2 * x) & 0xFFFFFFFF)
+            if x:
+                self.assertNotEqual(got, (2 * x) & 0xFFFFFFFF)
+        # It must not acquire the double-family tag.
+        self.assertNotIn("returns_double", thrice["tags"])
+        self.assertIn("returns_double", duo["tags"])
+        add_op = [op for op in thrice["operations"]
+                  if op["label"] == "add w0, w0, w0, lsl #1"][0]
+        self.assertEqual(add_op["kind"], "compute")
+        self.assertIn("lsl #1", add_op["detail"])
+        self.assertEqual(add_op["value"], thrice["result"])
+        self.assertEqual(out["capabilities"]["unsupported"], [])
+        self.assertFalse([d for d in out["diagnostics"]
+                          if d.get("severity") in ("warning", "error")])
+
+    def test_arm_shift_reproducer_with_signatures(self):
+        sig = {
+            "thrice": {"params": [{"name": "x", "kind": "num"}], "result": "num"},
+            "duo": {"params": [{"name": "x", "kind": "num"}], "result": "num"},
+        }
+        out = asm_frontend.analyze_build(
+            {"id": "fresh", "architecture": "arm64", "optimization": "O2"},
+            ARM_SHIFT_REPRO, None, sig)
+        thrice = out["functions"]["thrice"]
+        duo = out["functions"]["duo"]
+        self.assertEqual(thrice["result"], "(x * 3)")
+        self.assertEqual(duo["result"], "(x * 2)")
+        self.assertNotIn("returns_double", thrice["tags"])
+        self.assertIn("returns_double", duo["tags"])
+        self.assertEqual([p["name"] for p in thrice["params"]], ["x"])
+
+    def test_shifted_register_operands_are_applied(self):
+        cases = [
+            ("add w0, w1, w2, lsl #2", "(arg1 + (arg2 * 4))"),
+            ("sub w0, w1, w2, lsl #2", "(arg1 - (arg2 * 4))"),
+            ("add w0, w1, w2, lsr #1", "(arg1 + (arg2 >> 1))"),
+            ("add w0, w1, w2, asr #1", "(arg1 + (arg2 >>s 1))"),
+            ("and w0, w1, w2, lsl #1", "(arg1 & (arg2 * 2))"),
+            ("orr w0, w1, w2, lsr #2", "(arg1 | (arg2 >> 2))"),
+            ("eor w0, w1, w2, asr #2", "(arg1 ^ (arg2 >>s 2))"),
+            ("bic w0, w1, w2, lsl #1", "(arg1 & ((arg2 * 2) ^ 4294967295))"),
+            ("add x0, x1, x2, lsl #1", "(arg1 + (arg2 * 2))"),
+            ("sub x0, x1, x2, lsl #2", "(arg1 - (arg2 * 4))"),
+            ("orr x0, x1, x2, lsl #1", "(arg1 | (arg2 * 2))"),
+            ("mov w0, w1, lsl #2", "(arg1 * 4)"),
+            ("add w0, w1, #1, lsl #12", "(arg1 + 4096)"),
+            ("sub w0, w1, #1, lsl #12", "(arg1 - 4096)"),
+            ("add w0, w1, w2, lsl #0", "(arg1 + arg2)"),
+        ]
+        for instruction, expected in cases:
+            with self.subTest(instruction=instruction):
+                out, rec = _arm_single(instruction)
+                self.assertEqual(rec["status"], "modeled")
+                self.assertEqual(rec["result"], expected)
+                self.assertEqual(out["capabilities"]["unsupported"], [])
+                op = [o for o in rec["operations"] if o["kind"] == "compute"][0]
+                self.assertIn(expected, op["value"])
+        # The shifted add must not collapse to the unshifted (x + y) or 2x form.
+        _, shifted = _arm_single("add w0, w1, w1, lsl #1")
+        self.assertEqual(shifted["result"], "(arg1 * 3)")
+        _, plain = _arm_single("add w0, w1, w1")
+        self.assertEqual(plain["result"], "(arg1 * 2)")
+        # Numeric check for logical vs arithmetic right shift.
+        self.assertEqual(_eval_expr("(arg1 + (arg2 >> 1))", {"arg1": 0, "arg2": 0x80000000}), 0x40000000)
+        self.assertEqual(_eval_expr("(arg1 + (arg2 >>s 1))", {"arg1": 0, "arg2": 0x80000000}), 0xC0000000)
+
+    def test_shift_width_is_32_or_64_bits(self):
+        cases = [
+            ("lsl w0, w1, #31", 32, "(arg1 * 2147483648)", {"arg1": 3}, 0x80000000),
+            ("lsr w0, w1, #31", 32, "(arg1 >> 31)", {"arg1": 0x80000000}, 1),
+            ("asr w0, w1, #31", 32, "(arg1 >>s 31)", {"arg1": 0x80000000}, 0xFFFFFFFF),
+            ("lsl x0, x1, #32", 64, "(arg1 * 4294967296)", {"arg1": 3}, 3 * (1 << 32)),
+            ("lsr x0, x1, #32", 64, "(arg1 >> 32)", {"arg1": (1 << 32) + 5}, 1),
+            ("asr x0, x1, #32", 64, "(arg1 >>s 32)", {"arg1": 1 << 63}, 0xFFFFFFFF80000000),
+        ]
+        for instruction, bits, expected, env, value in cases:
+            with self.subTest(instruction=instruction):
+                out, rec = _arm_single(instruction)
+                self.assertEqual(rec["status"], "modeled")
+                self.assertEqual(rec["result"], expected)
+                self.assertEqual(_eval_expr(rec["result"], env, bits=bits), value)
+        # Width mismatch / out-of-domain amounts must not be silently truncated.
+        for instruction in ("lsl w0, w1, #32", "lsr w0, w1, #32", "asr w0, w1, #32",
+                            "lsl x0, x1, #64", "add w0, w1, w2, lsl #32",
+                            "add w0, w1, w2, lsr #32", "add w0, w1, w2, asr #64"):
+            with self.subTest(instruction=instruction):
+                out, rec = _arm_single(instruction)
+                self.assertEqual(rec["status"], "unknown")
+                self.assertIsNone(rec["result"])
+                self.assertIn("asm-unsupported-instruction",
+                              [d["code"] for d in out["diagnostics"]])
+        # Same logical shift, different declared width: 64-bit keeps the high word.
+        _, wide = _arm_single("lsl x0, x1, #32")
+        self.assertEqual(_eval_expr(wide["result"], {"arg1": 1}, bits=64), 1 << 32)
+        self.assertNotEqual(_eval_expr(wide["result"], {"arg1": 1}, bits=64), 0)
+
+    def test_extended_register_operands_are_applied(self):
+        cases = [
+            ("add x0, x1, w2, uxtw", "(arg1 + arg2)"),
+            ("add x0, x1, w2, sxtw", "(arg1 + (sext32(arg2)))"),
+            ("add x0, x1, w2, uxtb", "(arg1 + (arg2 & 255))"),
+            ("add w0, w1, w2, sxtb", "(arg1 + (sext8(arg2)))"),
+            ("add x0, x1, w2, uxtb #2", "(arg1 + ((arg2 & 255) * 4))"),
+            ("add x0, x1, w2, sxtw #2", "(arg1 + ((sext32(arg2)) * 4))"),
+            ("sub x0, x1, w2, uxth", "(arg1 - (arg2 & 65535))"),
+            ("add x0, x1, x2, uxtb", "(arg1 + (arg2 & 255))"),
+            ("add x0, x1, x2, sxtb", "(arg1 + (sext8(arg2)))"),
+            ("add x0, x1, x2, uxtx", "(arg1 + arg2)"),
+            ("add x0, x1, x2, uxtw", "(arg1 + (arg2 & 4294967295))"),
+            ("add w0, w1, w2, uxtb #1", "(arg1 + ((arg2 & 255) * 2))"),
+        ]
+        for instruction, expected in cases:
+            with self.subTest(instruction=instruction):
+                out, rec = _arm_single(instruction)
+                self.assertEqual(rec["status"], "modeled")
+                self.assertEqual(rec["result"], expected)
+                self.assertEqual(out["capabilities"]["unsupported"], [])
+        # Numeric checks for zero/sign extension in the destination width.
+        self.assertEqual(_eval_expr("(arg1 + arg2)", {"arg1": 0, "arg2": 0xFFFFFFFF}, bits=64),
+                         0xFFFFFFFF)  # uxtw: zero-extended, not sign-extended
+        self.assertEqual(_eval_expr("(arg1 + (sext32(arg2)))", {"arg1": 1, "arg2": 0xFFFFFFFF}, bits=64), 0)
+        self.assertEqual(_eval_expr("(arg1 + (sext8(arg2)))", {"arg1": 0, "arg2": 0xFF}, bits=32), 0xFFFFFFFF)
+        self.assertEqual(_eval_expr("(arg1 + ((arg2 & 255) * 4))", {"arg1": 0, "arg2": 0x1FF}, bits=64), 1020)
+        self.assertEqual(_eval_expr("(arg1 + (arg2 & 65535))", {"arg1": 0, "arg2": 0x12345}, bits=64), 0x2345)
+        self.assertEqual(_eval_expr("(arg1 + (arg2 & 4294967295))",
+                                    {"arg1": 0, "arg2": 0x100000001}, bits=64), 1)
+        self.assertEqual(_eval_expr("(arg1 + ((sext32(arg2)) * 4))",
+                                    {"arg1": 0, "arg2": 0xFFFFFFFF}, bits=64),
+                         (1 << 64) - 4)
+
+    def test_shifted_operands_drive_compare_and_adds_flags(self):
+        cases = [
+            (["cmp w1, w2, lsl #1", "csel w0, w3, w4, eq", "ret"],
+             "(arg1 == (arg2 * 2) ? arg3 : arg4)"),
+            (["cmp w1, w2, lsr #1", "csel w0, w3, w4, eq", "ret"],
+             "(arg1 == (arg2 >> 1) ? arg3 : arg4)"),
+            (["cmp w1, w2, asr #1", "csel w0, w3, w4, eq", "ret"],
+             "(arg1 == (arg2 >>s 1) ? arg3 : arg4)"),
+            (["cmp w1, w2, uxtb", "csel w0, w3, w4, eq", "ret"],
+             "(arg1 == (arg2 & 255) ? arg3 : arg4)"),
+            (["cmn w1, w2, lsl #1", "csel w0, w3, w4, eq", "ret"],
+             "(arg1 == (0 - (arg2 * 2)) ? arg3 : arg4)"),
+            (["adds w1, w2, w3, lsl #1", "csel w0, w4, w5, ne", "ret"],
+             "((arg2 + (arg3 * 2)) != 0 ? arg4 : arg5)"),
+            (["subs w1, w2, w3, lsl #1", "csel w0, w4, w5, ne", "ret"],
+             "((arg2 - (arg3 * 2)) != 0 ? arg4 : arg5)"),
+            (["ands w1, w2, w3, lsl #1", "csel w0, w4, w5, ne", "ret"],
+             "((arg2 & (arg3 * 2)) != 0 ? arg4 : arg5)"),
+            (["tst w1, w2, lsl #1", "csel w0, w3, w4, eq", "ret"],
+             "((arg1 & (arg2 * 2)) != 0 ? arg4 : arg3)"),
+            (["cmp w0, #1, lsl #12", "csel w0, w1, w2, eq", "ret"],
+             "(arg0 == 4096 ? arg1 : arg2)"),
+            (["cmp w1, w2, asr #1", "b.eq L1", "mov w0, #1", "ret",
+              "L1:", "mov w0, #2", "ret"],
+             "(arg1 == (arg2 >>s 1) ? 2 : 1)"),
+        ]
+        for instructions, expected in cases:
+            with self.subTest(instructions=instructions):
+                out, rec = _arm_analyze(instructions)
+                self.assertEqual(rec["status"], "modeled")
+                self.assertEqual(rec["result"], expected)
+        # The comparison must use the shifted operand, not the bare register.
+        self.assertNotIn("(arg1 == arg2 ?", _arm_analyze(cases[0][0])[1]["result"])
+
+    def test_unsupported_modifier_combinations_degrade_to_unknown(self):
+        unsupported = [
+            "add w0, w1, w2, ror #1",          # ROR not modelled
+            "and w0, w1, w2, ror #1",
+            "add w0, w1, w2, lsl #32",         # out of 32-bit domain
+            "add w0, w1, w2, lsr #32",
+            "add w0, w1, w2, asr #64",
+            "and w0, w1, w2, uxtw",            # extend not allowed for logical
+            "orr w0, w1, w2, sxtb",
+            "add w0, w1, w2, uxtw #5",         # extend shift amount must be 0..4
+            "add w0, w1, w2, foo #1",          # unknown modifier
+            "add w0, w1, w2, lsl w3",          # register shift amount not modelled
+            "add w0, w1, w2, lsl #1, lsl #2",  # two modifiers
+            "add w0, w1, x2, lsl #1",          # width mismatch
+            "add w0, w1, #1, lsl #1",          # immediate shift must be 0 or 12
+            "add w0, w1, #1, uxtw",
+            "cmp w0, w1, w2, lsl #1",          # too many operands
+            "add w0, w1, w2, lsl",             # missing shift amount
+            "csel w0, w1, w2, eq, lsl #1",     # extra csel operand
+            "ret x1",                          # only x30 return is modelled
+            "ldr w0, [sp, #4], #4",            # post-index addressing unsupported
+        ]
+        for instruction in unsupported:
+            with self.subTest(instruction=instruction):
+                out, rec = _arm_single(instruction)
+                self.assertEqual(rec["status"], "unknown")
+                self.assertIsNone(rec["result"])
+                self.assertTrue(rec["unknowns"])
+                self.assertIn("asm-unsupported-instruction",
+                              [d["code"] for d in out["diagnostics"]])
+                self.assertTrue(out["capabilities"]["unsupported"])
+                self.assertEqual([o["kind"] for o in rec["operations"]], ["unknown", "return"])
+        # A bad modifier in one function must not corrupt a valid sibling.
+        asm = (
+            "\t.section\t__TEXT,__text,regular,pure_instructions\n"
+            "_good:\n\tadd w0, w0, w0, lsl #1\n\tret\n"
+            "_bad:\n\tadd w0, w0, w0, ror #1\n\tret\n"
+        )
+        out = asm_frontend.analyze_build(
+            {"id": "mix", "architecture": "arm64", "optimization": "O2"}, asm, None, None)
+        self.assertEqual(out["functions"]["good"]["status"], "modeled")
+        self.assertEqual(out["functions"]["good"]["result"], "(arg0 * 3)")
+        self.assertEqual(out["functions"]["bad"]["status"], "unknown")
+
+    def test_arm_shift_reproducer_not_in_double_search_or_equiv(self):
+        import hashlib
+        import json
+        import tempfile
+        from codeatlas.pipeline import build_snapshot
+        from codeatlas.search import search_snapshot
+
+        source = ("unsigned thrice(unsigned x){return 3u*x;}\n"
+                  "unsigned duo(unsigned x){return x+x;}\n")
+        manifest = {
+            "source": "k.c",
+            "source_hash": hashlib.sha256(source.encode()).hexdigest(),
+            "builds": [{"id": "fresh", "source": "k.c", "assembly": "k.s",
+                        "architecture": "arm64", "optimization": "O2"}],
+        }
+        config = {"sources": ["k.c"], "assembly_manifest": "manifest.json"}
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "k.s").write_text(ARM_SHIFT_REPRO, encoding="utf-8")
+            (base / "k.c").write_text(source, encoding="utf-8")
+            (base / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (base / "codeatlas.config.json").write_text(json.dumps(config), encoding="utf-8")
+            snap = build_snapshot(base)
+
+            claims = {c["subject"]: (c["value"], c["strength"])
+                      for c in snap["claims"] if c.get("predicate") == "normal_return"}
+            self.assertEqual(claims["asm:fresh:thrice"], ("(x * 3)", "proved"))
+            self.assertEqual(claims["asm:fresh:duo"], ("(x * 2)", "proved"))
+            self.assertNotEqual(claims["asm:fresh:thrice"],
+                                ("(x * 2)", "proved"))
+
+            equiv = [(r["source"], r["target"]) for r in snap["relations"]
+                     if r["type"] == "EQUIV_FOR"]
+            self.assertNotIn(("asm:fresh:thrice", "asm:fresh:duo"), equiv)
+            self.assertNotIn(("asm:fresh:duo", "asm:fresh:thrice"), equiv)
+            for source_id, target_id in equiv:
+                pair = {source_id, target_id}
+                self.assertNotEqual(pair, {"asm:fresh:thrice", "asm:fresh:duo"})
+
+            entities = {e["id"]: e for e in snap["entities"]}
+            thrice_entity = entities["asm:fresh:thrice"]
+            self.assertNotIn("returns_double", thrice_entity.get("behavior_tags") or [])
+            self.assertIn("returns_double", entities["asm:fresh:duo"].get("behavior_tags") or [])
+
+            hits = search_snapshot(snap, "哪些函数恒等于输入的两倍？",
+                                   filters={"build_id": "fresh"})["results"]
+            ids = [h.get("entity_id") for h in hits]
+            self.assertIn("asm:fresh:duo", ids)
+            self.assertNotIn("asm:fresh:thrice", ids)
 
 
 if __name__ == "__main__":

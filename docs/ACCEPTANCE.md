@@ -34,8 +34,8 @@
 | T06 | 相同数值与不同条件目标同时保留 | **通过** | same_result 正常返回 (x * 2)；条件目标边：2 条（flag→twice，!flag→add_self）；未因结果相同抹去一个调用点。 依据：CALLS scope.entry=same_result：line 17 调用点按 flag/!flag 分别指向 twice 与 add_self；EQUIV_FOR 仅覆盖 normal_return。 |
 | T07 | 四个入口的调用路径与目标集合互不污染 | **通过** | fixed→['twice']；choice→['bonus', 'twice']；same_result→['add_self', 'twice']；external→未解析（1 条开放效果），四个入口独立存于 scope.entry，未从 fixed 拼出 bonus 路径。 依据：同一 apply 调用点在各入口下分别保留条件；external 目标集合开放，未归入任何确定目标。 |
 | T08 | 额外绑定只作用于本次入口特化 | **通过** | 通用 external → $r1（partial）；显式绑定 rule=twice 的单次特化 → (x * 2)（modeled）；快照通用视图未变。 依据：前提记录在本次分析 assumptions 中；不写回程序或全局快照。 |
-| T16 | 递归候选返回起点时推导终止、根证据保持一组 | **通过** | 递归函数 f(x) 返回 0（partial），仅保留一次递归调用 f(x) 与独立结果 $r1；推导一次即终止，无自增强重试。 依据：递归调用不做无限展开；同一根证据的重复引用不增加独立证据数。 |
-| T19 | 精确原文、两倍行为、调用 twice 三类检索各得其所 | **通过** | “* 2” 首屏 3 条（命中 dispatch.py 源码位置：True）；两倍行为 12 条，覆盖 ['twice', 'add_self', 'fixed', 'same_result']；“哪里调用了 twice” 12 条，定位调用点/apply：True。三组查询的命中渠道与排序不同。 依据：精确词按原文位置；两倍行为按数值结论/行为标签召回；调用查询按 CALLS 边定位调用点，不靠文本相似度首条返回。 |
+| T16 | 递归候选返回起点时推导终止、根证据保持一组 | **通过** | 递归函数 f(x) 返回 0（partial），仅保留一次递归调用 f(x) 与独立结果 $r1；环路独立根 1 个 ['f']。字段批注目标 field:examples/health/state.py:PlayerState.field_18：entity_ids=['field:examples/health/state.py:PlayerState.field_18']，传播操作 7 个（显式关联目标字段 7 个），标签引用 19 处归一到独立根 1 个 ['ann_accept_t16']；装饰结果：实体标签 1、操作标签 7、有效批注 1 条。 依据：递归调用不做无限展开；同一根证据的重复引用不增加独立证据数。传播仅沿显式字段实体引用，重复根批注合并为一条，异常记为失败。 |
+| T19 | 精确原文、两倍行为、调用 twice 三类检索各得其所 | **通过** | “* 2” 返回 3 条，其中真实原文命中 1 条（examples/dispatch.py 中 twice 的定义范围且该行原文含检索词）；两倍行为 12 条，命中 12 个由快照证明的两倍函数（可证两倍函数共 32 个，四个示例命中 ['fn:examples/dispatch.py:add_self', 'fn:examples/dispatch.py:fixed', 'fn:examples/dispatch.py:same_result', 'fn:examples/dispatch.py:twice']，缺失 无，非两倍误报 无，choice 被排除=否）；“哪里调用了 twice” 返回 12 条，真实 call operation 指向 twice 12 条（其中 examples/dispatch.py:apply 调用点 1 条）；无效记录 0 条。 依据：核对 snapshot.files/entities/operations：精确命中需真实行且原文含检索词；两倍行为仅计 normal_return 已证、poly_signature 等价于 2x 且无副作用的函数；调用命中需真实 call operation 的 targets/CALLS 指向 twice，不靠 title 文本。 |
 
 ## 补义与传播
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -396,32 +397,248 @@ def _t15(c: _Ctx) -> Dict[str, Any]:
         return _item("T15", "模型虚构位置/事件/证据被拒绝", "模型与边界", "fail", f"检查异常：{error}", "")
 
 
+def _t16_propagation_issues(raw: Dict[str, Any], target: str, ann_id: str,
+                            prop: Any, decorated: Any) -> Tuple[List[str], Dict[str, Any]]:
+    """核对传播预览/装饰结果的范围、批注归属、独立根数量与异常后的空输出。"""
+    issues: List[str] = []
+    stats: Dict[str, Any] = {"prop_ops": 0, "allowed": 0, "refs": 0, "roots": [],
+                             "dec_ops": 0, "dec_entities": 0, "dec_annotations": 0}
+    entities = {e["id"]: e for e in raw.get("entities") or []
+                if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    operations = {o["id"]: o for o in raw.get("operations") or []
+                  if isinstance(o, dict) and isinstance(o.get("id"), str)}
+    relations = [r for r in raw.get("relations") or [] if isinstance(r, dict)]
+    field_ids = {eid for eid, e in entities.items() if e.get("kind") == "field"}
+    if target not in entities:
+        issues.append("目标字段实体不存在：%s" % target)
+
+    def field_refs(op: Dict[str, Any]) -> set:
+        refs: set = set()
+        for key in ("field_entity", "field_entity_id", "field_id"):
+            if isinstance(op.get(key), str):
+                refs.add(op[key])
+        location = op.get("location")
+        if isinstance(location, dict) and isinstance(location.get("entity_id"), str):
+            refs.add(location["entity_id"])
+        origins = op.get("arg_origins")
+        if isinstance(origins, (list, tuple)):
+            for origin in origins:
+                if isinstance(origin, str):
+                    refs.add(origin)
+                elif isinstance(origin, dict):
+                    for key in ("entity_id", "field_entity", "id"):
+                        if isinstance(origin.get(key), str):
+                            refs.add(origin[key])
+                            break
+        return refs & field_ids
+
+    relation_links: Dict[str, set] = {}
+    for rel in relations:
+        rtype = str(rel.get("type") or "").strip().upper()
+        source, dest = rel.get("source"), rel.get("target")
+        if not isinstance(source, str) or not isinstance(dest, str):
+            continue
+        pairs: List[Tuple[str, str]] = []
+        if rtype in ("READS", "WRITES"):
+            pairs = [(source, dest), (dest, source)]
+        elif rtype in ("ARG_ORIGIN", "ARGUMENT_ORIGIN", "ARG_SOURCE"):
+            pairs = [(source, dest)]
+        for op_id, field_id in pairs:
+            if op_id in operations and field_id in field_ids:
+                relation_links.setdefault(op_id, set()).add(field_id)
+
+    def linked_fields(op_id: str) -> set:
+        return field_refs(operations.get(op_id) or {}) | relation_links.get(op_id, set())
+
+    allowed = {op_id for op_id in operations if target in linked_fields(op_id)}
+    stats["allowed"] = len(allowed)
+
+    if not isinstance(prop, dict):
+        issues.append("传播结果不是映射")
+        prop = {}
+    eids = prop.get("entity_ids")
+    if not isinstance(eids, (list, tuple)) or not eids:
+        issues.append("传播结果 entity_ids 为空或类型错误")
+    else:
+        if any(not isinstance(eid, str) for eid in eids):
+            issues.append("传播结果 entity_ids 含非字符串")
+        if len(eids) != 1 or eids[0] != target:
+            issues.append("传播实体应只有目标字段，实际：%r" % (list(eids),))
+    pop = prop.get("operations")
+    if not isinstance(pop, dict) or not pop:
+        issues.append("传播结果 operations 为空或类型错误")
+        pop = {}
+    stats["prop_ops"] = len(pop)
+
+    root_ids: set = set()
+
+    def collect_ids(entry: Any, where: str) -> None:
+        if not isinstance(entry, dict):
+            issues.append("%s 标签条目不是映射" % where)
+            return
+        ids: List[Any] = []
+        raw_ids = entry.get("annotation_ids")
+        if not isinstance(raw_ids, (list, tuple)) or not raw_ids:
+            issues.append("%s 缺少非空 annotation_ids" % where)
+        else:
+            ids.extend(raw_ids)
+        roles = entry.get("role_labels") or []
+        if not isinstance(roles, list):
+            issues.append("%s role_labels 类型错误" % where)
+            roles = []
+        for index, role in enumerate(roles):
+            if not isinstance(role, dict):
+                issues.append("%s role_labels[%d] 不是映射" % (where, index))
+                continue
+            role_ids = role.get("annotation_ids")
+            if not isinstance(role_ids, (list, tuple)) or not role_ids:
+                issues.append("%s role_labels[%d] 缺少 annotation_ids" % (where, index))
+                continue
+            ids.extend(role_ids)
+        for value in ids:
+            stats["refs"] += 1
+            if value != ann_id:
+                issues.append("%s 引用了非本批注的 annotation_id：%r" % (where, value))
+            else:
+                root_ids.add(value)
+
+    for op_id in sorted(pop, key=lambda value: str(value)):
+        if not isinstance(op_id, str) or op_id not in operations:
+            issues.append("传播回指不存在的操作：%r" % (op_id,))
+            continue
+        collect_ids(pop[op_id], "operations[%s]" % op_id)
+        linked = linked_fields(op_id)
+        if target not in linked:
+            issues.append("传播越界：%s 未显式关联目标字段" % op_id)
+        foreign = linked - {target}
+        if foreign:
+            issues.append("传播越界：%s 同时关联其它字段 %s" % (op_id, sorted(foreign)))
+    if set(pop) != allowed:
+        extra = sorted(set(pop) - allowed)
+        missing = sorted(allowed - set(pop))
+        if extra:
+            issues.append("传播包含不应出现的操作：%s" % extra[:6])
+        if missing:
+            issues.append("传播遗漏显式关联目标字段的操作：%s" % missing[:6])
+
+    if not isinstance(decorated, dict) or not decorated:
+        issues.append("装饰结果为空")
+    else:
+        annotations = decorated.get("annotations")
+        stats["dec_annotations"] = len(annotations) if isinstance(annotations, list) else -1
+        if (not isinstance(annotations, list) or len(annotations) != 1
+                or not isinstance(annotations[0], dict) or annotations[0].get("id") != ann_id):
+            shown = ([a.get("id") if isinstance(a, dict) else a for a in annotations]
+                     if isinstance(annotations, list) else annotations)
+            issues.append("重复根证据未合并为 1 条有效批注：%r" % (shown,))
+        effective = decorated.get("effective_labels")
+        if not isinstance(effective, dict):
+            issues.append("装饰结果缺少 effective_labels")
+        else:
+            entity_labels = effective.get("entities") or {}
+            stats["dec_entities"] = len(entity_labels) if isinstance(entity_labels, dict) else -1
+            if not isinstance(entity_labels, dict):
+                issues.append("装饰实体标签类型错误")
+                entity_labels = {}
+            if set(entity_labels) != {target}:
+                issues.append("装饰实体标签应仅覆盖目标字段，实际：%s" % sorted(entity_labels)[:8])
+            for eid, entry in sorted(entity_labels.items(), key=lambda kv: str(kv[0])):
+                if eid != target:
+                    issues.append("装饰向其它实体传播了标签：%s" % eid)
+                collect_ids(entry, "entity[%s]" % eid)
+            operation_labels = effective.get("operations") or {}
+            stats["dec_ops"] = len(operation_labels) if isinstance(operation_labels, dict) else -1
+            if not isinstance(operation_labels, dict):
+                issues.append("装饰操作标签类型错误")
+                operation_labels = {}
+            if set(operation_labels) != set(pop):
+                issues.append("装饰与传播的操作集合不一致：装饰 %d / 传播 %d"
+                              % (len(operation_labels), len(pop)))
+            for op_id, entry in sorted(operation_labels.items(), key=lambda kv: str(kv[0])):
+                if op_id not in operations:
+                    issues.append("装饰回指不存在的操作：%r" % (op_id,))
+                collect_ids(entry, "decorated[%s]" % op_id)
+
+    stats["roots"] = sorted(root_ids)
+    if len(root_ids) != 1:
+        issues.append("独立根证据数应为 1，实际 %d：%s" % (len(root_ids), stats["roots"]))
+    return issues, stats
+
+
 def _t16(c: _Ctx) -> Dict[str, Any]:
+    title = "递归候选返回起点时推导终止、根证据保持一组"
+    group = "调用与路径"
+    issues: List[str] = []
+    r: Dict[str, Any] = {}
+    effects: List[Dict[str, Any]] = []
+    recursive: List[Dict[str, Any]] = []
+    roots: List[str] = []
     try:
         prog = parse_source("def f(x: int) -> int:\n    return f(x) * 0\n", "<acceptance-t16>", language="python")
         r = analyze_entry(prog, "f")
-        effects = r.get("effects") or []
-        ok = (r["status"] == "partial" and r["result"] == "0" and len(effects) == 1
-              and effects[0].get("result") == "$r1")
-        # Propagation through a cyclic value graph must terminate with one root evidence set.
-        try:
-            labels = c.app.labels
-            synthetic = {"id": "ann_accept_t16", "kind": "name", "target_id": _id("apply"),
-                         "display_name": "dispatch_rule", "display_name_zh": "分派规则", "aliases": [],
-                         "source": "user", "confirmed": True, "status": "active", "valid_from_seq": 1,
-                         "revoked_at_seq": None, "scope": {}, "note": "T16 合成检查",
-                         "evidence": [{"kind": "annotation", "ref": "manual", "label": "合成检查"}]}
-            dec = labels.decorate_snapshot(c.raw, [synthetic])
-            prop = labels.propagate_annotation(synthetic, c.raw)
-            ok = ok and bool(prop.get("entity_ids"))
-        except Exception:
-            pass
-        detail = f"递归函数 f(x) 返回 {r['result']}（{r['status']}），仅保留一次递归调用 {effects[0].get('call') if effects else '—'} 与独立结果 {effects[0].get('result') if effects else '—'}；推导一次即终止，无自增强重试。"
-        return _item("T16", "递归候选返回起点时推导终止、根证据保持一组", "调用与路径",
-                     "pass" if ok else "fail", detail,
-                     "递归调用不做无限展开；同一根证据的重复引用不增加独立证据数。")
+        effects = [e for e in (r.get("effects") or []) if isinstance(e, dict)]
+        recursive = [e for e in effects
+                     if e.get("callee") == "f" or str(e.get("call") or "").startswith("f(")]
+        chains = [list(e.get("chain") or []) for e in recursive]
+        roots = sorted({str(chain[0]) for chain in chains if chain})
+        if r.get("status") != "partial" or r.get("result") != "0":
+            issues.append("递归分析应保持 partial/0，实际 status=%s、result=%s"
+                          % (r.get("status"), r.get("result")))
+        if len(effects) != 1 or len(recursive) != 1:
+            issues.append("递归调用应只保留 1 条效果，实际 effects=%d、递归调用=%d"
+                          % (len(effects), len(recursive)))
+        elif recursive[0].get("result") != "$r1":
+            issues.append("递归调用结果应为独立 $r1，实际 %r" % (recursive[0].get("result"),))
+        if not chains or any(len(chain) < 2 or chain[0] != "f" or chain[-1] != "f" for chain in chains):
+            issues.append("递归调用链未闭合于 f：%r" % (chains,))
+        if len(roots) != 1:
+            issues.append("递归环路独立根应为 1，实际 %d：%r" % (len(roots), roots))
     except Exception as error:
-        return _item("T16", "递归候选返回起点时推导终止、根证据保持一组", "调用与路径", "fail", f"检查异常：{error}", "")
+        issues.append("递归分析异常：%s: %s" % (type(error).__name__, error))
+
+    target = "field:examples/health/state.py:PlayerState.field_18"
+    ann_id = "ann_accept_t16"
+    synthetic = {"id": ann_id, "kind": "name", "target_id": target,
+                 "display_name": "health", "display_name_zh": "生命值", "aliases": [],
+                 "source": "user", "confirmed": True, "status": "active", "valid_from_seq": 1,
+                 "revoked_at_seq": None, "scope": {"type": "PlayerState"}, "note": "T16 合成检查",
+                 "evidence": [{"kind": "annotation", "ref": "manual", "label": "合成检查"}]}
+    prop: Dict[str, Any] = {}
+    decorated: Dict[str, Any] = {}
+    stats: Dict[str, Any] = {}
+    try:
+        labels = c.app.labels
+        try:
+            # 同一根批注重复出现时，只应留下一个独立根。
+            decorated = labels.decorate_snapshot(c.raw, [synthetic, dict(synthetic)])
+        except Exception as error:
+            issues.append("标签装饰异常：%s: %s" % (type(error).__name__, error))
+        try:
+            prop = labels.propagate_annotation(synthetic, c.raw)
+        except Exception as error:
+            issues.append("标签传播异常：%s: %s" % (type(error).__name__, error))
+        prop_issues, stats = _t16_propagation_issues(c.raw, target, ann_id, prop, decorated)
+        issues.extend(prop_issues)
+    except Exception as error:
+        issues.append("标签传播检查异常：%s: %s" % (type(error).__name__, error))
+
+    call_text = recursive[0].get("call") if recursive else "—"
+    effect_text = recursive[0].get("result") if recursive else "—"
+    text = ("递归函数 f(x) 返回 %s（%s），仅保留一次递归调用 %s 与独立结果 %s；环路独立根 %d 个 %s。"
+            % (r.get("result", "—"), r.get("status", "—"), call_text, effect_text, len(roots), roots))
+    text += ("字段批注目标 %s：entity_ids=%s，传播操作 %s 个（显式关联目标字段 %s 个），"
+             "标签引用 %s 处归一到独立根 %d 个 %s；装饰结果：实体标签 %s、操作标签 %s、有效批注 %s 条。"
+             % (target,
+                prop.get("entity_ids") if isinstance(prop, dict) else "—",
+                stats.get("prop_ops", "—"), stats.get("allowed", "—"), stats.get("refs", 0),
+                len(stats.get("roots") or []), stats.get("roots") or [],
+                stats.get("dec_entities", "—"), stats.get("dec_ops", "—"),
+                stats.get("dec_annotations", "—")))
+    if issues:
+        text += " 未通过原因：" + "；".join(issues[:10]) + ("；另有 %d 项" % (len(issues) - 10) if len(issues) > 10 else "")
+    return _item("T16", title, group, "pass" if not issues else "fail", text,
+                 "递归调用不做无限展开；同一根证据的重复引用不增加独立证据数。"
+                 "传播仅沿显式字段实体引用，重复根批注合并为一条，异常记为失败。")
 
 
 def _t17(c: _Ctx) -> Dict[str, Any]:
@@ -473,43 +690,292 @@ def _t18(c: _Ctx) -> Dict[str, Any]:
                  "observations[obs_demo_001] 与静态 TRANSFERS_TO/CALLS 分离；轨迹不缩小全局候选集合。")
 
 
+def _t19_evidence(raw: Dict[str, Any], q_exact: str, q_double: str, q_call: str,
+                  r_exact: Dict[str, Any], r_double: Dict[str, Any],
+                  r_call: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
+    """用当前快照核对三类检索的结果，拒绝只靠 title/kind 或未知编号的命中。"""
+    issues: List[str] = []
+    stats: Dict[str, Any] = {"rejected": 0, "rejected_samples": []}
+    files = {f["path"]: f for f in raw.get("files") or []
+             if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    entities = {e["id"]: e for e in raw.get("entities") or []
+                if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    operations = {o["id"]: o for o in raw.get("operations") or []
+                  if isinstance(o, dict) and isinstance(o.get("id"), str)}
+    claims = {c["id"]: c for c in raw.get("claims") or []
+              if isinstance(c, dict) and isinstance(c.get("id"), str)}
+    relations = [r for r in raw.get("relations") or [] if isinstance(r, dict)]
+    rejected: List[Dict[str, Any]] = []
+
+    def line_count(path: str) -> Optional[int]:
+        entry = files.get(path)
+        if not isinstance(entry, dict):
+            return None
+        count = entry.get("lines")
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            return count
+        content = entry.get("content")
+        return len(content.splitlines()) if isinstance(content, str) else None
+
+    def location_valid(location: Any) -> bool:
+        if not isinstance(location, dict):
+            return False
+        path, line = location.get("path"), location.get("line")
+        if not isinstance(path, str) or not isinstance(line, int) or isinstance(line, bool):
+            return False
+        count = line_count(path)
+        return count is not None and 1 <= line <= count
+
+    def classify(rec: Any) -> Tuple[bool, List[str]]:
+        if not isinstance(rec, dict):
+            return False, ["结果不是映射"]
+        reasons: List[str] = []
+        if not location_valid(rec.get("location")):
+            reasons.append("位置不存在或行号越界")
+        for key, table, label in (("entity_id", entities, "entity_id"),
+                                  ("operation_id", operations, "operation_id"),
+                                  ("claim_id", claims, "claim_id")):
+            value = rec.get(key)
+            if value is not None and (not isinstance(value, str) or value not in table):
+                reasons.append("%s 不在快照：%r" % (label, value))
+        return not reasons, reasons
+
+    def records(result: Any, label: str) -> List[Any]:
+        if not isinstance(result, dict):
+            issues.append("%s检索结果不是映射" % label)
+            return []
+        values = result.get("results")
+        if not isinstance(values, list):
+            issues.append("%s检索结果 results 不是列表" % label)
+            return []
+        return values
+
+    def reject(rec: Any, reasons: List[str]) -> None:
+        rejected.append({"id": rec.get("id") if isinstance(rec, dict) else None,
+                         "title": rec.get("title") if isinstance(rec, dict) else None,
+                         "reasons": reasons})
+
+    def text_basis(rec: Dict[str, Any]) -> bool:
+        basis: set = set()
+        for key in ("matched_by", "tags"):
+            values = rec.get(key)
+            if isinstance(values, (list, tuple)):
+                basis.update(str(value) for value in values)
+        return "source_text" in basis or str(rec.get("match_type") or "").startswith("exact")
+
+    # 1) 精确原文：必须落在 examples/dispatch.py 的 twice 定义/返回区，且该行原文真的含检索词。
+    exact_records = records(r_exact, "精确")
+    twice_py = "fn:examples/dispatch.py:twice"
+    twice_entity = entities.get(twice_py)
+    if twice_entity is None:
+        issues.append("快照缺少精确查询的参照实体：%s" % twice_py)
+    span = (twice_entity or {}).get("span") or {}
+    span_start, span_end = span.get("start_line"), span.get("end_line")
+    dispatch_file = files.get("examples/dispatch.py") or {}
+    dispatch_content = dispatch_file.get("content") if isinstance(dispatch_file, dict) else None
+    dispatch_lines = dispatch_content.splitlines() if isinstance(dispatch_content, str) else []
+    phrase = r"\s+".join(re.escape(part) for part in q_exact.split()) if q_exact.split() else ""
+    exact_hits: List[Any] = []
+    for rec in exact_records:
+        ok, reasons = classify(rec)
+        if not ok:
+            reject(rec, reasons)
+            continue
+        location = rec["location"]
+        if location.get("path") != "examples/dispatch.py":
+            continue
+        line = location["line"]
+        inside = (isinstance(span_start, int) and isinstance(span_end, int)
+                  and span_start <= line <= span_end)
+        entity_match = rec.get("entity_id") == twice_py
+        if not (inside or entity_match):
+            continue
+        source_line = dispatch_lines[line - 1] if 1 <= line <= len(dispatch_lines) else ""
+        text_ok = bool(phrase) and re.search(phrase, source_line) is not None
+        if text_basis(rec) and text_ok:
+            exact_hits.append(rec.get("id") or "examples/dispatch.py:%d" % line)
+    if not exact_hits:
+        issues.append("精确查询没有命中 examples/dispatch.py 中 twice 的真实原文行")
+
+    # 2) 两倍行为：只接受快照能证明为 2x 且无副作用的函数实体，choice 等不计入命中。
+    claims_by_subject: Dict[str, List[Dict[str, Any]]] = {}
+    for claim in raw.get("claims") or []:
+        if isinstance(claim, dict) and isinstance(claim.get("subject"), str):
+            claims_by_subject.setdefault(claim["subject"], []).append(claim)
+
+    def is_proved_double(ent: Any) -> bool:
+        if not isinstance(ent, dict) or ent.get("kind") != "function":
+            return False
+        signature = ent.get("poly_signature")
+        if not isinstance(signature, dict) or signature.get("x") != 2:
+            return False
+        for key, value in signature.items():
+            if key != "x" and isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0:
+                return False
+        related = claims_by_subject.get(ent.get("id"), [])
+        if not any(c.get("predicate") == "normal_return" and c.get("strength") == "proved"
+                   for c in related):
+            return False
+        if any(c.get("predicate") == "external_effect" for c in related):
+            return False
+        tags = set(ent.get("behavior_tags") or [])
+        if tags & {"has_external_call", "has_unconditional_external_call", "effectful"}:
+            return False
+        return True
+
+    double_set = {eid for eid, ent in entities.items() if is_proved_double(ent)}
+    double_records = records(r_double, "两倍行为")
+    double_hits: set = set()
+    double_false: List[str] = []
+    for rec in double_records:
+        ok, reasons = classify(rec)
+        if not ok:
+            reject(rec, reasons)
+            continue
+        eid = rec.get("entity_id")
+        ent = entities.get(eid) if isinstance(eid, str) else None
+        if isinstance(ent, dict) and eid in double_set:
+            double_hits.add(eid)
+        else:
+            double_false.append(str(eid))
+    expected_ids = ["fn:examples/dispatch.py:" + name
+                    for name in ("twice", "add_self", "fixed", "same_result")]
+    expected_ok = sorted(eid for eid in expected_ids if eid in double_set)
+    expected_unproved = sorted(eid for eid in expected_ids if eid not in double_set)
+    if expected_unproved:
+        issues.append("预期两倍示例无法由快照证明：%s" % expected_unproved)
+    missing = sorted(set(expected_ok) - double_hits)
+    if missing:
+        issues.append("两倍行为缺少有效命中：%s" % missing)
+    if double_false:
+        issues.append("两倍行为含非两倍或无效命中：%s" % sorted(set(double_false)))
+    choice_id = "fn:examples/dispatch.py:choice"
+
+    # 3) 调用 twice：结果必须指向真实 call operation，且 targets/relations 确实到达 twice。
+    twice_ids = {eid for eid, ent in entities.items()
+                 if ent.get("kind") == "function"
+                 and (ent.get("name") == "twice" or ent.get("original_name") == "twice"
+                      or eid.rsplit(":", 1)[-1] == "twice")}
+    if not twice_ids:
+        issues.append("快照中没有可识别的 twice 目标实体")
+    call_records = records(r_call, "调用")
+    call_hits: List[Dict[str, Any]] = []
+    call_bad: List[Dict[str, Any]] = []
+
+    def targets_twice(op: Dict[str, Any]) -> set:
+        targets: set = set()
+        for target in op.get("targets") or []:
+            value = target.get("entity_id") if isinstance(target, dict) else target
+            if isinstance(value, str):
+                targets.add(value)
+        if isinstance(op.get("callee_entity"), str):
+            targets.add(op["callee_entity"])
+        for rel in relations:
+            if (rel.get("source") == op.get("id")
+                    and str(rel.get("type") or "").upper() in ("CALLS", "MAY_CALL")
+                    and isinstance(rel.get("target"), str)):
+                targets.add(rel["target"])
+        return targets & twice_ids
+
+    for rec in call_records:
+        ok, reasons = classify(rec)
+        if not ok:
+            reject(rec, reasons)
+            continue
+        oid = rec.get("operation_id")
+        op = operations.get(oid) if isinstance(oid, str) else None
+        if not isinstance(op, dict):
+            call_bad.append({"id": rec.get("id"), "problems": ["没有指向真实 operation"]})
+            continue
+        problems: List[str] = []
+        if op.get("kind") != "call":
+            problems.append("operation kind=%r" % (op.get("kind"),))
+        op_location = {"path": op.get("path"), "line": op.get("line")}
+        location = rec.get("location") or {}
+        if not location_valid(op_location):
+            problems.append("operation 自身位置无效")
+        elif op.get("path") != location.get("path") or op.get("line") != location.get("line"):
+            problems.append("结果位置与 operation 位置不一致")
+        matched = targets_twice(op)
+        if not matched:
+            problems.append("targets/relations 未指向 twice")
+        if problems:
+            call_bad.append({"id": rec.get("id"), "problems": problems})
+        else:
+            call_hits.append({"operation_id": oid, "entity_id": rec.get("entity_id"),
+                              "targets": sorted(matched)})
+    if not call_hits:
+        issues.append("“哪里调用了 twice”没有返回真实 call operation")
+    if call_bad:
+        issues.append("“哪里调用了 twice”含非真实调用结果 %d 条：%s"
+                      % (len(call_bad), call_bad[:3]))
+    apply_hits = [hit for hit in call_hits
+                  if (operations.get(hit["operation_id"]) or {}).get("entity_id")
+                  == "fn:examples/dispatch.py:apply"]
+    if rejected:
+        issues.append("检索返回了 %d 条无法核验的无效记录：%s" % (len(rejected), rejected[:3]))
+
+    stats.update({
+        "exact_n": len(exact_records), "exact_hits": exact_hits,
+        "double_n": len(double_records), "double_hits": sorted(double_hits),
+        "double_set": len(double_set),
+        "double_expected_hits": sorted(set(expected_ids) & double_hits),
+        "double_missing": missing, "double_unproved": expected_unproved,
+        "double_false": sorted(set(double_false)), "double_choice": choice_id in double_false,
+        "call_n": len(call_records), "call_hits": len(call_hits),
+        "call_apply_hits": len(apply_hits), "call_bad": len(call_bad),
+        "rejected": len(rejected), "rejected_samples": rejected[:3],
+    })
+    return issues, stats
+
+
 def _t19(c: _Ctx) -> Dict[str, Any]:
+    title = "精确原文、两倍行为、调用 twice 三类检索各得其所"
+    group = "调用与路径"
     try:
         q_exact = "* 2"
         q_double = "正常返回结果对所有支持的输入均为 x 的两倍"
         q_call = "哪里调用了 twice"
-        r_exact = c.search(q_exact)
-        r_double = c.search(q_double)
-        r_call = c.search(q_call)
-        if any("_error" in r for r in (r_exact, r_double, r_call)):
-            errs = [r.get("_error") for r in (r_exact, r_double, r_call) if r.get("_error")]
-            return _item("T19", "精确原文、两倍行为、调用 twice 三类检索各得其所", "调用与路径", "fail", "检索模块异常：" + "；".join(errs), "")
-
-        def texts(res: Dict[str, Any]) -> List[Dict[str, Any]]:
-            return [r for r in (res.get("results") or []) if isinstance(r, dict)]
-
-        ex = texts(r_exact)
-        ex_hit = any(r.get("location", {}).get("path") == "examples/dispatch.py" or "examples/dispatch.py" in str(r.get("entity_id") or "") for r in ex)
-        double_results = texts(r_double)
-        double_ids = " ".join(str(r.get("entity_id") or "") + " " + str(r.get("title") or "") for r in double_results)
-        double_hits = [n for n in ("twice", "add_self", "fixed", "same_result") if n in double_ids]
-        call_results = texts(r_call)
-        call_hit = False
-        for r in call_results:
-            loc = r.get("location") or {}
-            text_all = json.dumps(r, ensure_ascii=False)
-            if "twice" in text_all and (r.get("kind") == "operation" or "apply" in text_all or loc.get("line") == 17):
-                call_hit = True
-        ok = ex_hit and len(double_hits) >= 3 and call_hit
-        detail = (f"“* 2” 首屏 {len(ex)} 条（命中 dispatch.py 源码位置：{ex_hit}）；两倍行为 {len(double_results)} 条，覆盖 {double_hits}；"
-                  f"“哪里调用了 twice” {len(call_results)} 条，定位调用点/apply：{call_hit}。三组查询的命中渠道与排序不同。")
-        if not ok:
-            detail += f" 原始摘要：double={[(r.get('title'), r.get('kind')) for r in double_results[:5]]}; call={[(r.get('title'), r.get('kind'), (r.get('location') or {}).get('line')) for r in call_results[:5]]}"
-        return _item("T19", "精确原文、两倍行为、调用 twice 三类检索各得其所", "调用与路径",
-                     "pass" if ok else "partial", detail,
-                     "精确词按原文位置；两倍行为按数值结论/行为标签召回；调用查询按 CALLS 边定位调用点，不靠文本相似度首条返回。")
+        searches: Dict[str, Dict[str, Any]] = {}
+        for label, query in (("exact", q_exact), ("double", q_double), ("call", q_call)):
+            try:
+                response = c.search(query)
+            except Exception as error:
+                return _item("T19", title, group, "fail",
+                             "检索“%s”异常：%s: %s" % (query, type(error).__name__, error), "")
+            if not isinstance(response, dict):
+                return _item("T19", title, group, "fail",
+                             "检索“%s”未返回映射结果，无法核对证据。" % query, "")
+            if response.get("_error"):
+                return _item("T19", title, group, "fail",
+                             "检索模块异常：" + str(response.get("_error")), "")
+            searches[label] = response
+        raw = getattr(c, "raw", None)
+        if not isinstance(raw, dict):
+            return _item("T19", title, group, "fail",
+                         "缺少当前快照 raw，无法核对检索结果的位置、实体与操作编号是否真实存在；按不可验证处理。", "")
+        issues, stats = _t19_evidence(raw, q_exact, q_double, q_call,
+                                      searches["exact"], searches["double"], searches["call"])
+        ok = not issues
+        detail = ("“%s” 返回 %s 条，其中真实原文命中 %d 条（examples/dispatch.py 中 twice 的定义范围且该行原文含检索词）；"
+                  "两倍行为 %s 条，命中 %d 个由快照证明的两倍函数（可证两倍函数共 %s 个，四个示例命中 %s，缺失 %s，非两倍误报 %s，choice 被排除=%s）；"
+                  "“%s” 返回 %s 条，真实 call operation 指向 twice %s 条（其中 examples/dispatch.py:apply 调用点 %s 条）；无效记录 %s 条。"
+                  % (q_exact, stats.get("exact_n", 0), len(stats.get("exact_hits") or []),
+                     stats.get("double_n", 0), len(stats.get("double_hits") or []),
+                     stats.get("double_set", 0), stats.get("double_expected_hits") or [],
+                     stats.get("double_missing") or "无", stats.get("double_false") or "无",
+                     "是" if stats.get("double_choice") else "否",
+                     q_call, stats.get("call_n", 0), stats.get("call_hits", 0),
+                     stats.get("call_apply_hits", 0), stats.get("rejected", 0)))
+        if issues:
+            detail += " 未通过原因：" + "；".join(issues[:8]) + ("；另有 %d 项" % (len(issues) - 8) if len(issues) > 8 else "")
+        return _item("T19", title, group, "pass" if ok else "fail", detail,
+                     "核对 snapshot.files/entities/operations：精确命中需真实行且原文含检索词；"
+                     "两倍行为仅计 normal_return 已证、poly_signature 等价于 2x 且无副作用的函数；"
+                     "调用命中需真实 call operation 的 targets/CALLS 指向 twice，不靠 title 文本。")
     except Exception as error:
-        return _item("T19", "精确原文、两倍行为、调用 twice 三类检索各得其所", "调用与路径", "fail", f"检查异常：{error}", "")
+        return _item("T19", title, group, "fail",
+                     "检查异常：%s: %s" % (type(error).__name__, error), "")
 
 
 def _t20(c: _Ctx) -> Dict[str, Any]:

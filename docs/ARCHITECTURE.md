@@ -20,17 +20,17 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 | 设计阶段 | 实现位置 | 主要产物 | 失败/缺口策略 |
 |---|---|---|---|
 | P00 清点 | `pipeline.load_project_inputs`、`scripts/build_assembly.sh` | 文件清单、哈希、角色、构建元数据、对象哈希 | 缺失输入记 `diagnostics`，不视为空库 |
-| P01 解析 | `frontends/python_frontend.py`、`c_frontend.py`、`ir_frontend.py`、`asm_frontend.py` | 带精确位置/地址的局部 IR、符号、类型、函数摘要 | 语法/预处理/未建模操作局部化并保留原文 |
-| P02 严格局部化简 | `engine.py` (`arithmetic`, `make_if`, `merge_returns`) | 折叠/消元值、规则编号、步骤记录 | 仅证明值时才投影；保留调用、读写、异常、条件 |
-| P03 结构建图 | `builder.py`、`assembly_adapter.py` | 目录/文件/类型/字段/函数/未知目标、`CONTAINS`/`DECLARES` | 未知目标按未解位置单独建节点 |
+| P01 解析 | `frontends/python_frontend.py`、`c_frontend.py`、`ir_frontend.py`、`asm_frontend.py`、`python_structure.py` | 带精确位置/地址的局部 IR、符号、类型、函数摘要；全部 Python 定义的语法索引与调用/导入候选 | 语法/预处理/未建模操作局部化并保留原文；语义不支持的函数仍保留结构实体和调用位置 |
+| P02 严格局部化简 | `engine.py` (`arithmetic`, `make_if`, `merge_returns`) | 折叠/消元值、规则编号、步骤记录 | 仅证明值时才投影；保留调用、读写、异常、条件；`and/or` 按顺序短路并返回实际操作数，局部/导入名优先于内建 |
+| P03 结构建图 | `builder.py`、`assembly_adapter.py`、`python_structure.py` | 目录/文件/类型/字段/函数/未知目标、`CONTAINS`/`DECLARES`；语法未建模函数标 `structural_only`；候选 `CALLS`/`MAY_CALL` 标明 `verified=false` 与依据 | 未知目标按未解位置单独建节点；候选绑定只作位置召回，不并入已证结论 |
 | P04 控制流与路径 | `engine.py` 路径敏感执行、`builder._make_branch_op`、`graphview.py` | 条件分支、按入口 scoped 的调用与转移、递归分量 | 路径超限/未建模循环 → 显式 unknown，不静默丢路径 |
 | P05 值流与版本 | `engine.py` (`Val`, 字段版本, 入口特化)、`builder._make_field_op` | 读取/写入、值版本、实参绑定/参数来源、`arg_origins` | 环境读取每次产生新版本；未知调用后不复用旧值 |
 | P06 存储与效果 | `engine.py` 的 `read/write/effect/exceptions`、`F02` | 字段位置、条件写回、钳位扣减、外部效果 | 未知调用保留 `open` 与外部效果缺口 |
 | P07 调用 | `engine.invoke_target`、`builder._make_call_op`、`assembly_adapter._make_function_relations` | 调用点、直接/回调/间接/尾调用边、上下文、绑定 | 候选不封闭时保留目标集合与 `tgt_closure=open` |
-| P08 跨函数推导 | `engine` 内联展开（入口级特化）+ 递归保护 + `merge_returns` | 正常返回表达式、条件、效果、假设 | 递归→不透明 token + partial；深度/路径预算→unknown |
+| P08 跨函数推导 | `engine` 内联展开（入口级特化）+ 递归保护 + `merge_returns`；`pipeline._attach_imported_functions` 解析显式 `from … import …` 顶层函数 | 正常返回表达式、条件、效果、假设；跨文件本地模型带 `module_path` 参与内联，缓存键含导入模型 | 递归→不透明 token + partial；深度/路径预算→unknown；动态分派/属性/星号导入不冒充已解析 |
 | P09 分类、结构与相似 | `structure_builder.py` | 行为标签、数值等价族、`clamp-decrement` 模式族、相似对、枢纽 | 相似/同构只给候选；数值等价仅覆盖 `normal_return` |
 | P10 初次传播 | `labels.py` | 字段名称仅沿同一 `field_entity` 传播；冲突冻结；原符号保留 | 跨 owner 同名、通用函数、结构族、局部值均不继承 |
-| P11 基础索引 | `search.py`（纯函数，不读 DB/网络） | 精确词/符号、行为、调用路径、字段读写、结构/未知查询 | 未分析区域列入覆盖说明；不把相似度当事实 |
+| P11 基础索引 | `search.py`（纯函数，不读 DB/网络；只读索引按快照对象复用） | 精确词/符号、行为、调用路径、字段读写、结构/未知查询；“哪里调用了 X”同时返回已证调用点和语法候选调用点 | 未分析区域列入覆盖说明；不把相似度/候选绑定当事实；入口过滤按标识符边界解析 |
 | P12 补义计划与模型调用 | `enrichment.plan_tasks`、`server.*`、`store.llm_invocations` | M01–M06 任务单、证据白名单、预算与调用记录 | 默认 `disabled`；缺失配置/预算耗尽/失败均不阻塞静态路径 |
 | P13 校验与重传播 | `enrichment.validate_response`、`labels.decorate_snapshot`、`server.run_task` | 候选批注、拒绝项、反例、冲突记录、传播标签 | 虚构证据/位置、越权 scope、`always_decrease` 被拒；候选不写事实层 |
 | P14 发布 | `store.save_snapshot`/`activate_snapshot`、`pipeline.build_snapshot` | 不可变快照、`current_snapshot_id` 原子指针、增量缓存 | 失败保留上一当前版本；历史快照不删除 |
@@ -173,10 +173,26 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 **验证资产**：
 
-- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，39 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）。新增测试总数由 `python3 -m unittest discover -s tests -v` 完整列出。
+- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）与独立评审回归（`test_review_fixes.py`，18 用例）。当前共 **303 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
 - `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **25 通过 / 1 部分 / 0 未通过**。
 - `experiments/observations.py` 保持原 65,536 输入全量对照结论（值相同/进位不同/日志不同/三项全开）。
 - `scripts/verify_all.sh` 离线复跑全部测试、CLI 与验收。
+- 独立评审脚本（评审方单独提供，本地 `docs/review/`，未随仓库提交）`recheck.py --check` 在固定 `f89bda4` 输入与当前工作区均 `flags=[]`；复测表与修复详情见 [REVIEW_FIXES.md](REVIEW_FIXES.md)。
+
+**独立评审后的实现补充**：
+
+- **正确性**：`and/or` 三操作数短路/操作数返回、局部与导入名遮蔽内建、比较谓词显示；未知调用导致字段旧值失效时，F02 严格下降降为 `partial` + `captured_read` 基准而非 closed；源码/制品哈希与 manifest 实际比对，失配时隔离映射与签名，不靠名称恢复；ARM64 移位/扩展与 x86 位宽处理，未支持组合显式降级。
+- **结构级调用图**：`python_structure.analyze_file` 提取全部函数（顶层/方法/嵌套/异步）、调用点与导入；builder 新增 structural-only 函数实体和语法调用操作。候选边 `certainty=candidate`、`verified=false`，记录 binding basis 与 `target_closure=open`；检索调用点返回它们并显示“绑定未核实”。固定 `f89bda4` 自分析得到 809 个函数实体和 3658 `CALLS` + 36 `MAY_CALL`（语义仍全 unknown）；42 道调用位置题的“哪里调用了 X”从 0/42 提升为 42/42（前五）且首条 42/42，直接符号前五 42/42。
+- **独立汇编与输入**：自动发现 `.s/.asm` 并送入汇编前端；没有 listing 时不造地址，用文件/函数/行/序号作键，adapter 按行与条件连接真实转移/调用上下文。
+- **验收自身**：T16 传播异常不再被吞；T19 校验真实文件行界、实体/操作/结论存在性、真实两倍集合与真实调用边，title 伪造或 9999 行不再通过。
+
+**仍然保留的缺口与明确不声称**：
+
+- **T10**：寄存器/栈槽值版本仍只在汇编求值内部维护，未发布为独立图实体；T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证。T10 仍是唯一 `partial`。
+- **语义覆盖仍不通用**：自分析 809 个函数仍全部 `unknown`；结构图只证明语法位置，不证明动态绑定、返回值或副作用。无注解的 9 个两倍函数仍不会被证明（弃答而非误报），尚无“假设参数为内置整数”模式。
+- **跨文件范围**：只精确处理显式 `from … import …`（含相对导入/别名）顶层函数；不处理 `import a; a.fn()`、星号/重导出、实例方法/动态分派、全局可变状态与循环导入。
+- **汇编范围**：支持样本相关子集与移位/扩展，但 `ror`、寄存器变量移位、预/后变址、FP/SIMD/原子/复杂内存等仍降级；独立文本无真实地址，无法代替反汇编器或目标执行。
+- **验证深度**：T16/T19 已加负对照，其余验收条目尚未逐项变异测试；无真实 LLM 的质量/成本或真人理解时间对照，`evaluation.md` 六组试验未开展；性能基准仅限当前小/中型工程。
 
 **唯一的 `partial`：T10（寄存器/栈槽值版本图）**
 
@@ -202,6 +218,7 @@ codeatlas/
   engine.py              路径敏感符号求值、调用内联、F02、证明缺口
   builder.py             快照构建（实体/关系/操作/结论/证据）
   assembly_adapter.py    汇编结果 → 关系/结论/未知目标/跨入口调用
+  python_structure.py    Python 只读语法结构索引与候选调用解析
   structure_builder.py   数值等价、行为模式族、相似对、枢纽
   graphview.py           局部关系图（0-1 BFS、入口过滤、递归分量）
   labels.py              命名候选传播、冲突冻结、撤销恢复、证据校验

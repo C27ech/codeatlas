@@ -55,6 +55,7 @@ class Value:
 @dataclass(frozen=True)
 class Const(Value):
     n: int
+    width: int = 32
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,17 @@ class Bin(Value):
     op: str
     a: "Value"
     b: "Value"
+    width: int = 32
+
+
+@dataclass(frozen=True)
+class Ext(Value):
+    """Signed extension of ``arg`` from ``from_bits`` to ``to_bits`` bits."""
+
+    arg: "Value"
+    from_bits: int
+    to_bits: int = 32
+    signed: bool = True
 
 
 @dataclass(frozen=True)
@@ -125,8 +137,32 @@ def hex_addr(value: Optional[int]) -> Optional[str]:
     return "0x%x" % int(value)
 
 
-def _const(n: int) -> Const:
-    return Const(int(n) % U32)
+def _const(n: int, width: int = 32) -> Const:
+    return Const(int(n) % (1 << width), width)
+
+
+def _value_width(v: Value) -> Optional[int]:
+    """Best-effort bit width of a numeric value (None = width-agnostic atom)."""
+
+    if isinstance(v, Const):
+        return v.width
+    if isinstance(v, Bin):
+        return v.width
+    if isinstance(v, Ext):
+        return v.to_bits
+    if isinstance(v, If):
+        a = _value_width(v.yes)
+        b = _value_width(v.no)
+        if a is not None and a == b:
+            return a
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return None
+    if isinstance(v, (FnRef, Addr)):
+        return 64
+    return None
 
 
 def fmt(v: Value) -> str:
@@ -146,56 +182,76 @@ def fmt(v: Value) -> str:
         return "(%s %s %s)" % (fmt(v.a), v.op, fmt(v.b))
     if isinstance(v, If):
         return "(%s ? %s : %s)" % (v.cond.pos, fmt(v.yes), fmt(v.no))
+    if isinstance(v, Ext):
+        return "(sext%d(%s))" % (v.from_bits, fmt(v.arg))
     return str(v)
 
 
 def _is_const(v: Value, n: int) -> bool:
-    return isinstance(v, Const) and v.n == (n % U32)
+    if not isinstance(v, Const):
+        return False
+    return v.n == (n % (1 << v.width))
 
 
 def _same_value(a: Value, b: Value) -> bool:
-    """Structural equality plus u32 polynomial identity (as in source engine)."""
+    """Structural equality plus polynomial identity in the expression's width."""
+
     if a == b:
         return True
-    pa = _poly(a)
-    pb = _poly(b)
+    if isinstance(a, Const) and isinstance(b, Const):
+        return a.n == b.n
+    wa, wb = _value_width(a), _value_width(b)
+    if wa is not None and wb is not None and wa != wb:
+        return False
+    w = wa if wa is not None else (wb if wb is not None else 32)
+    pa = _poly(a, w)
+    pb = _poly(b, w)
     if pa is None or pb is None:
         return False
     return pa == pb
 
 
-def _poly(v: Value) -> Optional[Dict[tuple, int]]:
-    """Polynomial normal form over Z/(2**32) for +, -, * expressions.
+def _poly(v: Value, width: Optional[int] = None) -> Optional[Dict[tuple, int]]:
+    """Polynomial normal form over Z/(2**w) for +, -, * expressions.
 
-    Anything outside that fragment (``If``, opaque calls, comparisons, ...) is
-    treated as an independent atom.  This mirrors ``semantic_core.polynomial``.
+    Anything outside the arithmetic fragment (``If``, opaque calls, extension
+    nodes, comparisons, ...) is treated as an independent atom.  A child
+    expression with a different declared width is also treated as an atom: we
+    never apply 32-bit polynomial identities to 64-bit arithmetic.
     """
 
-    if isinstance(v, Const):
-        return {(): v.n} if v.n else {}
-    if isinstance(v, Bin) and v.op in ("+", "-", "*"):
-        a = _poly(v.a)
-        b = _poly(v.b)
-        if a is None or b is None:
-            return None
-        out: Dict[tuple, int] = {}
-        if v.op == "*":
-            for ma, ca in a.items():
+    w = width if width is not None else (_value_width(v) or 32)
+    mod = 1 << w
+
+    def node(x: Value) -> Dict[tuple, int]:
+        if isinstance(x, Const):
+            n = x.n % mod
+            return {(): n} if n else {}
+        if isinstance(x, Bin) and x.op in ("+", "-", "*") and x.width == w:
+            a = node(x.a)
+            b = node(x.b)
+            out: Dict[tuple, int] = {}
+            if x.op == "*":
+                for ma, ca in a.items():
+                    for mb, cb in b.items():
+                        key = tuple(sorted(ma + mb, key=repr))
+                        out[key] = (out.get(key, 0) + ca * cb) % mod
+            else:
+                out = dict(a)
+                sign = 1 if x.op == "+" else -1
                 for mb, cb in b.items():
-                    key = tuple(sorted(ma + mb, key=repr))
-                    out[key] = (out.get(key, 0) + ca * cb) % U32
-        else:
-            out = dict(a)
-            sign = 1 if v.op == "+" else -1
-            for mb, cb in b.items():
-                out[mb] = (out.get(mb, 0) + sign * cb) % U32
-        out = {k: c for k, c in out.items() if c}
-        return out
+                    out[mb] = (out.get(mb, 0) + sign * cb) % mod
+            return {k: c for k, c in out.items() if c}
+        try:
+            hash(x)
+        except TypeError:  # pragma: no cover - defensive
+            return None
+        return {(x,): 1}
+
     try:
-        hash(v)
+        return node(v)
     except TypeError:  # pragma: no cover - defensive
         return None
-    return {(v,): 1}
 
 
 def _zero_cond(expr: Value) -> Cond:
@@ -291,8 +347,16 @@ def _as_const(v: Value) -> Optional[int]:
     return v.n if isinstance(v, Const) else None
 
 
-def _arith(op: str, a: Value, b: Value) -> Value:
-    """Arithmetic/bitwise operation with constant folding and small identities."""
+def _arith(op: str, a: Value, b: Value, width: int = 32) -> Value:
+    """Arithmetic/bitwise operation within ``width`` bits (default u32).
+
+    Constant folding, a handful of ring identities and expression building all
+    use the same width, so a 64-bit operation is never folded with a 32-bit
+    modulus (and vice versa).
+    """
+
+    w = int(width)
+    mask = (1 << w) - 1
 
     if isinstance(a, Unknown) or isinstance(b, Unknown):
         reason = a.reason if isinstance(a, Unknown) else b.reason  # type: ignore[union-attr]
@@ -323,27 +387,27 @@ def _arith(op: str, a: Value, b: Value) -> Value:
         # Numeric code may legitimately select a value with If; arithmetic on
         # it stays symbolic.  Function addresses only participate in +0.
         if isinstance(a, If) or isinstance(b, If):
-            return Bin(op, a, b)
+            return Bin(op, a, b, w)
         return Unknown("对函数地址做 %s 运算未建模" % op)
 
     ca, cb = _as_const(a), _as_const(b)
     if ca is not None and cb is not None:
         if op == "+":
-            return _const(ca + cb)
+            return _const(ca + cb, w)
         if op == "-":
-            return _const(ca - cb)
+            return _const(ca - cb, w)
         if op == "*":
-            return _const(ca * cb)
+            return _const(ca * cb, w)
         if op == "&":
-            return _const(ca & cb)
+            return _const(ca & cb, w)
         if op == "|":
-            return _const(ca | cb)
+            return _const(ca | cb, w)
         if op == "^":
-            return _const(ca ^ cb)
+            return _const(ca ^ cb, w)
         if op == "<<":
-            return _const((ca << (cb % 64)) if cb < 64 else 0)
+            return _const((ca << cb) if 0 <= cb < w else 0, w)
         if op == ">>":
-            return _const((ca >> cb) if cb < 64 else 0)
+            return _const((ca >> cb) if 0 <= cb < w else 0, w)
 
     if op == "+":
         if _is_const(a, 0):
@@ -351,28 +415,34 @@ def _arith(op: str, a: Value, b: Value) -> Value:
         if _is_const(b, 0):
             return a
         if a == b:
-            return _mul_const(a, 2)
-        return Bin("+", a, b)
+            return _mul_const(a, 2, w)
+        linear = _try_linear("+", a, b, w)
+        if linear is not None:
+            return linear
+        return Bin("+", a, b, w)
     if op == "-":
         if _is_const(b, 0):
             return a
         if a == b:
-            return _const(0)
-        return Bin("-", a, b)
+            return _const(0, w)
+        linear = _try_linear("-", a, b, w)
+        if linear is not None:
+            return linear
+        return Bin("-", a, b, w)
     if op == "*":
         if _is_const(a, 0) or _is_const(b, 0):
-            return _const(0)
+            return _const(0, w)
         if _is_const(a, 1):
             return b
         if _is_const(b, 1):
             return a
-        return Bin("*", a, b)
+        return Bin("*", a, b, w)
     if op == "&":
         if _is_const(a, 0) or _is_const(b, 0):
-            return _const(0)
-        if _is_const(a, U32_MASK):
+            return _const(0, w)
+        if _is_const(a, mask):
             return b
-        if _is_const(b, U32_MASK):
+        if _is_const(b, mask):
             return a
         if a == b:
             return a
@@ -383,10 +453,10 @@ def _arith(op: str, a: Value, b: Value) -> Value:
             return b
         # Collapse nested constant masks: (x & m1) & m2 == x & (m1 & m2).
         if isinstance(a, Bin) and a.op == "&" and isinstance(a.b, Const) and isinstance(b, Const):
-            return _arith("&", a.a, _const(a.b.n & b.n))
+            return _arith("&", a.a, _const(a.b.n & b.n, w), w)
         if isinstance(b, Bin) and b.op == "&" and isinstance(b.b, Const) and isinstance(a, Const):
-            return _arith("&", b.a, _const(b.b.n & a.n))
-        return Bin("&", a, b)
+            return _arith("&", b.a, _const(b.b.n & a.n, w), w)
+        return Bin("&", a, b, w)
     if op == "|":
         if _is_const(a, 0):
             return b
@@ -394,38 +464,125 @@ def _arith(op: str, a: Value, b: Value) -> Value:
             return a
         if a == b:
             return a
-        return Bin("|", a, b)
+        return Bin("|", a, b, w)
     if op == "^":
         if _is_const(a, 0):
             return b
         if _is_const(b, 0):
             return a
         if a == b:
-            return _const(0)
-        return Bin("^", a, b)
+            return _const(0, w)
+        return Bin("^", a, b, w)
     if op == "<<":
-        return Bin("<<", a, b)
+        return Bin("<<", a, b, w)
     if op == ">>":
         if _is_const(b, 0):
             return a
-        return Bin(">>", a, b)
+        return Bin(">>", a, b, w)
     return Unknown("未建模的运算 %s" % op)
 
 
-def _mul_const(v: Value, k: int) -> Value:
+def _mul_const(v: Value, k: int, width: int = 32) -> Value:
     if k == 0:
-        return _const(0)
+        return _const(0, width)
     if k == 1:
         return v
-    return Bin("*", v, _const(k))
+    return Bin("*", v, _const(k, width), width)
+
+
+def _linear_terms(v: Value, width: int) -> Optional[Dict[Optional[Value], int]]:
+    """Flatten an affine expression into ``{atom_or_None: coefficient}``.
+
+    ``None`` is the constant term.  Only +, - and multiplication by a constant
+    are linear; anything else (If, shifts, bitwise ops, Ext, a different-width
+    Bin) is treated as one atom.  Returns None when not representable.
+    """
+
+    mod = 1 << width
+    if isinstance(v, Const):
+        return {None: v.n % mod}
+    if isinstance(v, Bin) and v.width == width:
+        if v.op in ("+", "-"):
+            a = _linear_terms(v.a, width)
+            b = _linear_terms(v.b, width)
+            if a is None or b is None:
+                return None
+            out = dict(a)
+            sign = 1 if v.op == "+" else -1
+            for k, c in b.items():
+                out[k] = (out.get(k, 0) + sign * c) % mod
+            return {k: c for k, c in out.items() if c}
+        if v.op == "*":
+            ca = v.a.n if isinstance(v.a, Const) else None
+            cb = v.b.n if isinstance(v.b, Const) else None
+            if ca is not None:
+                inner = _linear_terms(v.b, width)
+                return None if inner is None else {k: (c * ca) % mod for k, c in inner.items() if (c * ca) % mod}
+            if cb is not None:
+                inner = _linear_terms(v.a, width)
+                return None if inner is None else {k: (c * cb) % mod for k, c in inner.items() if (c * cb) % mod}
+    return {v: 1}
+
+
+def _try_linear(op: str, a: Value, b: Value, width: int) -> Optional[Value]:
+    """Simplify a univariate affine expression (``x + (x * 2) -> (x * 3)``).
+
+    Multi-atom results keep the original binary shape so expressions such as
+    ``(x - y)`` stay readable.  A negative coefficient in the top bit range is
+    left uncombined for the same reason.
+    """
+
+    mod = 1 << width
+    ta = _linear_terms(a, width)
+    tb = _linear_terms(b, width)
+    if ta is None or tb is None:
+        return None
+    out = dict(ta)
+    sign = 1 if op == "+" else -1
+    for k, c in tb.items():
+        out[k] = (out.get(k, 0) + sign * c) % mod
+    out = {k: c for k, c in out.items() if c}
+    atoms = [k for k in out if k is not None]
+    const = out.get(None, 0)
+    if len(atoms) != 1:
+        return None
+    atom = atoms[0]
+    coeff = out[atom]
+    if coeff >= (1 << (width - 1)) or const >= (1 << (width - 1)):
+        # Keep a subtraction of a positive constant readable as ``x - 4096``
+        # instead of rewriting it as ``x + 4294963200``.
+        return None
+    term = atom if coeff == 1 else Bin("*", atom, _const(coeff, width), width)
+    if const == 0:
+        return term
+    return Bin("+", term, _const(const, width), width)
 
 
 def _truncate(v: Value, bits: int) -> Value:
     """Model a sub-register read: keep the low ``bits`` bits."""
 
-    if bits >= 32:
+    if bits >= 64:
         if isinstance(v, Const):
-            return _const(v.n & ((1 << min(bits, 64)) - 1))
+            return _const(v.n & ((1 << 64) - 1), 64)
+        return v
+    if bits == 32:
+        if isinstance(v, Const):
+            return _const(v.n & U32_MASK)
+        if isinstance(v, (Sym, FnRef, Addr, CallTok, Unknown)):
+            # Width-agnostic atoms and opaque addresses are left intact; a
+            # pointer is not a number to mask with 0xffffffff.
+            return v
+        if isinstance(v, If):
+            return If(v.cond, _truncate(v.yes, 32), _truncate(v.no, 32))
+        if isinstance(v, Ext):
+            if v.to_bits <= 32:
+                return v
+            return (_sign_extend_bits(v.arg, v.from_bits, 32) if v.signed
+                    else _zero_extend_bits(v.arg, v.from_bits, 32))
+        if _value_width(v) == 64:
+            return _arith("&", v, Const(U32_MASK, 64), 64)
+        return v
+    if bits > 32:
         return v
     mask = (1 << bits) - 1
     if isinstance(v, Const):
@@ -434,43 +591,94 @@ def _truncate(v: Value, bits: int) -> Value:
         return v
     if isinstance(v, If):
         return If(v.cond, _truncate(v.yes, bits), _truncate(v.no, bits))
+    if isinstance(v, Ext):
+        if v.to_bits <= bits:
+            return v
+        if v.from_bits >= bits:
+            return _truncate(v.arg, bits)
+        return Ext(v.arg, v.from_bits, bits, v.signed)
     if isinstance(v, (FnRef, Addr, CallTok, Unknown)):
         return v
-    return _arith("&", v, _const(mask))
+    return _arith("&", v, _const(mask), 32)
 
 
-def _shift_left(v: Value, k: int) -> Value:
+def _shift_left(v: Value, k: int, width: int = 32) -> Value:
     if k == 0:
         return v
-    if k >= 32:
-        return _const(0)
+    if k < 0:
+        return Unknown("负移位量 %d" % k)
+    if k >= width:
+        return _const(0, width)
     if isinstance(v, Const):
-        return _const(v.n << k)
-    return _arith("*", v, _const((1 << k) % U32))
-
-
-def _shift_right(v: Value, k: int, arithmetic: bool = False) -> Value:
-    if k == 0:
-        return v
-    if k >= 32:
-        return _const(0)
-    if isinstance(v, Const):
-        return _const(v.n >> k)
+        return _const(v.n << k, width)
     if isinstance(v, If):
-        return If(v.cond, _shift_right(v.yes, k, arithmetic), _shift_right(v.no, k, arithmetic))
-    return Bin(">>" if not arithmetic else ">>s", v, _const(k))
+        return If(v.cond, _shift_left(v.yes, k, width), _shift_left(v.no, k, width))
+    return _arith("*", v, _const(1 << k, width), width)
 
 
-def _sign_extend(v: Value, bits: int) -> Value:
-    if bits >= 32:
+def _shift_right(v: Value, k: int, arithmetic: bool = False,
+                 width: int = 32) -> Value:
+    if k == 0:
         return v
+    if k < 0:
+        return Unknown("负移位量 %d" % k)
     if isinstance(v, Const):
-        m = 1 << (bits - 1)
-        n = v.n & ((1 << bits) - 1)
-        if n & m:
-            n -= (1 << bits)
-        return _const(n)
-    return Unknown("从 %d 位符号扩展未建模" % bits)
+        n = v.n & ((1 << width) - 1)
+        if arithmetic and n & (1 << (width - 1)):
+            n -= 1 << width
+        return _const((n >> k) if k < width else (0 if not arithmetic else (-1 if n < 0 else 0)),
+                      width)
+    if k >= width:
+        if not arithmetic:
+            return _const(0, width)
+        return Bin(">>s", v, _const(k, width), width)
+    if isinstance(v, If):
+        return If(v.cond, _shift_right(v.yes, k, arithmetic, width),
+                  _shift_right(v.no, k, arithmetic, width))
+    return Bin(">>s" if arithmetic else ">>", v, _const(k, width), width)
+
+
+def _sign_extend_bits(v: Value, frm: int, to: int) -> Value:
+    """Two's-complement extension from ``frm`` bits to ``to`` bits."""
+
+    if frm >= to:
+        if frm == to:
+            return _truncate(v, to)
+        return _truncate(v, to)
+    if isinstance(v, Const):
+        n = v.n & ((1 << frm) - 1)
+        if n & (1 << (frm - 1)):
+            n -= 1 << frm
+        return _const(n, to)
+    if isinstance(v, If):
+        return If(v.cond, _sign_extend_bits(v.yes, frm, to),
+                  _sign_extend_bits(v.no, frm, to))
+    if isinstance(v, Ext) and v.signed and v.from_bits <= frm:
+        return Ext(v.arg, v.from_bits, to, True)
+    return Ext(v, frm, to, True)
+
+
+def _sign_extend(v: Value, bits: int, to_bits: int = 32) -> Value:
+    return _sign_extend_bits(v, bits, to_bits)
+
+
+def _zero_extend_bits(v: Value, frm: int, to: int) -> Value:
+    """Zero extension: low ``frm`` bits interpreted as an unsigned number."""
+
+    if frm >= to:
+        if frm == to:
+            return _truncate(v, to)
+        return _truncate(v, to)
+    if isinstance(v, Const):
+        return _const(v.n & ((1 << frm) - 1), to)
+    if isinstance(v, If):
+        return If(v.cond, _zero_extend_bits(v.yes, frm, to),
+                  _zero_extend_bits(v.no, frm, to))
+    if frm >= 32:
+        # Every numeric atom in the model is a non-negative value, so taking a
+        # 32-bit low half and treating it as 64-bit is already zero extension.
+        return v
+    return _truncate(v, frm)
 
 
 # ---------------------------------------------------------------------------
@@ -926,6 +1134,47 @@ def _arm_mem(tok: str) -> Optional[Tuple[str, int]]:
     return m.group(1), off
 
 
+# ARM64 register-operand modifiers: `lsl/lsr/asr/ror #k` after a shifted
+# register, or `uxtb/uxth/uxtw/uxtx/sxtb/sxth/sxtw/sxtx {#k}` after an extended
+# register.  The optional amount after an extend is 0..4.
+_ARM_SHIFT_MOD_RE = re.compile(
+    r"^(lsl|lsr|asr|ror)\s*(?:#\s*)?(-?(?:0x[0-9a-fA-F]+|\d+))$", re.I)
+_ARM_EXTEND_MOD_RE = re.compile(
+    r"^(uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)"
+    r"(?:\s*(?:#|lsl\s*#?)\s*(-?(?:0x[0-9a-fA-F]+|\d+)))?$", re.I)
+
+
+def _arm_parse_modifier(tokens: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """Parse trailing ARM64 shift/extend operand modifiers.
+
+    ``tokens`` are the operands after the leading register operands, e.g.
+    ``["lsl #1"]`` or ``["uxtw #2"]`` (or ``["uxtw", "lsl #2"]``).  ``None``
+    means no modifier was present.  An ``invalid`` marker is returned for any
+    other text so callers can refuse to silently ignore it.
+    """
+
+    if not tokens:
+        return None
+    text = " ".join(t.strip() for t in tokens if t.strip())
+    m = _ARM_SHIFT_MOD_RE.match(text)
+    if m:
+        try:
+            amount = int(m.group(2), 0)
+        except ValueError:
+            return {"kind": "invalid", "text": text}
+        return {"kind": "shift", "shift": m.group(1).lower(),
+                "amount": amount, "text": text}
+    m = _ARM_EXTEND_MOD_RE.match(text)
+    if m:
+        try:
+            amount = int(m.group(2), 0) if m.group(2) is not None else 0
+        except ValueError:
+            return {"kind": "invalid", "text": text}
+        return {"kind": "extend", "extend": m.group(1).lower(),
+                "amount": amount, "text": text}
+    return {"kind": "invalid", "text": text}
+
+
 _X86_WIDTH = {"b": 8, "w": 16, "l": 32, "q": 64}
 
 # canonical 64-bit register -> (32-bit, 16-bit, low 8-bit, high 8-bit or None)
@@ -1231,6 +1480,8 @@ def _contains_unknown(v: Value) -> bool:
         return _contains_unknown(v.a) or _contains_unknown(v.b)
     if isinstance(v, If):
         return _contains_unknown(v.yes) or _contains_unknown(v.no)
+    if isinstance(v, Ext):
+        return _contains_unknown(v.arg)
     return False
 
 
@@ -1247,6 +1498,8 @@ def _unknown_reasons(v: Value) -> List[str]:
         elif isinstance(x, If):
             walk(x.yes)
             walk(x.no)
+        elif isinstance(x, Ext):
+            walk(x.arg)
 
     walk(v)
     return out
@@ -1359,13 +1612,13 @@ class _Session:
                     return Unknown("未初始化的寄存器 %s" % canon)
             st.regs[canon] = atom
         v = st.regs[canon]
-        return _truncate(v, bits) if bits < 32 else v
+        return _truncate(v, bits)
 
     def _write_canon(self, st: _State, canon: str, bits: int, value: Value) -> None:
         if canon is None:
             return
         if bits >= 32:
-            st.regs[canon] = value
+            st.regs[canon] = _truncate(value, bits)
             return
         mask = (1 << bits) - 1
         tv = _truncate(value, bits)
@@ -1400,6 +1653,83 @@ class _Session:
         canon, bits = parts
         self._write_canon(st, canon, bits, value)
 
+    def _arm_rm_operand(self, st: _State, rm: str, width: int,
+                        mod_tokens: Sequence[str], *, allow_extend: bool,
+                        mnemonic: str) -> Tuple[Value, str]:
+        """Read Rm and apply its optional shift/extend modifier.
+
+        Every modifier that is present is either modelled exactly (in the
+        32/64-bit domain selected by the destination register) or raises
+        :class:`AsmUnsupported`; an unrecognised modifier is never silently
+        dropped.  Returns ``(value, modifier_text)``.
+        """
+
+        parts = _arm_reg_parts(rm)
+        if parts is None:
+            raise AsmUnsupported("%s 的操作数 %s 不是已建模的 ARM64 寄存器" % (mnemonic, rm))
+        rm_bits = parts[1]
+        mod = _arm_parse_modifier(mod_tokens)
+        if mod is not None and mod.get("kind") == "invalid":
+            raise AsmUnsupported("%s 的寄存器修饰 `%s` 未建模" % (
+                mnemonic, mod.get("text") or " ".join(mod_tokens)))
+
+        if mod is None:
+            if rm_bits != width:
+                raise AsmUnsupported("%s：寄存器 %s 的位宽 %d 与目标位宽 %d 不一致" % (
+                    mnemonic, rm, rm_bits, width))
+            return self._arm_read(st, rm), ""
+
+        if mod["kind"] == "shift":
+            shift = mod["shift"]
+            amount = int(mod["amount"])
+            if shift == "ror":
+                # ROR is accepted by the assembler for logical shifted-register
+                # forms, but rotating is not part of this modelled subset.
+                raise AsmUnsupported("%s 的 ror 移位修饰未建模" % mnemonic)
+            if rm_bits != width:
+                raise AsmUnsupported("%s：移位寄存器 %s 的位宽 %d 与目标位宽 %d 不一致" % (
+                    mnemonic, rm, rm_bits, width))
+            if amount < 0 or amount >= width:
+                raise AsmUnsupported("%s 的移位量 %s 超出 %d 位域（0..%d）" % (
+                    mnemonic, mod["text"], width, width - 1))
+            v = self._arm_read(st, rm)
+            if shift == "lsl":
+                out = _shift_left(v, amount, width)
+            elif shift == "lsr":
+                out = _shift_right(v, amount, False, width)
+            else:  # asr
+                out = _shift_right(v, amount, True, width)
+            return out, "%s #%d" % (shift, amount)
+
+        # Extend modifier (ADD/SUB and CMP/CMN extended-register forms only).
+        if not allow_extend:
+            raise AsmUnsupported("%s 不接受扩展寄存器修饰 %s" % (mnemonic, mod["extend"]))
+        token = mod["extend"]
+        amount = int(mod["amount"])
+        if amount < 0 or amount > 4:
+            raise AsmUnsupported("%s 的扩展移位量 #%d 超出 0..4" % (mnemonic, amount))
+        low = {"b": 8, "h": 16, "w": 32, "x": 64}[token[-1]]
+        signed = token.startswith("sx")
+        if low == 64:
+            # UXTX/SXTX use the full source register; on a W register that is
+            # the 32-bit value, which is the natural zero/sign extension.
+            low = min(64, rm_bits)
+        elif low > rm_bits:
+            raise AsmUnsupported("%s 的 %s 修饰无法从 %d 位寄存器取得 %d 位" % (
+                mnemonic, token, rm_bits, low))
+        v = self._arm_read(st, rm)
+        if signed:
+            ext = _sign_extend_bits(v, low, width)
+        elif rm_bits == 64 and low == 32 and width == 64:
+            # UXTW on an X register: zero-extend the low word, which needs an
+            # explicit mask because the source may carry high bits.
+            ext = _arith("&", v, _const(U32_MASK, width), width)
+        else:
+            ext = _zero_extend_bits(v, low, width)
+        out = _shift_left(ext, amount, width)
+        text = token + ((" #%d" % amount) if amount else "")
+        return out, text
+
     def _x86_read(self, st: _State, name: str, lazy: bool = True) -> Value:
         parts = _x86_reg_parts(name)
         if parts is None:
@@ -1407,7 +1737,8 @@ class _Session:
         canon, bits, high = parts
         if high:
             v = self._read_canon(st, canon, 64, lazy)
-            return _truncate(_shift_right(v, 8), 8)
+            w = 64 if _value_width(v) == 64 else 32
+            return _truncate(_shift_right(v, 8, False, w), 8)
         return self._read_canon(st, canon, bits, lazy)
 
     def _x86_write(self, st: _State, name: str, value: Value) -> None:
@@ -1471,9 +1802,15 @@ class _Session:
             raise AsmUnsupported("无法解析 ARM64 内存操作数 %s" % mem_tok)
         return parsed
 
-    def _x86_effective_value(self, st: _State, mem: Dict[str, Any]) -> Value:
-        """Compute the address expression for an x86 memory operand (LEA)."""
+    def _x86_effective_value(self, st: _State, mem: Dict[str, Any],
+                             width: int = 64) -> Value:
+        """Compute the address expression for an x86 memory operand (LEA).
 
+        ``width`` is the arithmetic width: 32 for ``leal``, 64 for addresses
+        and ``leaq``, so 32-bit address arithmetic wraps and 64-bit does not.
+        """
+
+        w = int(width)
         sym = mem.get("symbol")
         base = mem.get("base")
         if base == "rip" or (base is None and sym is not None):
@@ -1487,17 +1824,17 @@ class _Session:
             idx = self._x86_read(st, mem["index"], lazy=True)
             scale = int(mem.get("scale") or 1)
             if scale != 1:
-                idx = _arith("*", idx, _const(scale))
+                idx = _arith("*", idx, _const(scale, w), w)
             parts.append(idx)
         if sym is not None:
             parts.append(FnRef(_symbol_name(sym)))
         if mem.get("disp"):
-            parts.append(_const(int(mem["disp"])))
+            parts.append(_const(int(mem["disp"]), w))
         if not parts:
-            return _const(0)
+            return _const(0, w)
         acc = parts[0]
         for p in parts[1:]:
-            acc = _arith("+", acc, p)
+            acc = _arith("+", acc, p, w)
         return acc
 
     def _x86_read_operand(self, st: _State, tok: str, width: int,
@@ -1507,7 +1844,7 @@ class _Session:
             n = _parse_int_token(t)
             if n is None:
                 raise AsmUnsupported("无法解析 x86 立即数 %s" % t)
-            return _const(n)
+            return _const(n, width)
         if t.startswith("*"):
             t = t[1:].strip()
         if t.startswith("%") or _x86_reg_parts(t) is not None:
@@ -1522,10 +1859,10 @@ class _Session:
             if not isinstance(addr, Addr):
                 raise AsmUnsupported("非栈内存读取 %s 未建模" % t)
             v = self._mem_load(st, addr, width // 8)
-            return _truncate(v, width) if width < 32 else v
+            return _truncate(v, width)
         n = _parse_int_token(t)
         if n is not None:
-            return _const(n)
+            return _const(n, width)
         if re.fullmatch(r"[A-Za-z_.$][\w.$]*", t):
             return FnRef(_symbol_name(t))
         raise AsmUnsupported("无法解析 x86 操作数 %s" % t)
@@ -1676,8 +2013,8 @@ class _Session:
             return done("空操作")
 
         if mn in ("adrp", "adr"):
-            if len(ops) < 2:
-                raise AsmUnsupported("adrp/adr 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("adrp/adr 需要 2 个操作数")
             dst, sym = ops[0], ops[1]
             raw = sym.split("@")[0].strip()
             target = _symbol_name(raw)
@@ -1690,20 +2027,48 @@ class _Session:
             if len(ops) < 3:
                 raise AsmUnsupported("%s 操作数不足" % mn)
             dst, src1, src2 = ops[0], ops[1], ops[2]
+            mod_tokens = ops[3:]
+            dst_parts = _arm_reg_parts(dst)
+            if dst_parts is None:
+                raise AsmUnsupported("%s 的目标 %s 不是已建模寄存器" % (mn, dst))
+            width = dst_parts[1]
+            if width not in (32, 64):
+                raise AsmUnsupported("%s 的位宽 %d 未建模" % (mn, width))
+            src1_parts = _arm_reg_parts(src1)
+            if src1_parts is not None and src1_parts[1] != width:
+                raise AsmUnsupported("%s：源寄存器 %s 与目标 %s 位宽不一致" % (mn, src1, dst))
             a = self._arm_read(st, src1)
             sym_src = None
-            if "@" in src2:
+            mod_text = ""
+            b: Value
+            imm = _parse_int_token(src2)
+            if imm is not None:
+                if mod_tokens:
+                    # ADD/SUB immediate accepts an optional LSL #12 only.
+                    mod = _arm_parse_modifier(mod_tokens)
+                    if (mod is None or mod.get("kind") != "shift"
+                            or mod.get("shift") != "lsl"
+                            or mod.get("amount") not in (0, 12)):
+                        raise AsmUnsupported("%s 的立即数修饰 `%s` 未建模" % (
+                            mn, " ".join(mod_tokens)))
+                    imm = imm << int(mod["amount"])
+                    mod_text = mod["text"]
+                b = _const(imm, width)
+            elif "@" in src2:
+                if mod_tokens:
+                    raise AsmUnsupported("%s 的符号操作数不接受移位/扩展修饰" % mn)
                 sym_src = _symbol_name(src2.split("@")[0].strip())
-                b: Value = FnRef(sym_src)
+                b = FnRef(sym_src)
+            elif _arm_reg_parts(src2) is not None:
+                b, mod_text = self._arm_rm_operand(
+                    st, src2, width, mod_tokens, allow_extend=True, mnemonic=mn)
+            elif re.fullmatch(r"[A-Za-z_.$][\w.$]*", src2):
+                if mod_tokens:
+                    raise AsmUnsupported("%s 的符号操作数不接受移位/扩展修饰" % mn)
+                sym_src = _symbol_name(src2.strip())
+                b = FnRef(sym_src)
             else:
-                imm = _parse_int_token(src2)
-                if imm is not None:
-                    b = _const(imm)
-                elif _arm_reg_parts(src2) is not None:
-                    b = self._arm_read(st, src2)
-                else:
-                    sym_src = _symbol_name(src2.strip())
-                    b = FnRef(sym_src)
+                raise AsmUnsupported("%s 的操作数 %s 无法解析" % (mn, src2))
             op = "+" if mn.startswith("add") else "-"
             if sym_src is not None and op == "+":
                 # adrp/add pair: the resolved symbol address is the value.
@@ -1711,7 +2076,7 @@ class _Session:
                 if isinstance(a, FnRef) and a.name != sym_src:
                     result = Unknown("符号地址相加 %s + %s 未建模" % (a.name, sym_src))
             else:
-                result = _arith(op, a, b)
+                result = _arith(op, a, b, width)
             if isinstance(result, Unknown):
                 raise AsmUnsupported(result.reason)
             self._arm_write(st, dst, result)
@@ -1724,35 +2089,66 @@ class _Session:
                     addr_text = "（0x%x）" % target_fn.entry_address
                 detail = "符号地址解析：%s = &%s%s = %s" % (dst, sym_src, addr_text, fmt(result))
             else:
-                detail = "%s %s：%s = %s %s %s = %s" % (
-                    mn, dst, dst, fmt(a), op, fmt(b), fmt(result))
+                mod_note = "（%s）" % mod_text if mod_text else ""
+                detail = "%s %s：%s = %s %s %s%s = %s" % (
+                    mn, dst, dst, fmt(a), op, fmt(b), mod_note, fmt(result))
             return done(detail, result)
 
         if mn in ("and", "ands", "orr", "orrs", "eor", "eors", "bic", "bics"):
             if len(ops) < 3:
                 raise AsmUnsupported("%s 操作数不足" % mn)
             dst, src1, src2 = ops[0], ops[1], ops[2]
+            mod_tokens = ops[3:]
+            dst_parts = _arm_reg_parts(dst)
+            if dst_parts is None:
+                raise AsmUnsupported("%s 的目标 %s 不是已建模寄存器" % (mn, dst))
+            width = dst_parts[1]
+            if width not in (32, 64):
+                raise AsmUnsupported("%s 的位宽 %d 未建模" % (mn, width))
+            src1_parts = _arm_reg_parts(src1)
+            if src1_parts is not None and src1_parts[1] != width:
+                raise AsmUnsupported("%s：源寄存器 %s 与目标 %s 位宽不一致" % (mn, src1, dst))
             a = self._arm_read(st, src1)
             imm = _parse_int_token(src2)
-            b = _const(imm) if imm is not None else self._arm_read(st, src2)
+            mod_text = ""
+            if imm is not None:
+                if mod_tokens:
+                    raise AsmUnsupported("%s 的立即数不接受移位/扩展修饰" % mn)
+                b = _const(imm, width)
+            elif _arm_reg_parts(src2) is not None:
+                # Logical shifted-register forms accept LSL/LSR/ASR/ROR but not
+                # extend modifiers; ROR is explicitly refused by the helper.
+                b, mod_text = self._arm_rm_operand(
+                    st, src2, width, mod_tokens, allow_extend=False, mnemonic=mn)
+            else:
+                raise AsmUnsupported("%s 的操作数 %s 无法解析" % (mn, src2))
+            b_display = b
             opmap = {"and": "&", "ands": "&", "orr": "|", "orrs": "|",
                      "eor": "^", "eors": "^"}
             if mn.startswith("bic"):
-                b = _arith("^", b, _const(U32_MASK))
+                b = _arith("^", b, _const((1 << width) - 1, width), width)
                 op = "&"
             else:
                 op = opmap[mn]
-            result = _arith(op, a, b)
+            result = _arith(op, a, b, width)
             self._arm_write(st, dst, result)
             if mn in ("ands", "orrs", "eors", "bics"):
                 st.flags = Flags("zero", value=result)
-            return done("%s %s：%s = %s %s %s = %s" % (mn, dst, dst, fmt(a), op, fmt(b), fmt(result)),
-                        result)
+            mod_note = "（%s）" % mod_text if mod_text else ""
+            return done("%s %s：%s = %s %s %s%s = %s" % (
+                mn, dst, dst, fmt(a), op, fmt(b_display), mod_note, fmt(result)), result)
 
         if mn in ("lsl", "lsr", "asr"):
-            if len(ops) < 3:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 3:
+                raise AsmUnsupported("%s 需要 3 个操作数" % mn)
             dst, src, amt = ops[0], ops[1], ops[2]
+            dp = _arm_reg_parts(dst)
+            sp = _arm_reg_parts(src)
+            if dp is None or sp is None:
+                raise AsmUnsupported("%s 需要寄存器操作数" % mn)
+            width = dp[1]
+            if width not in (32, 64) or sp[1] != width:
+                raise AsmUnsupported("%s：%s 与 %s 位宽不一致" % (mn, src, dst))
             a = self._arm_read(st, src)
             imm = _parse_int_token(amt)
             if imm is None:
@@ -1760,22 +2156,38 @@ class _Session:
                 if not isinstance(k, Const):
                     raise AsmUnsupported("%s 的移位量不是常量" % mn)
                 imm = k.n
+            if imm < 0 or imm >= width:
+                raise AsmUnsupported("%s 的移位量 #%d 超出 %d 位域" % (mn, imm, width))
             if mn == "lsl":
-                result = _shift_left(a, imm)
+                result = _shift_left(a, imm, width)
             else:
-                result = _shift_right(a, imm, arithmetic=(mn == "asr"))
+                result = _shift_right(a, imm, arithmetic=(mn == "asr"), width=width)
             self._arm_write(st, dst, result)
             return done("%s %s：%s = %s %s #%d = %s" % (
                 mn, dst, dst, fmt(a), mn.upper(), imm, fmt(result)), result)
 
         if mn == "mov":
-            if len(ops) < 2:
-                raise AsmUnsupported("mov 操作数不足")
+            if len(ops) < 2 or len(ops) > 3:
+                raise AsmUnsupported("mov 的操作数个数未建模")
             dst, src = ops[0], ops[1]
+            if len(ops) == 3:
+                # MOV (shifted register) alias: the modifier is mandatory here.
+                dp = _arm_reg_parts(dst)
+                if dp is None:
+                    raise AsmUnsupported("mov 的目标 %s 不是寄存器" % dst)
+                width = dp[1]
+                v, mod_text = self._arm_rm_operand(
+                    st, src, width, ops[2:], allow_extend=False, mnemonic=mn)
+                self._arm_write(st, dst, v)
+                return done("mov（%s）：%s = %s" % (mod_text, dst, fmt(v)), v)
             imm = _parse_int_token(src)
             if imm is not None:
                 v: Value = _const(imm)
             elif _arm_reg_parts(src) is not None:
+                dp = _arm_reg_parts(dst)
+                sp = _arm_reg_parts(src)
+                if dp is not None and sp is not None and dp[1] != sp[1]:
+                    raise AsmUnsupported("mov：源 %s 与目标 %s 位宽不一致" % (src, dst))
                 v = self._arm_read(st, src)
             elif "@" in src:
                 v = FnRef(_symbol_name(src.split("@")[0].strip()))
@@ -1785,61 +2197,104 @@ class _Session:
             return done("mov %s ← %s：%s = %s" % (dst, src, dst, fmt(v)), v)
 
         if mn in ("movz", "movn", "movk"):
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) < 2 or len(ops) > 3:
+                raise AsmUnsupported("%s 的操作数个数未建模" % mn)
             dst = ops[0]
+            dp = _arm_reg_parts(dst)
+            if dp is None:
+                raise AsmUnsupported("%s 的目标 %s 不是寄存器" % (mn, dst))
+            width = dp[1]
             imm = _parse_int_token(ops[1])
             if imm is None:
                 raise AsmUnsupported("%s 立即数无法解析" % mn)
             shift = 0
-            if len(ops) > 2:
-                m = re.search(r"#\s*(\d+)", ops[2])
-                if m:
-                    shift = int(m.group(1))
+            if len(ops) == 3:
+                m = re.match(r"^(?:lsl\s*)?#?\s*(0x[0-9a-fA-F]+|\d+)$", ops[2].strip(), re.I)
+                if not m:
+                    raise AsmUnsupported("%s 的第三个操作数 `%s` 不是已建模的 lsl 移位" % (mn, ops[2]))
+                shift = int(m.group(1), 0)
+                if shift < 0 or shift >= width or shift % 16:
+                    raise AsmUnsupported("%s 的移位量 %d 不在 %d 位域的 16 位边界上" % (
+                        mn, shift, width))
             if mn == "movz":
-                v = _const((imm & 0xFFFF) << shift)
+                v = _const((imm & 0xFFFF) << shift, width)
             elif mn == "movn":
-                v = _const(~((imm & 0xFFFF) << shift))
+                v = _const(~((imm & 0xFFFF) << shift), width)
             else:
                 old = self._arm_read(st, dst)
                 base_val = old.n if isinstance(old, Const) else 0
-                v = _const((base_val & ~(0xFFFF << shift)) | ((imm & 0xFFFF) << shift))
+                v = _const((base_val & ~(0xFFFF << shift)) | ((imm & 0xFFFF) << shift), width)
             self._arm_write(st, dst, v)
             return done("%s %s ← #%d：%s = %s" % (mn, dst, imm, dst, fmt(v)), v)
 
         if mn in ("cmp", "cmn", "tst"):
             if len(ops) < 2:
                 raise AsmUnsupported("%s 操作数不足" % mn)
-            a = self._arm_read(st, ops[0])
-            imm = _parse_int_token(ops[1])
-            b = _const(imm) if imm is not None else self._arm_read(st, ops[1])
+            lhs, rhs_tok = ops[0], ops[1]
+            mod_tokens = ops[2:]
+            lhs_parts = _arm_reg_parts(lhs)
+            if lhs_parts is None:
+                raise AsmUnsupported("%s 的左侧操作数 %s 不是寄存器" % (mn, lhs))
+            width = lhs_parts[1]
+            if width not in (32, 64):
+                raise AsmUnsupported("%s 的位宽 %d 未建模" % (mn, width))
+            a = self._arm_read(st, lhs)
+            mod_text = ""
+            imm = _parse_int_token(rhs_tok)
+            if imm is not None:
+                if mod_tokens:
+                    if mn == "tst":
+                        raise AsmUnsupported("tst 的立即数不接受移位修饰")
+                    mod = _arm_parse_modifier(mod_tokens)
+                    if (mod is None or mod.get("kind") != "shift"
+                            or mod.get("shift") != "lsl"
+                            or mod.get("amount") not in (0, 12)):
+                        raise AsmUnsupported("%s 的立即数修饰 `%s` 未建模" % (
+                            mn, " ".join(mod_tokens)))
+                    imm = imm << int(mod["amount"])
+                    mod_text = mod["text"]
+                b = _const(imm, width)
+            elif _arm_reg_parts(rhs_tok) is not None:
+                # CMP/CMN accept both shifted and extended register forms; TST
+                # (an ANDS alias) accepts a shifted register only.
+                b, mod_text = self._arm_rm_operand(
+                    st, rhs_tok, width, mod_tokens,
+                    allow_extend=(mn != "tst"), mnemonic=mn)
+            else:
+                raise AsmUnsupported("%s 的右侧操作数 %s 无法解析" % (mn, rhs_tok))
+            mod_note = "（%s）" % mod_text if mod_text else ""
             if mn == "cmp":
                 st.flags = Flags("cmp", lhs=a, rhs=b)
-                detail = "比较 %s 与 %s（计算 %s - %s）" % (fmt(a), fmt(b), fmt(a), fmt(b))
+                detail = "比较 %s 与 %s（计算 %s - %s）%s" % (
+                    fmt(a), fmt(b), fmt(a), fmt(b), mod_note)
             elif mn == "cmn":
-                st.flags = Flags("cmp", lhs=a, rhs=_arith("*", b, _const(U32_MASK)))
-                detail = "比较 %s 与 -%s（计算 %s + %s）" % (fmt(a), fmt(b), fmt(a), fmt(b))
+                neg_b = _arith("-", _const(0, width), b, width)
+                st.flags = Flags("cmp", lhs=a, rhs=neg_b)
+                detail = "比较 %s 与 -%s（计算 %s + %s）%s" % (
+                    fmt(a), fmt(b), fmt(a), fmt(b), mod_note)
             else:
-                v = _arith("&", a, b)
+                v = _arith("&", a, b, width)
                 st.flags = Flags("zero", value=v)
-                detail = "测试 %s & %s = %s" % (fmt(a), fmt(b), fmt(v))
+                detail = "测试 %s & %s = %s%s" % (fmt(a), fmt(b), fmt(v), mod_note)
             return done(detail)
 
         if mn in ("csel", "csinc", "csinv", "csneg"):
-            if len(ops) < 4:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 4:
+                raise AsmUnsupported("%s 需要 4 个操作数（csel 不接受额外修饰）" % mn)
             dst, tname, fname, code = ops[0], ops[1], ops[2], ops[3]
+            dp = _arm_reg_parts(dst)
+            cwidth = dp[1] if dp is not None else 32
             cond = _cond_from_flags(code, st.flags)
             if cond is None:
                 raise AsmUnsupported("无法从当前标志位恢复条件码 %s" % code)
             tv = self._arm_read(st, tname)
             fv = self._arm_read(st, fname)
             if mn == "csinc":
-                fv = _arith("+", fv, _const(1))
+                fv = _arith("+", fv, _const(1, cwidth), cwidth)
             elif mn == "csinv":
-                fv = _arith("^", fv, _const(U32_MASK))
+                fv = _arith("^", fv, _const((1 << cwidth) - 1, cwidth), cwidth)
             elif mn == "csneg":
-                fv = _arith("-", _const(0), fv)
+                fv = _arith("-", _const(0, cwidth), fv, cwidth)
             result = _make_if(cond, tv, fv)
             self._arm_write(st, dst, result)
             selector = [cond.pos]
@@ -1868,13 +2323,16 @@ class _Session:
             return [st]
 
         if mn in ("cset", "csetm"):
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 2:
+                raise AsmUnsupported("%s 需要 2 个操作数" % mn)
             dst, code = ops[0], ops[1]
+            dp = _arm_reg_parts(dst)
+            cwidth = dp[1] if dp is not None else 32
             cond = _cond_from_flags(code, st.flags)
             if cond is None:
                 raise AsmUnsupported("无法从当前标志位恢复条件码 %s" % code)
-            v = _make_if(cond, _const(1 if mn == "cset" else U32_MASK), _const(0))
+            v = _make_if(cond, _const(1, cwidth) if mn == "cset"
+                         else _const((1 << cwidth) - 1, cwidth), _const(0, cwidth))
             self._arm_write(st, dst, v)
             self._emit(st, ins, "select", selector=[cond.pos], value=fmt(v),
                        detail="条件置位（%s）：%s = %s" % (cond.pos, dst, fmt(v)))
@@ -1882,28 +2340,32 @@ class _Session:
             return [st]
 
         if mn in ("tbz", "tbnz"):
-            if len(ops) < 3:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 3:
+                raise AsmUnsupported("%s 需要 3 个操作数" % mn)
             reg, bit_tok, label = ops[0], ops[1], ops[2]
             bit = _parse_int_token(bit_tok)
             if bit is None:
                 raise AsmUnsupported("%s 位号不是常量" % mn)
+            rp = _arm_reg_parts(reg)
+            rwidth = rp[1] if rp is not None else 32
+            if bit < 0 or bit >= rwidth:
+                raise AsmUnsupported("%s 的位号 %d 超出 %d 位域" % (mn, bit, rwidth))
             v = self._arm_read(st, reg)
-            bitcond = _zero_cond(_arith("&", v, _const(1 << bit)))
+            bitcond = _zero_cond(_arith("&", v, _const(1 << bit, rwidth), rwidth))
             taken_truth = (mn == "tbnz")
             return self._conditional_branch(st, ins, bitcond, taken_truth, label)
 
         if mn in ("cbz", "cbnz"):
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 2:
+                raise AsmUnsupported("%s 需要 2 个操作数" % mn)
             v = self._arm_read(st, ops[0])
             cond = _zero_cond(v)
             taken_truth = (mn == "cbnz")
             return self._conditional_branch(st, ins, cond, taken_truth, ops[1])
 
         if mn == "b":
-            if not ops:
-                raise AsmUnsupported("b 缺少目标")
+            if len(ops) != 1:
+                raise AsmUnsupported("b 需要 1 个目标操作数")
             return self._direct_branch(st, ins, ops[0])
 
         if mn.startswith("b."):
@@ -1911,13 +2373,13 @@ class _Session:
             cond = _cond_from_flags(code, st.flags)
             if cond is None:
                 raise AsmUnsupported("无法从当前标志位恢复条件码 %s" % code)
-            if not ops:
-                raise AsmUnsupported("b.%s 缺少目标" % code)
+            if len(ops) != 1:
+                raise AsmUnsupported("b.%s 需要 1 个目标操作数" % code)
             return self._conditional_branch(st, ins, cond, True, ops[0])
 
         if mn == "bl":
-            if not ops:
-                raise AsmUnsupported("bl 缺少目标")
+            if len(ops) != 1:
+                raise AsmUnsupported("bl 需要 1 个目标操作数")
             token = ops[0]
             resolved = self._resolve_code_label(st, token)
             if resolved is not None and resolved[0] == "func":
@@ -1931,24 +2393,28 @@ class _Session:
             return self._do_call(st, ins, target_value, call_kind)
 
         if mn == "blr":
-            if not ops:
-                raise AsmUnsupported("blr 缺少寄存器")
+            if len(ops) != 1:
+                raise AsmUnsupported("blr 需要 1 个寄存器操作数")
             target_value = self._arm_read(st, ops[0])
             return self._do_call(st, ins, target_value, "indirect")
 
         if mn == "br":
-            if not ops:
-                raise AsmUnsupported("br 缺少寄存器")
+            if len(ops) != 1:
+                raise AsmUnsupported("br 需要 1 个寄存器操作数")
             target_value = self._arm_read(st, ops[0])
             return self._do_tail_transfer(st, ins, target_value)
 
         if mn == "ret":
+            if len(ops) > 1:
+                raise AsmUnsupported("ret 的操作数个数未建模")
+            if ops and ops[0].strip().lower() not in ("x30", "lr"):
+                raise AsmUnsupported("ret 使用非 x30 的返回地址未建模")
             v = self._arm_read(st, "x0", lazy=True)
             return self._do_return(st, ins, v)
 
         if mn in ("stp", "ldp"):
-            if len(ops) < 3:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 3:
+                raise AsmUnsupported("%s 需要 3 个操作数（预/后变址未建模）" % mn)
             r1, r2, memtok = ops[0], ops[1], ops[2]
             base_name, off = self._arm_addr_of(st, memtok)
             if mn == "stp":
@@ -1978,8 +2444,8 @@ class _Session:
 
         if mn in ("str", "ldr", "stur", "ldur", "sturb", "ldurb", "strb", "ldrb",
                   "strh", "ldrh", "ldrsw", "ldrsb", "ldursb", "ldursh", "ldrsh"):
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % mn)
+            if len(ops) != 2:
+                raise AsmUnsupported("%s 需要 2 个操作数（预/后变址等未建模）" % mn)
             reg, memtok = ops[0], ops[1]
             base_name, off = self._arm_addr_of(st, memtok)
             parts = _arm_reg_parts(reg)
@@ -2000,8 +2466,8 @@ class _Session:
                 return done("%s：将 %s（%s）写入栈槽 [%s, #%d]（%d 字节）" % (
                     mn, reg, fmt(v), base_name, off, size))
             v = self._mem_load(st, addr, size)
-            if mn in ("ldrsb", "ldursb", "ldrsh", "ldursh") or mn.endswith("sb") or mn.endswith("sh"):
-                v = _sign_extend(v, size * 8)
+            if mn in ("ldrsb", "ldursb", "ldrsh", "ldursh", "ldrsw") or mn.endswith("sb") or mn.endswith("sh"):
+                v = _sign_extend(v, size * 8, bits)
             self._arm_write(st, reg, v)
             return done("%s：从栈槽 [%s, #%d] 读取 %s = %s" % (
                 mn, base_name, off, reg, fmt(v)), v)
@@ -2031,8 +2497,8 @@ class _Session:
             return done("空操作")
 
         if op == "push":
-            if not ops:
-                raise AsmUnsupported("push 缺少操作数")
+            if len(ops) != 1:
+                raise AsmUnsupported("push 需要 1 个操作数")
             v = self._x86_read_operand(st, ops[0], 64)
             rsp = self._x86_read(st, "rsp", lazy=False)
             if not isinstance(rsp, Addr):
@@ -2043,8 +2509,8 @@ class _Session:
             return done("push：rsp -= 8，将 %s（%s）压栈" % (ops[0], fmt(v)))
 
         if op == "pop":
-            if not ops:
-                raise AsmUnsupported("pop 缺少操作数")
+            if len(ops) != 1:
+                raise AsmUnsupported("pop 需要 1 个操作数")
             rsp = self._x86_read(st, "rsp", lazy=False)
             if not isinstance(rsp, Addr):
                 raise AsmUnsupported("pop 时 rsp 不是已建模的栈指针")
@@ -2057,6 +2523,8 @@ class _Session:
             return done("pop：从栈顶恢复 %s = %s，rsp += 8" % (ops[0], fmt(v)), v)
 
         if op == "leave":
+            if ops:
+                raise AsmUnsupported("leave 不接受操作数")
             rbp = self._x86_read(st, "rbp", lazy=False)
             if not isinstance(rbp, Addr):
                 raise AsmUnsupported("leave 时 rbp 不是已建模的栈指针")
@@ -2067,36 +2535,34 @@ class _Session:
             return done("leave：rsp = rbp；弹出 rbp = %s；rsp += 8" % fmt(v))
 
         if op in ("mov", "movabs"):
-            if len(ops) < 2:
-                raise AsmUnsupported("mov 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("mov 需要 2 个操作数")
             src, dst = ops[0], ops[1]
             v = self._x86_read_operand(st, src, width)
             self._x86_write_operand(st, dst, width, v)
             return done("mov：%s ← %s = %s" % (dst, src, fmt(v)), v)
 
         if op in ("movz", "movs"):
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % op)
+            if len(ops) != 2:
+                raise AsmUnsupported("%s 需要 2 个操作数" % op)
             src, dst = ops[0], ops[1]
             sw = int(dec.get("src_width") or 8)
             v = self._x86_read_operand(st, src, sw)
             if op == "movz":
                 v = _truncate(v, sw)
             else:
-                v = _sign_extend(v, sw)
+                v = _sign_extend(v, sw, width)
             self._x86_write_operand(st, dst, width, v)
             return done("%s：%s ← %s = %s" % (op, dst, src, fmt(v)), v)
 
         if op == "lea":
-            if len(ops) < 2:
-                raise AsmUnsupported("lea 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("lea 需要 2 个操作数")
             src, dst = ops[0], ops[1]
             mem = _x86_mem(src)
             if mem is None:
                 raise AsmUnsupported("lea 的源不是内存操作数：%s" % src)
-            v = self._x86_effective_value(st, mem)
-            if width == 32 and isinstance(v, Const):
-                v = _const(v.n)
+            v = self._x86_effective_value(st, mem, width)
             self._x86_write_operand(st, dst, width, v)
             if isinstance(v, FnRef):
                 detail = "lea：取符号地址 %s → %s（不读取内存）" % (v.name, dst)
@@ -2104,36 +2570,36 @@ class _Session:
             return done("lea：取有效地址（不读取内存）→ %s = %s" % (dst, fmt(v)), v)
 
         if op in ("add", "sub", "and", "or", "xor", "imul", "mul"):
-            if op in ("imul", "mul") and len(ops) == 3 and op == "imul":
+            if op == "imul" and len(ops) == 3:
                 # imul $imm, src, dst
                 imm = self._x86_read_operand(st, ops[0], width)
                 src = self._x86_read_operand(st, ops[1], width)
-                v = _arith("*", src, imm)
+                v = _arith("*", src, imm, width)
                 self._x86_write_operand(st, ops[2], width, v)
                 return done("imul：%s = %s × %s = %s" % (ops[2], fmt(src), fmt(imm), fmt(v)), v)
-            if len(ops) < 2:
-                raise AsmUnsupported("%s 操作数不足" % op)
             if op == "imul" and len(ops) == 1:
                 a = self._x86_read_operand(st, "rax", width)
                 b = self._x86_read_operand(st, ops[0], width)
-                v = _arith("*", a, b)
+                v = _arith("*", a, b, width)
                 self._x86_write_operand(st, "rax", width, v)
                 st.flags = Flags("zero", value=v)
                 return done("imul：rax = rax × %s = %s" % (fmt(b), fmt(v)), v)
+            if len(ops) != 2:
+                raise AsmUnsupported("%s 的操作数个数未建模" % op)
             src, dst = ops[0], ops[1]
             a = self._x86_read_operand(st, dst, width)
             b = self._x86_read_operand(st, src, width)
             opmap = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^",
                      "imul": "*", "mul": "*"}
-            v = _arith(opmap[op], a, b)
+            v = _arith(opmap[op], a, b, width)
             self._x86_write_operand(st, dst, width, v)
             st.flags = Flags("zero", value=v)
             return done("%s %s：%s = %s %s %s = %s" % (
                 ins.mnemonic, dst, dst, fmt(a), opmap[op], fmt(b), fmt(v)), v)
 
         if op in ("shl", "sal", "shr", "sar"):
-            if not ops:
-                raise AsmUnsupported("%s 操作数不足" % op)
+            if len(ops) not in (1, 2):
+                raise AsmUnsupported("%s 的操作数个数未建模" % op)
             if len(ops) == 1:
                 dst, cnt_tok = ops[0], None
             else:
@@ -2146,33 +2612,35 @@ class _Session:
                 if not isinstance(kv, Const):
                     raise AsmUnsupported("%s 的移位量不是常量" % ins.mnemonic)
                 k = kv.n
+            # x86 masks the count: 5 bits for 8/16/32-bit operands, 6 for 64-bit.
+            k &= 63 if width == 64 else 31
             if op in ("shl", "sal"):
-                v = _shift_left(a, k)
+                v = _shift_left(a, k, width)
             else:
-                v = _shift_right(a, k, arithmetic=(op == "sar"))
+                v = _shift_right(a, k, arithmetic=(op == "sar"), width=width)
             self._x86_write_operand(st, dst, width, v)
             st.flags = Flags("zero", value=v)
             return done("%s %s：%s = %s（移位 %d）" % (ins.mnemonic, dst, dst, fmt(v), k), v)
 
         if op in ("neg", "not", "inc", "dec"):
-            if not ops:
-                raise AsmUnsupported("%s 操作数不足" % op)
+            if len(ops) != 1:
+                raise AsmUnsupported("%s 需要 1 个操作数" % op)
             a = self._x86_read_operand(st, ops[0], width)
             if op == "neg":
-                v = _arith("-", _const(0), a)
+                v = _arith("-", _const(0, width), a, width)
             elif op == "not":
-                v = _arith("^", a, _const(U32_MASK))
+                v = _arith("^", a, _const((1 << width) - 1, width), width)
             elif op == "inc":
-                v = _arith("+", a, _const(1))
+                v = _arith("+", a, _const(1, width), width)
             else:
-                v = _arith("-", a, _const(1))
+                v = _arith("-", a, _const(1, width), width)
             self._x86_write_operand(st, ops[0], width, v)
             st.flags = Flags("zero", value=v)
             return done("%s：%s = %s" % (op, ops[0], fmt(v)), v)
 
         if op == "cmp":
-            if len(ops) < 2:
-                raise AsmUnsupported("cmp 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("cmp 需要 2 个操作数")
             src, dst = ops[0], ops[1]
             a = self._x86_read_operand(st, dst, width)
             b = self._x86_read_operand(st, src, width)
@@ -2180,18 +2648,18 @@ class _Session:
             return done("比较 %s 与 %s（计算 %s - %s）" % (fmt(a), fmt(b), fmt(a), fmt(b)))
 
         if op == "test":
-            if len(ops) < 2:
-                raise AsmUnsupported("test 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("test 需要 2 个操作数")
             src, dst = ops[0], ops[1]
             a = self._x86_read_operand(st, dst, width)
             b = self._x86_read_operand(st, src, width)
-            v = _arith("&", a, b)
+            v = _arith("&", a, b, width)
             st.flags = Flags("zero", value=v)
             return done("测试 %s & %s = %s" % (fmt(a), fmt(b), fmt(v)))
 
         if op == "cmov":
-            if len(ops) < 2:
-                raise AsmUnsupported("cmov 操作数不足")
+            if len(ops) != 2:
+                raise AsmUnsupported("cmov 需要 2 个操作数")
             src, dst = ops[0], ops[1]
             cond = _cond_from_flags(cond_code or "", st.flags)
             if cond is None:
@@ -2224,8 +2692,8 @@ class _Session:
             return [st]
 
         if op == "set":
-            if not ops:
-                raise AsmUnsupported("setcc 缺少操作数")
+            if len(ops) != 1:
+                raise AsmUnsupported("setcc 需要 1 个操作数")
             cond = _cond_from_flags(cond_code or "", st.flags)
             if cond is None:
                 raise AsmUnsupported("无法从当前标志位恢复条件码 %s" % cond_code)
@@ -2237,16 +2705,16 @@ class _Session:
             return [st]
 
         if op == "jcc":
-            if not ops:
-                raise AsmUnsupported("%s 缺少目标" % ins.mnemonic)
+            if len(ops) != 1:
+                raise AsmUnsupported("%s 需要 1 个目标操作数" % ins.mnemonic)
             cond = _cond_from_flags(cond_code or "", st.flags)
             if cond is None:
                 raise AsmUnsupported("无法从当前标志位恢复条件码 %s" % cond_code)
             return self._conditional_branch(st, ins, cond, True, ops[0])
 
         if op == "jmp":
-            if not ops:
-                raise AsmUnsupported("jmp 缺少目标")
+            if len(ops) != 1:
+                raise AsmUnsupported("jmp 需要 1 个目标操作数")
             tok = ops[0].strip()
             if tok.startswith("*"):
                 target_value = self._x86_read_operand(st, tok[1:], 64)
@@ -2265,8 +2733,8 @@ class _Session:
             return self._do_tail_transfer(st, ins, target_value)
 
         if op == "call":
-            if not ops:
-                raise AsmUnsupported("call 缺少目标")
+            if len(ops) != 1:
+                raise AsmUnsupported("call 需要 1 个目标操作数")
             tok = ops[0].strip()
             if tok.startswith("*"):
                 target_value = self._x86_read_operand(st, tok[1:], 64)
@@ -2279,10 +2747,14 @@ class _Session:
             return self._do_call(st, ins, FnRef(_symbol_name(tok)), "direct")
 
         if op == "ret":
+            if ops:
+                raise AsmUnsupported("ret 带立即数/操作数的形式未建模")
             v = self._x86_read(st, "rax", lazy=True)
             return self._do_return(st, ins, v)
 
         if op == "cltq":
+            if ops:
+                raise AsmUnsupported("cltq 不接受操作数")
             v = self._x86_read(st, "eax", lazy=True)
             self._x86_write(st, "rax", v)
             return done("cltq：rax = 符号扩展(eax) = %s" % fmt(v), v)

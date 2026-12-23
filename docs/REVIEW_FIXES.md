@@ -1,0 +1,67 @@
+# 独立评审修复复测记录
+
+> 基线提交：`f89bda4`（初版交付）。独立评审材料位于本地 `docs/review/`，由评审方单独提供，**不随本仓库上传**，也未修改其中任何文件。本记录只描述修复后的可复跑结果、仍未解决的问题与边界，不把回归通过写成通用准确率。
+
+## 1. 复跑方式
+
+```sh
+# 当前工作区（代码库变化后题目会随源码重新生成）
+python3 -B docs/review/recheck.py --inputs . --check
+
+# 固定被测输入（f89bda4 的源码作为数据，分析器用当前版本）
+baseline=$(mktemp -d)
+git archive f89bda4 | tar -x -C "$baseline"
+python3 -B docs/review/recheck.py --inputs "$baseline" --check
+
+# 产品自身测试与实时验收
+python3 -B -m unittest discover -s tests -q      # 303 tests
+python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTANCE.md
+```
+
+## 2. 11 个评审 flags
+
+`recheck.py --check` 在固定 `f89bda4` 输入与当前工作区上均返回退出码 0，`flags == []`。修复前固定基线触发 11 项；负对照现在返回 `fail` 而不是 `pass`。
+
+| 评审信号 | 修复前现象 | 修复内容 | 回归测试 |
+|---|---|---|---|
+| `PY_BOOL` | `True and False and True` 得 True；`0 or 9 or 4` 得 4，且标已证 | `engine` 按 Python 求值顺序遍历全部 `and/or`，短路时返回实际操作数，不再只看首尾；未知真值保留剩余操作数表达式，不折叠常量 | `tests/test_review_fixes.py` 穷举三操作数及数值操作数；`test_codeatlas` 原样例 |
+| `PY_BINDING` | 局部 `max(x,y)=x-y` 被内置纯函数遮蔽，`max(2,5)` 得 5 已证 | 名字先解析局部定义与显式导入；仅真正未绑定的内建才走纯函数规则；导入函数同样参与遮蔽与内联 | 同文件与跨文件导入的 `max` 回归，均得 −3 |
+| `PY_PREDICATE` | `< 0` 与 `> 0` 都显示成 `compare(x, 0)` | 比较值展示读取元数据中的真实运算符；条件仍保留独立元数据，不把相同展示串当等价证明 | 两个条件的字符串与查询差异断言 |
+| `STATE_CALL_BARRIER` | 读取旧值后经未知外部调用写回，仍发布 `closed` 的严格下降 | `State.stale_locs` 在未知调用后标记字段旧值；显式重读清除标记。存在未解写入时 F02 结论降为 `partial`、`comparison_basis=captured_read`，只断言相对**读取时捕获值**成立，未知项说明不能断言相对写回前当前值下降 | 合成 `Tank.charge`：屏障存在时无 closed/空 unknowns 的 strict claim、无 strict_decrease 标签；无屏障的 F02 保持 closed；builder 仍保留公式与外部效果 |
+| `ARM_SHIFT` | `add w0,w0,w0,lsl #1` 被算成 `x*2` 已证并进入两倍族 | 汇编前端新增按 32/64 位宽的值模型、位宽/扩展、ARM64 移位（`lsl/lsr/asr`）与扩展寄存器修饰解析；`x + (x<<1)` 化简为 `x*3`。不支持的修饰/位宽/越界一律 `AsmUnsupported` → unknown + 诊断，不静默丢弃 | `tests/test_asm.py` 新增 8 项（三倍反例、带签名、移位/扩展操作数、32/64 位、unsupported 降级、搜索与等价族） |
+| `STALE_MAP` | 源码改成三倍而制品未重编译，仍有 38 条已证映射，含改过的 `twice` | `pipeline` 始终从实际文件重算源/制品摘要，并与 manifest 声明比对；`source_hash_matches && object_hash_matches` 才允许签名输入、源码映射与 `MAPS_TO`。失配时给出 `asm-source-hash-mismatch`（或 `asm-object-hash-mismatch`）诊断，构建不绑定源码但保留独立汇编分析 | 临时副本把 `dispatch.c` 改为三倍：`MAPS_TO=0`、4 个构建 `source_verified=false`、源码 `twice=(x*3)`、汇编仍独立得 `(arg0*2)`；未改清单时正常保留映射 |
+| `ASM_TEXT` | 独立 `.s` 自动输入报未注册格式；显式配置无 listing 时无转移边 | 自动发现把 `.s/.asm` 路由到汇编构建而非源码解析；无地址操作键使用文件/函数/行/指令序号，绝不编造地址；adapter 按被调函数行/调用行与条件匹配无地址 call/transfer/context 操作并发布 `TRANSFERS_TO/CALLS` | 自动发现 `arm64_O2.s` 得 1 构建/9 函数/`TRANSFERS_TO`；显式无 listing `arm64_O0.s` 保留上下文转移与调用边，且所有汇编操作 `address=null` |
+| `CROSS_FILE` | 同文件 `pay→fee` 得 `(n*2)` proved，移到另一文件并显式导入后变成 `$r1` conditional | Python 前端保留显式导入；pipeline 解析同包/相对 `from … import …` 顶层函数并以带 `module_path` 的模型挂到导入模块；engine 调用解析/内联与 builder `CALLS` 目标跨文件；分析缓存键包含导入模型和依赖摘要 | 跨文件 `pay` 与同文件 `pay` 的 normal_return claim 集合相等；相对导入；改写依赖后增量缓存使 `pay` 重算为 `n*3` |
+| `REAL_CALL_GRAPH` | 自分析 20 个文件仅 461 顶层函数全 unknown、零调用边、调用位置查询 0/42 | 新增 `python_structure.py`（只读 AST）：全部顶层/方法/嵌套/异步定义、全部调用点、导入解析、保守候选解析；builder 登记 `structural_only` 函数实体（status 仍为 unknown），为语义未覆盖的位置补语法调用操作与候选 `CALLS`/`MAY_CALL`（`verified=false`）。搜索调用点意图与原文调用位置可检索这些语法候选 | `tests/test_python_structure.py` 23 项；`test_review_fixes.py` 方法/嵌套调用图和“哪里调用了 helper”；下节实测 |
+| `T16_FALSE_PASS` | 传播函数抛异常被 `except: pass` 吞掉，验收仍 pass | `_t16` 不再吞异常；传播失败返回 fail。核对真实目标字段实体、操作集合、标签归属、单独立根与去重后的批注根 | `tests/test_acceptance_review.py` 10 项：抛错/空传播/异根→非 pass；真实快照 T16 pass |
+| `T19_FALSE_PASS` | 替身返回不存在的第 9999 行、虚假 entity 仍 pass | `_t19` 要求位置路径存在、行号在文件行数内、引用的 entity/operation/claim 真实存在；精确题落在真实 `twice` 定义/返回行且原文含 `* 2`；行为题动态核对 proved 两倍集合；调用题要求真实 call op 且指向 `twice` | 负对照 9999 行/未知 entity/title-only/非 twice 调用/混入坏记录→fail；真实快照 T19 pass |
+
+另外修复了搜索解析器的两个相邻缺陷：查询 `哪里调用了 analyze_entry` 会把标识符后缀 `entry` 误读成 `entry=analyze_` 过滤（现在按标识符边界解析，45/45 任务命中）；纯标识符精确查询会把真实调用行压在无关字符串/注释行之后（现在对命中 `callee_name/callee_expr/target` 的调用行给适度排序，仍保持函数定义优先，如 `apply`）。
+
+## 3. 独立复测指标（固定 `f89bda4` 被测输入）
+
+`--inputs` 指向 `git archive f89bda4` 解出的只读副本，因此题目、调用位置真值与评审原始 `results.json` 对齐：**42 个唯一顶层函数、195 个调用位置**。
+
+| 渠道 | 修复前（评审 `results.json`） | 修复后（当前分析器，固定输入） |
+|---|---|---|
+| 正则：首条正确 / 前五命中 / 前五找回目标行 | 16/42、42/42、97/195 | 16/42、42/42、97/195（基线，不变） |
+| CodeAtlas 直接输入符号：首条 / 前五 / 找回 | 0/42、40/42、74/195 | 0/42、**42/42**、**92/195** |
+| CodeAtlas “哪里调用了 X”：首条 / 前五 / 找回 | 0/42、0/42、0/195 | **42/42**、**42/42**、**101/195** |
+
+- 第一项首条/前五计数是“首条正确题数/前五有正确位置题数”，最后一项是前五总共找回的目标行数；本题只检验某个拼写出现在调用表达式中，**不**表示动态绑定已被证明。
+- 固定输入下的自分析覆盖：`codeatlas` 的 20 个文件、809 个函数定义均被登记为实体（语义状态仍是 809 unknown；没有虚报 modeled），关系含 **3658 `CALLS` + 36 `MAY_CALL`** 语法候选边（修复前 `CALLS=0`、`MAY_CALL=0`、函数 461 个）。候选边 `certainty=candidate`、qualifiers 标明 `verified=false` 与 binding basis；结构层不声称已证明动态目标。
+- 当前工作区因为新增模块/测试而由脚本重新生成 **45 个任务、201 个调用位置**：正则 18/45、45/45、101；符号 0/45、45/45、96；调用意图 45/45、45/45、105。与上一行固定基线不可混为同一张表，故分开列出。
+- 产品内置验收仍是 **25 通过 / 1 部分 / 0 未通过**；唯一 partial 仍是 T10。负对照 `t16_propagation_error` 与 `t19_nonexistent_line` 均为 `fail`（不再假通过）。
+- 自动化测试 **244 → 303 项**全部通过；新增 `test_python_structure.py`（23）、`test_acceptance_review.py`（10）、`test_review_fixes.py`（18），`test_asm.py` 由 39 增至 47。后端与构建统计可在当前机器复跑。
+
+## 4. 还没有解决或不声称解决的问题
+
+1. **语义建模覆盖没有变成“通用”**：自分析快照 809 个函数仍全部是 `unknown`，新增的是**语法结构图与候选调用关系**，不是对任意 Python 的语义建模。方法/嵌套函数只作结构节点，未做返回值、类型、别名或副作用推导。
+2. **元数/类型注解仍影响数学判定**：评审的 18 函数对照里，去掉类型注解的 9 个真正两倍函数仍不会被证明（弃答而非误报）；尚无“若参数为内置整数则成立”的可选假设模式或语法候选数学榜。带注解组仍为 9/9、0 误报。
+3. **T10、T11 尚未完成评审建议的扩展**：寄存器/栈槽版本仍只在求值内部维护，未发布为独立图节点；T11 仍只按 `owner+field` 身份与跨属主分离验收，未增加重叠字节/生命周期/未知布局的实证用例。
+4. **跨文件只覆盖显式 `from … import …` 顶层函数/别名（含相对导入）**：不处理 `import pkg; pkg.fn()` 的语义内联、属性/实例方法解析、星号导入、重导出、可变全局、类继承/动态分派、条件导入。调用图对属性调用只给基于名称/模块别名或全局唯一名的候选，且未证绑定。
+5. **数学/引擎边界仍是有意义的一部分**：循环、异常处理、通用递归（仅有限保护）、别名/完整堆模型、浮点/位运算/未定义行为等仍未建模。未知外部调用出现在写入链中时，本修复选择降级为 `partial` 并给出缺口，不是证明其无干扰。
+6. **汇编输入的通用性**：已覆盖移位/扩展寄存器等样本相关子集，仍有 `ror`、寄存器变量移位、预/后变址、SIMD/FP、原子、复杂内存等显式降级；独立无 listing 文本没有地址，只按文件/函数/行/序号定位，不能提供真实地址或反汇编交叉验证。本修复不等于任意编译器的通用反汇编器。
+7. **验收仍不是完整正确性证明**：T16/T19 的负对照已通过，但本轮只针对评审展示的替身故障加固；其余 24 项没有逐一做同类变异测试，验收结果也不能替代独立盲测。
+8. **真实效果没有测量**：未运行任何真实 LLM、没有真人理解时间或 token 成本对照。`docs/review/evaluation.md` 的六组试验/目标仍是待做实验；本轮没有任何“降低 25% 时间/30% 成本”的结论。
+9. **性能**：当前 21 个源文件的构建约 3 秒，独立复测一次约 26 秒；未对大型仓库做规模/内存基准，结构调用图会随调用点数线性增长。

@@ -263,9 +263,20 @@ def parse(text: str, path: str = "<memory>") -> ProgramModel:
             type_model.fields = conv.class_fields(node)
     functions: Dict[str, FunctionModel] = {}
     diagnostics: List[Dict[str, Any]] = []
-    # Local import of converter with source text for Raise detail is unnecessary.
+    imports: List[Dict[str, Any]] = []
+    # Preserve explicit imports for cross-file resolution and structural call candidates.
     for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imports.append({"kind": "from", "module": node.module or "", "level": int(node.level or 0),
+                                "name": alias.name, "alias": alias.asname, "line": node.lineno,
+                                "inside_key": None})
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append({"kind": "import", "module": alias.name, "level": 0,
+                                "name": alias.name, "alias": alias.asname, "line": node.lineno,
+                                "inside_key": None})
             continue
         if isinstance(node, ast.ClassDef):
             continue
@@ -330,7 +341,7 @@ def parse(text: str, path: str = "<memory>") -> ProgramModel:
     return ProgramModel(
         path=path, language="python", domain=domain, functions=functions,
         types=classes, assumptions=assumptions, diagnostics=diagnostics,
-        source_hash=source_hash,
+        source_hash=source_hash, imports=imports,
     )
 
 

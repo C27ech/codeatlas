@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import re
+import threading
 from collections import OrderedDict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -2688,9 +2689,9 @@ def _parse_entries(index: "_Index", cleaned: str, intent: str, target: Optional[
     name = r"`?([A-Za-z_][A-Za-z0-9_]*)`?"
     for pattern in (
         r"(?:给定|指定|限定)?入口\s*(?:为|是|[:=：])?\s*" + name,
-        r"(?:given\s+|for\s+|under\s+|limited\s+to\s+)?\bentry\s*(?:=|is|:|：|为|是)?\s*" + name,
-        name + r"\s*(?:这个|该)?\s*(?:入口|entry)\b",
-        r"(?:入口|entry)\s*(?:为|是|[:=：])?\s*" + name,
+        r"(?:given\s+|for\s+|under\s+|limited\s+to\s+)?\bentry(?![A-Za-z0-9_])\s*(?:=|is|:|：|为|是)?\s*" + name,
+        name + r"\s*(?:这个|该)?\s*(?:入口|(?<![A-Za-z0-9_])entry)(?![A-Za-z0-9_])",
+        r"(?:(?<![A-Za-z0-9_])入口|(?<![A-Za-z0-9_])entry)(?![A-Za-z0-9_])\s*(?:为|是|[:=：])?\s*" + name,
     ):
         for m in re.finditer(pattern, cleaned, re.I):
             token = m.group(1)
@@ -3702,6 +3703,25 @@ def _add_raw_hit(index: "_Index", resp: _Response, hit: Dict[str, Any], raw_term
                 break
     ops = [] if def_ent is not None else _ops_at(index, path, line)
     op = ops[0] if ops else None
+    # A direct identifier query ("const", "effective_annotations") should not
+    # bury its real call sites under unrelated string/comment/import lines.
+    # Select the call op at this line whose callee/target matches the term and
+    # give it a modest rank bonus, still below an actual definition result.
+    matching_call: Optional[Dict[str, Any]] = None
+    call_boost = 0.0
+    if def_ent is None and len(raw_terms) == 1 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", _s(raw_terms[0])):
+        term0 = _s(raw_terms[0])
+        for cand in ops:
+            if _s(cand.get("kind")).casefold() != "call":
+                continue
+            t_names = {_s(t.get("name")) for t in (cand.get("targets") or []) if isinstance(t, dict)}
+            if (_s(cand.get("callee_name")) == term0 or _s(cand.get("callee_expr")) == term0
+                    or term0 in t_names):
+                matching_call = cand
+                break
+        if matching_call is not None:
+            op = matching_call
+            call_boost = 6.0
     enclosing = _enclosing_function(index, path, line)
     match_type = _s(hit.get("match_type") or "exact_phrase")
     quality = float(hit.get("quality") or 0)
@@ -3800,7 +3820,7 @@ def _add_raw_hit(index: "_Index", resp: _Response, hit: Dict[str, Any], raw_term
         "entries": list(entries), "languages": languages, "paths": [path], "builds": builds,
         "conditions": [], "entity_kind": kind, "entity_kinds": ([kind] if kind != "file" else []),
     }
-    resp.add(rid, result, tier="proved", directness=quality + (8 if definition else 0) + (4 if "token" in match_type else 0) - (6 if hit.get("in_comment") else 0),
+    resp.add(rid, result, tier="proved", directness=quality + (8 if definition else 0) + (4 if "token" in match_type else 0) - (6 if hit.get("in_comment") else 0) + call_boost,
              binding=1.0 if quality >= 96 else 0.6, complete=1.0, path_len=0.0, group="direct", meta=meta)
 
 
@@ -7187,6 +7207,32 @@ def _run_build_scope(index: "_Index", plan: Dict[str, Any], resp: _Response) -> 
 # 对外入口
 # ---------------------------------------------------------------------------
 
+# Reusing the read-only index for repeated queries on the same snapshot object
+# matters for multi-query flows (e.g. call-location lookup on a real project).
+# The cache is keyed by object identity and keeps a strong reference; different
+# snapshots (even with equal id/seq) never share an index. Decorated API
+# snapshots are fresh objects, so annotation changes always rebuild.
+_INDEX_CACHE: "OrderedDict[int, Tuple[Any, _Index]]" = OrderedDict()
+_INDEX_CACHE_LOCK = threading.Lock()
+_INDEX_CACHE_SIZE = 6
+
+
+def _cached_index(snapshot: Any) -> "_Index":
+    key = id(snapshot)
+    with _INDEX_CACHE_LOCK:
+        entry = _INDEX_CACHE.get(key)
+        if entry is not None and entry[0] is snapshot:
+            _INDEX_CACHE.move_to_end(key)
+            return entry[1]
+    index = _Index(snapshot)
+    with _INDEX_CACHE_LOCK:
+        _INDEX_CACHE[key] = (snapshot, index)
+        _INDEX_CACHE.move_to_end(key)
+        while len(_INDEX_CACHE) > _INDEX_CACHE_SIZE:
+            _INDEX_CACHE.popitem(last=False)
+    return index
+
+
 def _normalize_limit(limit: Any) -> int:
     if limit is None:
         return DEFAULT_LIMIT
@@ -7219,7 +7265,7 @@ def search_snapshot(snapshot: Any, query: Any, limit: int = DEFAULT_LIMIT, filte
     total, coverage{scope,note,truncated}, suggestions。
     """
     query_text = "" if query is None else str(query)
-    index = _Index(snapshot)
+    index = _cached_index(snapshot)
     plan = _build_plan(index, query_text, filters)
     limit_value = _normalize_limit(limit)
     resp = _Response(index, plan, mode=plan["mode"])
