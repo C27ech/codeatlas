@@ -913,6 +913,48 @@ class AppState:
             traceback.print_exc()
             raise ApiError(500, "graph_failed", f"关系图生成失败：{type(error).__name__}: {error}")
 
+    def ownership_view(self, member_id: Optional[str] = None, *, view_id: Optional[str] = None,
+                       from_id: Optional[str] = None,
+                       excluded_edge_ids: Optional[List[str]] = None,
+                       snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+        raw = self.store.get_snapshot_raw(snapshot_id)
+        if raw is None:
+            raise ApiError(404, "snapshot_not_found", "找不到可查询的快照")
+        from . import ownership
+        info = ownership.ownership_info(raw)
+        base = {"snapshot_id": raw.get("id"), "source_hash": raw.get("source_hash"),
+                "snapshot_seq": raw.get("seq"), "snapshot_label": raw.get("label")}
+        if info.get("status") != "recorded":
+            return {**base, "status": "not_recorded", "schema": ownership.SCHEMA,
+                    "views": [], "members": [], "direct_uppers": [], "paths": [],
+                    "summary": {}, "note": info.get("note")}
+        if not member_id:
+            ents = {e.get("id"): e for e in raw.get("entities") or [] if isinstance(e, dict)}
+            seen: Dict[str, Dict[str, Any]] = {}
+            for r in ownership._effective_edges(raw, view_id):
+                tgt = r.get("target")
+                ent = ents.get(tgt) or {}
+                if ent.get("kind") != "function":
+                    continue
+                item = seen.setdefault(tgt, {"id": tgt, "name": ent.get("name") or tgt,
+                                             "path": ent.get("path"), "kind": ent.get("kind"),
+                                             "views": [], "direct_upper_count": 0})
+                q = r.get("qualifiers") if isinstance(r.get("qualifiers"), dict) else {}
+                v = str(q.get("view_id") or (r.get("scope") or {}).get("view_id") or "")
+                if v and v not in item["views"]:
+                    item["views"].append(v)
+            for mid, item in seen.items():
+                item["direct_upper_count"] = len(ownership.direct_uppers(raw, mid, view_id=view_id))
+                item["views"].sort()
+            members = sorted(seen.values(), key=lambda x: (str(x.get("name")), x["id"]))
+            return {**base, "status": "recorded", "schema": ownership.SCHEMA,
+                    "views": info.get("views") or [], "members": members,
+                    "note": "选择成员可查看其全部功能路径；直接上层按实体去重，路径按视图和关系编号区分。"}
+        cv = ownership.context_view(raw, member_id, view_id=view_id, from_id=from_id,
+                                    excluded_edge_ids=excluded_edge_ids)
+        cv.update(base)
+        return cv
+
     def acceptance_view(self, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
         raw, decorated, effective, _ = self._snapshot_side(snapshot_id)
         if raw is None:
@@ -1129,6 +1171,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, app.llm_info(app.store.get_snapshot_raw(sid)))
         elif path == "/api/observations":
             self._json(200, app.list_observations(sid))
+        elif path == "/api/ownership":
+            excluded = [x.strip() for x in (query.get("excluded_edge_ids") or "").split(",") if x.strip()]
+            result = app.ownership_view(query.get("member_id") or None,
+                                        view_id=query.get("view_id") or None,
+                                        from_id=query.get("from_id") or None,
+                                        excluded_edge_ids=excluded or None,
+                                        snapshot_id=sid)
+            self._json(200, result)
         elif path == "/api/acceptance":
             self._json(200, app.acceptance_view(sid))
         elif path == "/api/activity":

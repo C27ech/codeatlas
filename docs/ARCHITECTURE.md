@@ -106,7 +106,10 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **路径与上下文**：`ownership.paths_to` 反向遍历有效逻辑归属边，保留每条根→成员路径的 `node_ids`、`edge_ids`、`path_key`、`supports`、逐路径证据；同一共享成员的两条路径指向同一实体。`context_view` 将说明按 `upper_id` 限定到包含该上层的路径；共享说明（`upper_id=None`）进入摘要。根证据 ID 跨路径聚合，`count` 为经过路径数、`shared=count>1`，共同证据只计一次；路径专属证据（如登录文档）不进入同步路径或全局摘要。
 - **撤销与保留**：清单重建移除某个上级归属（或查询时传 `excluded_edge_ids`）后，只删该路径及其专属说明/支持；其他路径、共同证据、函数定义、调用边保留。说明自身保留来源但不再适用于已无该上层的路径；`effective` 视图不展示失效说明。归属撤销目前提供重建/查询级语义，未接独立归属编辑 UI 与持久化审计流。
 - **环与 DAG**：仅对严格逻辑分组边（`containment_kind=logical_group`）检查环：按确定顺序加入前测试新父节点能否从子节点可达；成环候选仍保存为 `CONTAINS certainty="conflict"`，`qualifiers.hierarchy_conflict=true`、写入 `ownership.conflicts` 与 `ownership-hierarchy-cycle` 诊断，但不进入 `direct_uppers/paths_to`；`CALLS/MAY_CALL/REFERS_TO`（含递归）不参与该检查且可成环。系统不维护全局单父树。
-- **查询**：`ownership.direct_uppers/group_members/paths_to/context_view/resolve_node` 为只读 API；`search_snapshot` 的 `ownership` 意图支持“直接上层 / 有什么成员 / 从 X 到 Y 的功能路径 / 用途说明 / 功能上下文”等问法，逐条返回 `group`、`ownership_path`、`ownership_context`、`member` 或 `operation` 结果；旧快照或未导入清单返回未记录说明。`ownership` 元数据与关系均可由局部图/API 读取；Web 树形导航的持久化展开状态与多路径高亮尚未接入，T01-M2 因此诚实标为部分通过。
+- **视图隔离与说明身份（审计修复）**：无 `view_id` 时 `paths_to/context_view` 按视图分别遍历并给每条路径返回自己的 `view_id`；说明同时按 `view_id` 与路径节点筛选，视图内共享说明只进入同视图路径，不会跨视图泄漏。未声明 ID 的说明用 `auto:<manifest>:note:<n>` 唯一编号；显式同号但上层/成员/文本/作用域不同会记录 `ownership-note-id-conflict` 并把声明隔离成独立说明，证据不互串。成员先按实体 ID 或 `path+symbol` 解析成同一实体，再合并同一条归属的所有 supports/evidence。
+- **统一判环**：组间 `CONTAINS` 不论来自组 `parent` 还是 memberships 的组目标，都进入同一个按视图的可达性检查和冲突隔离；调用/引用/递归关系不参与。`paths_to` 的候选顺序仅由关系 ID/实体 ID 决定，显示名只影响 `path_label`；`path_key = v:<view>|e:<有序关系ID>`，不随更名变化。
+- **查询限定与完整性**：`paths_to` 显式 `from_id` 先做起点限定，再应用 `max_paths`/`max_depth`；共享后缀按起点去重并附 `upstream_paths`；`context_view.summary` 带 `complete/truncated/limit/max_depth/truncation_reason/continuation`。搜索对明确但无法解析的起点/终点直接报错，不再退回全图；同名多实体返回歧义候选，不按顺序选择；通用路径/上下文说明不硬编码登录/同步样例。
+- **查询与 Web**：`ownership.direct_uppers/group_members/paths_to/paths_bundle/context_view/resolve_node` 为只读 API；`/api/ownership` 提供概览/上下文；`search_snapshot` 的 `ownership` 意图支持“直接上层 / 有什么成员 / 从 X 到 Y 的功能路径 / 用途说明 / 功能上下文”。Explorer 的 `OwnershipNavigator` 按路径显示“展开/折叠”、面包屑切换节点、选中/高亮；状态以 `{snapshot_id, source_hash, view_id, member_id, selection:{path_key,edge_ids,node_id}, expanded:[...]}` 写入 localStorage，刷新后恢复，跨快照先按 `edge_ids` 重新验证（更名可恢复、删边只清理失效项）；状态辅助在 `web/src/lib/ownershipNav.ts`。T01-M2 已通过 Safari 实际复核（两条路径独立展开、切换同步/面包屑、刷新恢复、客户端更名后跨快照恢复、删边后只清理失效路径并保留同步选中/展开）。
 
 ## 5. 结构、等价与相似
 
@@ -183,9 +186,9 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 **验证资产**：
 
-- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）、vg-1 值版本（`test_value_versions.py`，7 用例）、多归属/路径上下文（`test_ownership.py`，9 用例）与 vg-1 独立复测回归（`test_vg_review_fixes.py`，6 用例）与 T32 比较基准（`test_t32.py`，4 用例）。当前共 **329 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
+- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）、vg-1 值版本（`test_value_versions.py`，7 用例）、多归属/路径上下文（`test_ownership.py`，9 用例）与 vg-1 独立复测回归（`test_vg_review_fixes.py`，6 用例）、T32 比较基准（`test_t32.py`，4 用例）与多归属审计回归/负对照（`test_ownership_audit.py`，17 用例）。当前共 **346 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
 - `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **26 通过 / 0 部分 / 0 未通过**（T10 已由 vg-1 值/状态版本图通过）。
-- `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28、T32 通过，T29–T31、T33–T40 明确 `not_run`**（3 通过 / 0 部分 / 0 失败 / 11 未运行）；另计算 T01 多归属补充 `T01-M1..M5`（**4 通过 / 1 部分 / 0 失败**，M2 因 Web 树导航状态未接入而部分通过），`/api/acceptance` 以 `extended` 与 `ownership_acceptance` 字段分别返回，不混入 T01–T26 计数。
+- `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28、T32 通过，T29–T31、T33–T40 明确 `not_run`**（3 通过 / 0 部分 / 0 失败 / 11 未运行）；另计算 T01 多归属补充 `T01-M1..M5`（**5 通过 / 0 部分 / 0 失败**，M2 的 Web 多路径导航已实机复核），`/api/acceptance` 以 `extended` 与 `ownership_acceptance` 字段分别返回，不混入 T01–T26 计数。
 - `experiments/observations.py` 保持原 65,536 输入全量对照结论（值相同/进位不同/日志不同/三项全开）。
 - `scripts/verify_all.sh` 离线复跑全部测试、CLI 与验收。
 - 独立评审脚本（评审方单独提供，本地 `docs/review/`，未随仓库提交）`recheck.py --check` 在固定 `f89bda4` 输入与当前工作区均 `flags=[]`；复测表与修复详情见 [REVIEW_FIXES.md](REVIEW_FIXES.md)。
@@ -202,11 +205,12 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 **v0.3 多归属与路径上下文（`ca-ownership-1`，T01-M）**
 
 - 新增 `ownership.py`、示例共享组件 `examples/ownership/network/request.py` 与清单 `examples/ownership/login.json`、`sync.json`，以及共享组件上下文验证 `tests/test_ownership.py`。`request` 只有一个函数实体，归属边为 `group:function_map:login → request`、`group:function_map:sync → request` 和两条客户端分组边；无 `parent_id`。
-- 导入顺序、清单重建与查询排除均有测试；逻辑组环以 `conflict` 关系保留并从有效上层/路径排除；说明与共同证据按路径作用域计算。`T01-M1/M3/M4/M5` 通过，`T01-M2` 部分通过（查询/图语义可保留两条路径；真正 Web 树形展开状态与多路径高亮尚未接入）。
+- 导入顺序、清单重建与查询排除均有测试；多视图说明按 `view_id`/路径隔离，隐式说明按来源编号、显式冲突说明隔离并诊断；`parent` 与 group-target memberships 统一判环；129 上层/33 层深度/共享后缀与稳定 `path_key` 有回归。`T01-M1..M5` 全通过；`T01-M2` 的 Web 多路径导航见 §4.5 与 `web/src/components/OwnershipNavigator.tsx`，经 Safari 实际交互复核。
+- **ABI 级数值修复（审计第二轮）**：x86 AL/AH/AX 部分写按物理 64 位合并，保留未被覆盖的高位（18 个组合全为 1，未写对照 6 个全为 1），EAX 32 位写仍清零高位；高位未知时保持 unknown。内存状态 CONTENT 改为实际写入值：`addl $3,-4(%rsp)` 的状态内容依次为 12、15（保留旧内容及加数来源）；`strb`/`str w` 等窄存先按访问宽度得到 8 位实际内容 1，再关联来源值的低 8 位；栈读、CONTENT 边、来源位段与求值一致。
 
 **仍然保留的缺口与明确不声称**：
 
-- **多归属仅覆盖清单声明**：不从目录、调用或同名自动推断职责；模型/人工新用途尚无独立编辑/撤销 UI 与持久化审计流；树形导航前端状态未实现（T01-M2 partial）。归属路径不是调用路径，不新增调用点；撤销以清单重建或查询排除关系 ID 验证。
+- **多归属仅覆盖清单声明**：不从目录、调用或同名自动推断职责；模型/人工新用途尚无独立编辑/撤销 UI 与持久化审计流；Web 导航已接入展开/折叠/面包屑/高亮/跨快照状态恢复，但不提供拖拽编辑归属或在线撰写说明。归属路径不是调用路径，不新增调用点；撤销以清单重建与浏览器实测验证；跨视图共享证据单列，不与同视图共享混算。
 - **vg-1 的边界**：值/状态版本只覆盖入口函数自身符号路径的寄存器与私有定长栈槽；内联被调函数由各自入口另行记录；不含任意指针/堆对象/别名、重叠字节重组、对象生命周期复用、并发/原子/易变/设备访问、循环合流、异常出口与入口出口净变化。T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证；**T29–T34 明确未运行**。
 - **T27–T40 是独立扩展目标**：当前 T27/T28/T32 通过；T29–T31、T33–T40 在 `acceptance_v03` 中为 `not_run`，不计入通过数。T32 的入口出口基准仅限单一路径、入口首读、F02 末写且写后无未知调用；多路径/分支/别名场景留给 T29–T31 与 T33。T35–T39 的跨语言共同阅读 / 显式整数假设 / 新传播场景尚未实现；T40 的真实读者/模型成本实验未开展。
 - **语义覆盖仍不通用**：自分析 809 个函数仍全部 `unknown`；结构图只证明语法位置，不证明动态绑定、返回值或副作用。无注解的 9 个两倍函数仍不会被证明（弃答而非误报），尚无“假设参数为内置整数”模式。
@@ -240,9 +244,12 @@ codeatlas/
   assembly_adapter.py    汇编结果 → 关系/结论/未知目标/跨入口调用/vg-1 值状态版本
   python_structure.py    Python 只读语法结构索引与候选调用解析
   valuegraph.py          vg-1 值/状态版本与原始访问只读查询
-  ownership.py           多归属清单规范化、直接上层/路径/上下文/证据查询
+  ownership.py           多归属清单规范化、视图隔离、稳定路径/完整性、上下文/证据查询
   temporal.py            T32 三比较基准读取与 pre_write 别名兼容（claims_by_basis/pre_write_claims）
   acceptance_v03.py      T27–T40 扩展验收（T27/T28/T32 通过，其余 not_run）与 T01-M 补充
+  server.py              /api/ownership（多路径导航上下文与成员概览）
+web/src/components/OwnershipNavigator.tsx  多路径展开/折叠、面包屑切换、高亮与 localStorage 恢复
+web/src/lib/ownershipNav.ts                 路径状态按快照+有序关系ID核对、清理、持久化
   structure_builder.py   数值等价、行为模式族、相似对、枢纽
   graphview.py           局部关系图（0-1 BFS、入口过滤、递归分量）
   labels.py              命名候选传播、冲突冻结、撤销恢复、证据校验

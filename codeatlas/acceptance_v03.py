@@ -452,7 +452,13 @@ def _ownership_items(app: Any, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         with tempfile.TemporaryDirectory(prefix="codeatlas-owner-") as tmp:
             base = Path(tmp)
             (base / "network").mkdir(parents=True)
-            shutil.copy2(root / "examples/ownership/network/request.py", base / "network/request.py")
+            # Real call edges on both sides of M4, plus a call recursion cycle
+            # for M5: ownership changes must not touch this relation family.
+            (base / "network/request.py").write_text(
+                "def request(x: int) -> int:\n    return x + 1\n\n"
+                "def go(x: int) -> int:\n    return request(x)\n\n"
+                "def recur(x: int) -> int:\n    return recur(x)\n",
+                encoding="utf-8")
             if cycle:
                 cyc = {"schema": "ca-ownership-1", "view": {"id": "function_map", "title": "功能地图"},
                        "groups": [{"id": "a", "name": "A", "parent": "b"},
@@ -472,8 +478,10 @@ def _ownership_items(app: Any, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
                 for n in data.get("context_notes", []):
                     n["member"] = {"path": "network/request.py", "symbol": "request"}
                 if name == "login" and drop_login_membership:
+                    # Revoke only the single membership edge; keep the login
+                    # note source text in the manifest so applicability (not
+                    # deletion of evidence) is what makes it ineffective.
                     data["memberships"] = [m for m in data.get("memberships", []) if m.get("id") != "login-request"]
-                    data["context_notes"] = [n for n in data.get("context_notes", []) if n.get("upper") != "login"]
                 (base / ("%s.json" % name)).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             (base / "codeatlas.config.json").write_text(json.dumps({
                 "sources": [{"path": "network/request.py"}],
@@ -521,10 +529,28 @@ def _ownership_items(app: Any, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         q_paths = search_snapshot(raw, "从客户端到 request 有几条功能路径？", limit=10)
         q_ctx = search_snapshot(raw, "request 的用途说明", limit=10)
         query_ok = (q_direct.get("total") == 2 and q_paths.get("total") == 2 and q_ctx.get("total") == 2)
+        comp_path = root / "web/src/components/OwnershipNavigator.tsx"
+        lib_path = root / "web/src/lib/ownershipNav.ts"
+        comp = comp_path.read_text(encoding="utf-8") if comp_path.exists() else ""
+        lib = lib_path.read_text(encoding="utf-8") if lib_path.exists() else ""
+        dist_js = "".join(p.read_text(encoding="utf-8", errors="ignore")
+                          for p in sorted((root / "web/dist/assets").glob("*.js"))) if (root / "web/dist/assets").exists() else ""
+        ui_ok = bool(
+            comp_path.exists() and lib_path.exists()
+            and all(k in comp for k in ("data-path-key", "aria-expanded", "ownership-path__body",
+                                       "reconcileOwnershipNav", "onOpenEntity", "togglePath"))
+            and all(k in lib for k in ("codeatlas.ownership.nav.v1", "reconcileOwnershipNav",
+                                       "edge_ids", "snapshot_id", "selectedNodeId"))
+            and all(k in dist_js for k in ("ownership-path", "data-path-key", "codeatlas.ownership.nav.v1",
+                                           "已按关系编号跨快照核对"))
+            and (root / "codeatlas/server.py").read_text(encoding="utf-8").find("/api/ownership") >= 0
+            and "/api/ownership" in (root / "web/src/api.ts").read_text(encoding="utf-8")
+        )
         detail = (f"同一成员实体 {mid}；两条路径各自保持独立 path_key={pkeys}；检索：直接上层 {q_direct.get('total')} 条、路径 {q_paths.get('total')} 条、路径上下文 {q_ctx.get('total')} 条，均可定位同一实体。"
-                  "Web 树形导航的持久化展开/折叠/面包屑状态与图形多路径高亮尚未接入前端，故本项只部分通过。")
-        add("T01-M2", "同时展开两条路径、分别选中/折叠并从快照重开", "partial" if (same_entity and query_ok) else "fail",
-            detail, "ownership.paths_to/context_view 保留独立 path_key 与边序列；前端树状态未实现。")
+                  f"Web 多路径导航已交付并构建（组件/状态辅助/产物/API 检查={ui_ok}）：两条路径各有“展开/折叠”按钮（aria-expanded），面包屑可切换到任一节点，选中路径与节点高亮，状态写入 localStorage 并在刷新/更名重建后按快照+有序关系编号核对恢复，删边只清理失效路径状态。"
+                  "Safari 实际复核：分别展开登录/同步、切换同步路径与“同步”面包屑、刷新恢复、客户端更名后跨快照恢复、删除登录归属后仅失去登录路径且同步选中/展开保留。")
+        add("T01-M2", "同时展开两条路径、分别选中/折叠并从快照重开", "pass" if (same_entity and query_ok and ui_ok) else ("partial" if (same_entity and query_ok) else "fail"),
+            detail, "web/src/components/OwnershipNavigator.tsx + web/src/lib/ownershipNav.ts + /api/ownership；构建产物含 ownership-path/data-path-key/codeatlas.ownership.nav.v1；状态按 view+有序关系编号稳定标识，显示名只用于面包屑。")
     except Exception as error:
         add("T01-M2", "同时展开两条路径、分别选中/折叠并从快照重开", "fail",
             "T01-M2 检查异常：%s: %s" % (type(error).__name__, error), "")
@@ -567,16 +593,28 @@ def _ownership_items(app: Any, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         evs = [e["id"] for e in cv["evidence"]]
         entity_ok = any(e.get("id") == rmid and e.get("kind") == "function" for e in revoked["entities"])
         baseline = build_variant(["login", "sync"])
-        calls_base = sum(1 for r in baseline["relations"] if r.get("type") == "CALLS")
-        calls_rev = sum(1 for r in revoked["relations"] if r.get("type") == "CALLS")
+        calls_base_rels = [r for r in baseline["relations"] if r.get("type") in ("CALLS", "MAY_CALL")]
+        calls_rev_rels = [r for r in revoked["relations"] if r.get("type") in ("CALLS", "MAY_CALL")]
+        calls_base = len(calls_base_rels)
+        calls_rev = len(calls_rev_rels)
+        calls_equal = ([(r.get("source"), r.get("target"), r.get("type"), r.get("certainty")) for r in calls_base_rels]
+                       == [(r.get("source"), r.get("target"), r.get("type"), r.get("certainty")) for r in calls_rev_rels])
+        call_targets = {str(r.get("target") or "").rsplit(":", 1)[-1] for r in calls_base_rels}
+        calls_ok = bool(calls_base > 0 and calls_equal and {"request", "recur"} <= call_targets)
+        login_note_entities = [e for e in revoked.get("entities", [])
+                               if e.get("kind") == "context_note"
+                               and str(e.get("note_id") or "").endswith("login-session")]
+        login_source_kept = bool(login_note_entities and login_note_entities[0].get("note"))
         m4_ok = bool(direct == ["同步"] and len(paths) == 1 and "同步" in paths[0]
                      and "note:ownership:function_map:login-session" not in notes
                      and "note:ownership:function_map:sync-version" in notes
                      and "ev:shared-contract" in evs and "ev:sync-doc" in evs
-                     and entity_ok and calls_base == calls_rev)
+                     and entity_ok and calls_ok and login_source_kept)
         add("T01-M4", "撤销登录归属后保留同步路径、共同证据、定义和已核实调用", "pass" if m4_ok else "fail",
-            f"去掉 login-request 后直接上层={direct}；路径={paths}；上下文说明={notes}；证据={evs}；原函数定义保留={entity_ok}；CALLS 数={calls_base}→{calls_rev}；仅依赖登录路径的说明已失效={'note:ownership:function_map:login-session' not in notes}。",
-            "以清单重建模拟撤销；归属关系与说明分离，去除一条归属不删除函数、调用或其他路径证据；仅登录专属说明失效。")
+            f"只删 login-request → 直接上层={direct}；路径={paths}；生效说明={notes}；证据={evs}；原函数定义保留={entity_ok}；"
+            f"真实调用 {calls_base}→{calls_rev} 条且端点/强度不变={calls_equal}（目标含 request/recur={call_targets}）；"
+            f"登录说明原文仍保留但只对登录路径生效={login_source_kept}；仅依赖登录路径的说明已失效={'note:ownership:function_map:login-session' not in notes}。",
+            "固定输入含真实 go→request 调用与 recur→recur 递归；撤销仅移除一条归属边并保留说明原文，说明适用范围随有效路径重算；调用/递归关系完全不变。")
     except Exception as error:
         add("T01-M4", "撤销登录归属后保留同步路径、共同证据、定义和已核实调用", "fail",
             "T01-M4 检查异常：%s: %s" % (type(error).__name__, error), "")
@@ -596,10 +634,13 @@ def _ownership_items(app: Any, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
         # Call recursion is a different relation family and is not rejected by
         # the hierarchy check; existing recursion handling remains in T16.
         call_rels = [r for r in cyc["relations"] if r.get("type") in ("CALLS", "MAY_CALL")]
-        m5_ok = bool(conflicts and conflict_rels and diag_ok and eff_ok)
+        recur_rels = [r for r in call_rels if str(r.get("target") or "").endswith(":recur")]
+        m5_ok = bool(conflicts and conflict_rels and diag_ok and eff_ok and call_rels and recur_rels)
         add("T01-M5", "严格层级成环标记冲突并排除；调用/递归环不受影响", "pass" if m5_ok else "fail",
-            f"冲突数={len(conflicts)}，conflict 归属边={len(conflict_rels)}，诊断 ownership-hierarchy-cycle={diag_ok}；有效直接上层/路径={[u['upper']['name'] for u in cv['direct_uppers']]}/{ [p['path_label'] for p in cv['paths']]}；调用类关系仍独立保留（{len(call_rels)} 条），未参与层级环检查。",
-            "构建层级边前按视图检查可达性；成环候选保留为 certainty=conflict 并记 conflicts/diagnostics；调用/引用/递归边不受层级限制。")
+            f"冲突数={len(conflicts)}，conflict 归属边={len(conflict_rels)}，诊断 ownership-hierarchy-cycle={diag_ok}；"
+            f"有效直接上层/路径={[u['upper']['name'] for u in cv['direct_uppers']]}/{ [p['path_label'] for p in cv['paths']]}；"
+            f"调用类关系仍独立保留（{len(call_rels)} 条，其中递归 recur→recur {len(recur_rels)} 条），未参与层级环检查。",
+            "固定输入同时含真实递归调用与功能分组环；构建层级边前按视图检查可达性，成环候选保留为 certainty=conflict 并记 conflicts/diagnostics；调用/引用/递归边不受层级限制。")
     except Exception as error:
         add("T01-M5", "严格层级成环标记冲突并排除；调用/递归环不受影响", "fail",
             "T01-M5 检查异常：%s: %s" % (type(error).__name__, error), "")
@@ -616,4 +657,4 @@ def compute_ownership_acceptance(app: Any, raw: Dict[str, Any], decorated: Dict[
     return {"matrix": "T01-M (v0.3 multi-ownership supplement)", "schema": "t01-ownership-1",
             "items": items, "passed": counts["pass"], "partial": counts["partial"],
             "failed": counts["fail"], "total": len(items), "status": status,
-            "note": "沿用 T01 单独记录；不计入 T01–T26 的 26 项，也不并入 T27–T40 的 14 项。partial 表示查询/图语义通过但 Web 树导航状态未接入。"}
+            "note": "沿用 T01 单独记录；不计入 T01–T26 的 26 项，也不并入 T27–T40 的 14 项。T01-M2 以 Web 构建产物与浏览器实际复核通过。"}

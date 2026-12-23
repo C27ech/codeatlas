@@ -14,6 +14,7 @@ import type {
   GraphResponse,
   LlmSettings,
   Observation,
+  OwnershipResponse,
   RevokeResponse,
   SearchResponse,
   Snapshot,
@@ -177,6 +178,26 @@ export function getGraph(params: GraphParams): Promise<GraphResponse> {
     entry: rest.entry || undefined,
     build: rest.build || undefined,
     relations: rest.relations?.length ? rest.relations.join(',') : undefined,
+  })}`, { signal });
+}
+
+export interface OwnershipParams {
+  snapshotId?: string | null;
+  memberId?: string | null;
+  viewId?: string | null;
+  fromId?: string | null;
+  excludedEdgeIds?: string[] | null;
+  signal?: AbortSignal;
+}
+
+export function getOwnership(params: OwnershipParams = {}): Promise<OwnershipResponse> {
+  const { signal, ...rest } = params;
+  return request('GET', `/api/ownership${buildQuery({
+    snapshot_id: rest.snapshotId ?? undefined,
+    member_id: rest.memberId || undefined,
+    view_id: rest.viewId || undefined,
+    from_id: rest.fromId || undefined,
+    excluded_edge_ids: rest.excludedEdgeIds?.length ? rest.excludedEdgeIds.join(',') : undefined,
   })}`, { signal });
 }
 

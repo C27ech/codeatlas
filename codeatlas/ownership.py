@@ -90,7 +90,7 @@ def normalise_manifest(data: Any, source_path: str) -> Dict[str, Any]:
         if not upper or member in (None, ""):
             errors.append("memberships[%d] 缺少 upper 或 member" % idx)
             continue
-        mid = _as_text(raw.get("id") or "%s->%s" % (upper, idx + 1))
+        mid = _as_text(raw.get("id") or "auto:%s:membership:%d" % (source_path, idx + 1))
         mev = _norm_evidence(raw.get("evidence"))
         memberships.append({
             "id": mid, "upper": upper, "member": member,
@@ -111,7 +111,7 @@ def normalise_manifest(data: Any, source_path: str) -> Dict[str, Any]:
             continue
         upper = raw.get("upper") or raw.get("group")
         upper_id = _as_text(upper).strip() or None
-        nid = _as_text(raw.get("id") or "note-%d" % (idx + 1))
+        nid = _as_text(raw.get("id") or "auto:%s:note:%d" % (source_path, idx + 1))
         notes.append({"id": nid, "upper": upper_id, "member": member, "note": text,
                       "evidence": _norm_evidence(raw.get("evidence")),
                       "context_scope": "shared" if upper_id is None else "upper",
@@ -256,7 +256,8 @@ def direct_uppers(snapshot: Any, member_id: str, *, view_id: Optional[str] = Non
     out = []
     for uid, edges in by_upper.items():
         upp = groups[uid]
-        out.append({"upper": _short_ent(upp), "upper_id": uid, "edges": [_edge_public(e) for e in edges],
+        out.append({"upper": _short_ent(upp), "upper_id": uid, "view_id": _as_text(upp.get("view_id")),
+                    "edges": [_edge_public(e) for e in edges],
                     "categories": sorted({_as_text((e.get("qualifiers") or {}).get("category")) for e in edges if e.get("qualifiers")}),
                     "supports": _merge_supports(edges), "evidence": _merge_evidence(edges)})
     out.sort(key=lambda x: x["upper_id"])
@@ -286,79 +287,257 @@ def group_members(snapshot: Any, upper_id: str, *, view_id: Optional[str] = None
     return out
 
 
-def paths_to(snapshot: Any, member_id: str, *, view_id: Optional[str] = None,
-             from_id: Optional[str] = None, excluded_edge_ids: Optional[Iterable[str]] = None,
-             max_paths: int = 128, max_depth: int = 32) -> List[Dict[str, Any]]:
-    """All simple effective logical paths root→…→``member_id``.
+def _path_key(view_id: Optional[str], edge_ids: Sequence[str]) -> str:
+    """Stable machine navigation key: view + ordered relation ids.
 
-    ``from_id`` restricts to paths passing through that node and slices them to
-    start at it. A shared member reachable through two uppers yields two path
-    records pointing at the same member entity and identity.
+    Display names are deliberately excluded, so renaming a group changes the
+    breadcrumb but not the persisted selection/expansion key.
     """
-    groups = _group_entities(snapshot, view_id)
-    pred: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for edge in _effective_edges(snapshot, view_id, excluded_edge_ids):
-        src, tgt = _as_text(edge.get("source")), _as_text(edge.get("target"))
-        if src in groups:
-            pred[tgt].append(edge)
-    for tgt in pred:
-        pred[tgt].sort(key=lambda e: (_as_text((groups.get(_as_text(e.get("source"))) or {}).get("name")),
-                                      _as_text(e.get("source")), _as_text(e.get("id"))))
+    return "v:%s|e:%s" % (_as_text(view_id) or "*", ",".join(str(x) for x in edge_ids))
 
-    raw_paths: List[List[Dict[str, Any]]] = []
 
-    def walk(node: str, edges_rev: List[Dict[str, Any]], seen: Set[str]) -> None:
-        if len(raw_paths) >= max_paths or len(edges_rev) > max_depth:
-            return
-        candidates = [e for e in pred.get(node, []) if _as_text(e.get("source")) not in seen]
-        if not candidates:
-            if edges_rev:
-                raw_paths.append(list(reversed(edges_rev)))
-            return
-        for edge in candidates:
-            src = _as_text(edge.get("source"))
-            walk(src, edges_rev + [edge], seen | {src})
-
-    walk(str(member_id), [], {str(member_id)})
-    # A group that is itself a root/member with no incoming edge has no path;
-    # only paths with at least one ownership edge are returned.
-    out: List[Dict[str, Any]] = []
-    for edges in raw_paths:
-        node_ids: List[str] = [_as_text(edges[0].get("source"))]
-        for e in edges:
+def _path_public(snapshot: Any, edge_seq: Sequence[Dict[str, Any]], *, groups: Dict[str, Dict[str, Any]],
+                 member_id: str, from_id: Optional[str] = None,
+                 full: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    ents = {e["id"]: e for e in (snapshot.get("entities") or []) if isinstance(e, dict) and e.get("id")}
+    node_ids: List[str] = []
+    if edge_seq:
+        node_ids = [_as_text(edge_seq[0].get("source"))]
+        for e in edge_seq:
             tgt = _as_text(e.get("target"))
             if tgt not in node_ids:
                 node_ids.append(tgt)
-        start_idx = 0
-        if from_id:
-            fid = str(from_id)
-            if fid not in node_ids:
-                continue
-            start_idx = node_ids.index(fid)
-            node_ids = node_ids[start_idx:]
-            edges = edges[start_idx:]
-        if not edges:
-            continue
-        nodes = []
-        for nid in node_ids:
-            ent = groups.get(nid) or next((x for x in (snapshot.get("entities") or [])
-                                           if isinstance(x, dict) and x.get("id") == nid), None)
-            nodes.append(_short_ent(ent) or {"id": nid, "name": nid, "kind": None})
-        edge_ids_p = [_as_text(e.get("id")) for e in edges]
-        path_label_p = " → ".join(_as_text((n or {}).get("name") or (n or {}).get("id")) for n in nodes)
-        out.append({
-            "view_id": view_id or next((g.get("view_id") for g in groups.values() if isinstance(g, dict)), None),
-            "member_id": str(member_id), "from_id": str(from_id) if from_id else None,
-            "nodes": nodes, "node_ids": node_ids,
-            "edges": [_edge_public(e) for e in edges], "edge_ids": edge_ids_p,
-            "categories": sorted({_as_text((e.get("qualifiers") or {}).get("category")) for e in edges if e.get("qualifiers")}),
-            "supports": _merge_supports(edges), "evidence": _merge_evidence(edges),
-            "direct_upper_id": _as_text(edges[-1].get("source")),
-            "root_id": node_ids[0], "path_label": path_label_p,
-            "path_key": path_label_p + " [" + ",".join(edge_ids_p) + "]",
-        })
-    out.sort(key=lambda p: (tuple(p["node_ids"]), tuple(p["edge_ids"])))
+    view_id = None
+    for e in edge_seq:
+        q = e.get("qualifiers") if isinstance(e.get("qualifiers"), dict) else {}
+        sc = e.get("scope") if isinstance(e.get("scope"), dict) else {}
+        view_id = _as_text(q.get("view_id") or sc.get("view_id"))
+        if view_id:
+            break
+    nodes = []
+    for nid in node_ids:
+        ent = groups.get(nid) or ents.get(nid)
+        nodes.append(_short_ent(ent) or {"id": nid, "name": nid, "kind": None})
+    edge_ids = [_as_text(e.get("id")) for e in edge_seq]
+    label = " → ".join(_as_text((n or {}).get("name") or (n or {}).get("id")) for n in nodes)
+    rec: Dict[str, Any] = {
+        "view_id": view_id,
+        "member_id": str(member_id), "from_id": str(from_id) if from_id else None,
+        "nodes": nodes, "node_ids": node_ids,
+        "edges": [_edge_public(e) for e in edge_seq], "edge_ids": edge_ids,
+        "categories": sorted({_as_text((e.get("qualifiers") or {}).get("category")) for e in edge_seq if e.get("qualifiers")}),
+        "supports": _merge_supports(edge_seq), "evidence": _merge_evidence(edge_seq),
+        "direct_upper_id": _as_text(edge_seq[-1].get("source")) if edge_seq else None,
+        "root_id": node_ids[0] if node_ids else None,
+        "path_label": label,
+        "path_key": _path_key(view_id, edge_ids),
+    }
+    if from_id:
+        rec["suffix"] = True
+    if full is not None:
+        rec["upstream_paths"] = [full]
+    return rec
+
+
+def _upstream_full_paths(snapshot: Any, fid: str, *, groups: Dict[str, Dict[str, Any]],
+                         edges_eff: Sequence[Dict[str, Any]], max_depth: int,
+                         max_paths: int) -> List[Dict[str, Any]]:
+    """All effective root→fid paths through any views containing fid (for from_id context)."""
+    pred: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for e in edges_eff:
+        src, tgt = _as_text(e.get("source")), _as_text(e.get("target"))
+        if src in groups:
+            pred[tgt].append(e)
+    for tgt in pred:
+        pred[tgt].sort(key=lambda e: (_as_text(e.get("id")), _as_text(e.get("source"))))
+    out: List[Dict[str, Any]] = []
+
+    def walk(node: str, edges_rev: List[Dict[str, Any]], seen: Set[str]) -> None:
+        if len(out) >= max_paths or len(edges_rev) > max_depth:
+            return
+        cands = [e for e in pred.get(node, []) if _as_text(e.get("source")) not in seen]
+        if not cands:
+            e_seq = list(reversed(edges_rev))
+            if e_seq:
+                out.append(_path_public(snapshot, e_seq, groups=groups, member_id=fid, from_id=None))
+            return
+        for e in cands:
+            src = _as_text(e.get("source"))
+            walk(src, edges_rev + [e], seen | {src})
+
+    walk(str(fid), [], {str(fid)})
+    # fid as a root (no upstream edges) still needs a full-path context marker.
+    if not out:
+        out.append({"view_id": next((_as_text((g or {}).get("view_id")) for g in groups.values()
+                                     if _as_text((g or {}).get("id")) == str(fid)), None),
+                    "member_id": str(fid), "nodes": [_short_ent(groups.get(str(fid))) or {"id": str(fid), "name": str(fid)}],
+                    "node_ids": [str(fid)], "edge_ids": [], "edges": [], "path_label": str(fid),
+                    "path_key": _path_key(next((_as_text((g or {}).get("view_id")) for g in groups.values()
+                                                 if _as_text((g or {}).get("id")) == str(fid)), None), [])})
     return out
+
+
+def _paths_bundle(snapshot: Any, member_id: str, *, view_id: Optional[str] = None,
+                  from_id: Optional[str] = None, excluded_edge_ids: Optional[Iterable[str]] = None,
+                  max_paths: Optional[int] = None, max_depth: Optional[int] = None
+                  ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Return paths plus explicit completeness/limit metadata.
+
+    * With ``from_id`` the start restriction is applied first: only paths
+      starting at that node are traversed, then deduplicated by ordered edges
+      (a shared suffix from the same start is one path).  Distinct full
+      root→…→from_id paths are attached as ``upstream_paths`` so no upstream
+      context is lost.
+    * Without ``from_id`` all root→member paths are enumerated (bounded by
+      max_paths/max_depth with explicit truncation metadata).  Counts are
+      never silently capped.
+    """
+    limit = max(1, int(max_paths if max_paths is not None else 4096))
+    depth_limit = max(1, int(max_depth if max_depth is not None else 256))
+    groups = _group_entities(snapshot, view_id)
+    edges_all = _effective_edges(snapshot, view_id, excluded_edge_ids)
+    edges_eff = [e for e in edges_all if _as_text(e.get("source")) in groups]
+    meta: Dict[str, Any] = {"complete": True, "truncated": False, "limit": limit, "max_depth": depth_limit,
+                            "reason": None, "continuation": None, "depth_truncated": False}
+    out: List[Dict[str, Any]] = []
+    if from_id:
+        fid = str(from_id)
+        if fid not in groups:
+            meta["reason"] = "起点 %s 不在当前逻辑分组视图中" % fid
+            return [], meta
+        # Forward traversal from the explicit start, independent of any
+        # (possibly numerous) ancestors above it.
+        out_adj: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for e in edges_eff:
+            out_adj[_as_text(e.get("source"))].append(e)
+        for src in out_adj:
+            out_adj[src].sort(key=lambda e: (_as_text(e.get("id")), _as_text(e.get("target"))))
+        suffix_edges: List[List[Dict[str, Any]]] = []
+        stack: List[Tuple[str, List[Dict[str, Any]], Set[str]]] = [(fid, [], {fid})]
+        while stack:
+            node, e_seq, seen = stack.pop()
+            if len(suffix_edges) >= limit:
+                meta.update({"complete": False, "truncated": True,
+                             "reason": "达到 max_paths=%d 上限，尚有未展开路径" % limit,
+                             "continuation": "使用 from_id 限定更近的起点，或增大 max_paths 后继续查询。"})
+                break
+            outgoing = out_adj.get(node, [])
+            # If the node is the requested member, record a zero-edge path only
+            # when from_id==member is not meaningful; paths require ownership.
+            for e in reversed(outgoing):
+                tgt = _as_text(e.get("target"))
+                if tgt in seen:
+                    continue
+                nseq = e_seq + [e]
+                if tgt == str(member_id):
+                    suffix_edges.append(nseq)
+                    continue
+                if tgt not in groups:
+                    continue
+                if len(nseq) >= depth_limit:
+                    meta["depth_truncated"] = True
+                    meta["complete"] = False
+                    meta["truncated"] = True
+                    meta["reason"] = "达到 max_depth=%d 上限；深层路径未完全展开" % depth_limit
+                    meta["continuation"] = "使用 from_id 限定更近的起点，或增大 max_depth 后继续查询。"
+                    continue
+                stack.append((tgt, nseq, seen | {tgt}))
+        # Deduplicate shared suffixes for the same requested start by ordered edges.
+        seen_keys: Set[str] = set()
+        for e_seq in suffix_edges:
+            key = _path_key(next((_as_text((e.get("qualifiers") or {}).get("view_id") or (e.get("scope") or {}).get("view_id"))
+                                  for e in e_seq), None),
+                            [_as_text(e.get("id")) for e in e_seq])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            pv = _path_public(snapshot, e_seq, groups=groups, member_id=member_id, from_id=fid)
+            # Attach all full root→…→from_id contexts (kept separately from the
+            # deduplicated suffix so the same suffix is not counted twice).
+            fulls = _upstream_full_paths(snapshot, fid, groups=groups, edges_eff=edges_eff,
+                                         max_depth=depth_limit, max_paths=limit)
+            pv["upstream_paths"] = [{"path_key": f["path_key"], "view_id": f.get("view_id"),
+                                     "node_ids": f.get("node_ids"), "edge_ids": f.get("edge_ids"),
+                                     "path_label": f.get("path_label")} for f in fulls]
+            pv["upstream_path_count"] = len(fulls)
+            out.append(pv)
+        out.sort(key=lambda p: (_as_text(p.get("view_id")), tuple(p.get("edge_ids") or []), tuple(p.get("node_ids") or [])))
+        return out, meta
+
+    # No explicit start: enumerate complete root→member paths separately per view.
+    by_view_target: Dict[str, Dict[str, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for e in edges_eff:
+        q = e.get("qualifiers") if isinstance(e.get("qualifiers"), dict) else {}
+        sc = e.get("scope") if isinstance(e.get("scope"), dict) else {}
+        ev = _as_text(q.get("view_id") or sc.get("view_id"))
+        by_view_target[ev][_as_text(e.get("target"))].append(e)
+    for v in by_view_target:
+        for tgt in by_view_target[v]:
+            by_view_target[v][tgt].sort(key=lambda e: (_as_text(e.get("id")), _as_text(e.get("source"))))
+
+    raw: List[List[Dict[str, Any]]] = []
+    for v in sorted(by_view_target):
+        pred = by_view_target[v]
+
+        def walk(node: str, edges_rev: List[Dict[str, Any]], seen: Set[str]) -> None:
+            nonlocal raw
+            if len(raw) >= limit:
+                return
+            cands = [e for e in pred.get(node, []) if _as_text(e.get("source")) not in seen]
+            if not cands:
+                if edges_rev:
+                    raw.append(list(reversed(edges_rev)))
+                return
+            for e in cands:
+                if len(raw) >= limit:
+                    return
+                src = _as_text(e.get("source"))
+                if len(edges_rev) + 1 >= depth_limit and pred.get(src):
+                    meta["depth_truncated"] = True
+                    meta["complete"] = False
+                    meta["truncated"] = True
+                    meta["reason"] = "达到 max_depth=%d 上限；深层路径未完全展开" % depth_limit
+                    meta["continuation"] = "使用 from_id 限定更近的起点，或增大 max_depth 后继续查询。"
+                walk(src, edges_rev + [e], seen | {src})
+
+        walk(str(member_id), [], {str(member_id)})
+    if len(raw) >= limit:
+        # Did we hit the cap or exactly fill it? Be conservative unless no more
+        # predecessor candidates remain (cheap check below).
+        probed = False
+        for v in sorted(by_view_target):
+            pred = by_view_target[v]
+            # if any path found could branch further, mark possibly truncated
+            for e in pred.get(str(member_id), []):
+                if _as_text(e.get("source")) not in {_as_text(x.get("source")) for x in []}:
+                    probed = True
+        # Simple sufficient condition for the common many-uppers shape:
+        direct_candidates = [e for v in by_view_target for e in by_view_target[v].get(str(member_id), [])]
+        raw_ids = {_as_text(p[-1].get("id")) if p else "" for p in raw}
+        if any(_as_text(e.get("id")) not in raw_ids for e in direct_candidates):
+            probed = True
+        if probed or len(raw) >= limit:
+            meta.update({"complete": False, "truncated": True,
+                         "reason": "达到 max_paths=%d 上限，尚有未返回路径" % limit,
+                         "continuation": "使用 from_id 限定起点（先限制再返回），或增大 max_paths 后继续查询。"})
+    for seq in raw:
+        out.append(_path_public(snapshot, seq, groups=groups, member_id=member_id, from_id=None))
+    out.sort(key=lambda p: (_as_text(p.get("view_id")), tuple(p.get("node_ids") or []), tuple(p.get("edge_ids") or [])))
+    return out, meta
+
+
+def paths_to(snapshot: Any, member_id: str, *, view_id: Optional[str] = None,
+             from_id: Optional[str] = None, excluded_edge_ids: Optional[Iterable[str]] = None,
+             max_paths: Optional[int] = None, max_depth: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Effective logical paths; use :func:`paths_bundle` for truncation metadata."""
+    return _paths_bundle(snapshot, member_id, view_id=view_id, from_id=from_id,
+                         excluded_edge_ids=excluded_edge_ids, max_paths=max_paths,
+                         max_depth=max_depth)[0]
+
+
+def paths_bundle(snapshot: Any, member_id: str, **kwargs: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Public wrapper returning ``(paths, completeness_metadata)``."""
+    return _paths_bundle(snapshot, member_id, **kwargs)
 
 
 def _notes_for(snapshot: Any, member_id: str, view_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -375,16 +554,17 @@ def _notes_for(snapshot: Any, member_id: str, view_id: Optional[str] = None) -> 
 
 def context_view(snapshot: Any, member_id: str, *, view_id: Optional[str] = None,
                  excluded_edge_ids: Optional[Iterable[str]] = None,
-                 from_id: Optional[str] = None) -> Dict[str, Any]:
-    """Path-aware contexts for a shared member.
+                 from_id: Optional[str] = None, max_paths: Optional[int] = None,
+                 max_depth: Optional[int] = None) -> Dict[str, Any]:
+    """Path-aware contexts for a shared member, strictly scoped by view/path.
 
-    * Direct uppers are deduplicated by upper entity.
-    * Every path keeps its own edge IDs, supports, notes and evidence.
-    * A note scoped to one upper is included only on paths through that upper;
-      a shared note (``upper_id is None``) applies to every path and to summary.
-    * Root evidence reached by several paths is counted once in ``evidence``
-      (``count`` records how many paths used it), while each path keeps its
-      own evidence list.
+    * Without ``view_id`` all views are returned grouped by path; each path
+      carries its own ``view_id`` and only receives notes of that view.
+    * A shared note applies only to paths of its own view; an upper-scoped note
+      applies only to paths of the same view that pass through that upper.
+    * Evidence distinguishes path count, same-view sharing and cross-view
+      sharing; counts are not mixed into a global responsibility summary.
+    * Path completeness metadata is returned explicitly (limit/depth).
     """
     info = ownership_info(snapshot)
     if info.get("status") != "recorded":
@@ -394,14 +574,17 @@ def context_view(snapshot: Any, member_id: str, *, view_id: Optional[str] = None
     ents = {e["id"]: e for e in (snapshot.get("entities") or []) if isinstance(e, dict) and e.get("id")}
     member = ents.get(str(member_id))
     direct = direct_uppers(snapshot, member_id, view_id=view_id, excluded_edge_ids=excluded_edge_ids)
-    paths = paths_to(snapshot, member_id, view_id=view_id, from_id=from_id, excluded_edge_ids=excluded_edge_ids)
+    paths, meta = _paths_bundle(snapshot, member_id, view_id=view_id, from_id=from_id,
+                                excluded_edge_ids=excluded_edge_ids, max_paths=max_paths,
+                                max_depth=max_depth)
     notes = _notes_for(snapshot, member_id, view_id=view_id)
-    # A note survives while its scoping upper is still a direct/ancestor upper
-    # of at least one effective path; shared notes always survive.
-    valid_upper_ids: Set[str] = set()
+    valid_pairs: Set[Tuple[str, str]] = set()
+    valid_views: Set[str] = set()
     for path in paths:
+        pv = _as_text(path.get("view_id"))
+        valid_views.add(pv)
         for nid in path["node_ids"][:-1]:
-            valid_upper_ids.add(nid)
+            valid_pairs.add((pv, nid))
 
     def note_public(note: Dict[str, Any]) -> Dict[str, Any]:
         return {"id": note.get("id"), "note": note.get("note"), "upper_id": note.get("upper_id"),
@@ -412,46 +595,56 @@ def context_view(snapshot: Any, member_id: str, *, view_id: Optional[str] = None
 
     active_notes = []
     for note in notes:
+        nv = _as_text(note.get("view_id"))
+        if view_id and nv != view_id:
+            continue
         uid = _as_text(note.get("upper_id")).strip() or None
-        if uid is not None and uid not in valid_upper_ids:
-            # The scoping upper is not on any effective path (e.g. its
-            # membership was revoked): the note is no longer applicable.
+        if uid is None:
+            # Shared within a view only: needs at least one effective path in
+            # that same view. Never leak into another view.
+            if nv not in valid_views:
+                continue
+        elif (nv, uid) not in valid_pairs:
             continue
         active_notes.append(note_public(note))
-    note_by_id = {n["id"]: n for n in active_notes}
 
     path_views = []
     evidence_index: Dict[str, Dict[str, Any]] = {}
 
-    def add_evidence(ev: Dict[str, str], path_key: str, source: str) -> None:
+    def add_evidence(ev: Dict[str, str], path_key: str, path_view: str, source: str) -> None:
         eid = ev["id"]
         item = evidence_index.get(eid)
         if item is None:
-            item = {"id": eid, "label": ev.get("label") or eid, "paths": [], "sources": []}
+            item = {"id": eid, "label": ev.get("label") or eid, "paths": [], "sources": [],
+                    "views": [], "_path_views": {}}
             evidence_index[eid] = item
         if path_key not in item["paths"]:
             item["paths"].append(path_key)
+        if path_view not in item["views"]:
+            item["views"].append(path_view)
         if source not in item["sources"]:
             item["sources"].append(source)
+        item["_path_views"][path_key] = path_view
 
     for path in paths:
-        pkey = path.get("path_key") or (path["path_label"] + " [" + ",".join(path["edge_ids"]) + "]")
+        pkey = path.get("path_key") or _path_key(path.get("view_id"), path.get("edge_ids") or [])
+        pv_id = _as_text(path.get("view_id"))
         node_ids = path["node_ids"]
-        applicable = []
+        path_notes = []
         for note in active_notes:
+            if _as_text(note.get("view_id")) != pv_id:
+                continue
             uid = note.get("upper_id")
             if uid is None or uid in node_ids[:-1]:
-                applicable.append(note)
-        # A note scoped to an upper that is not on this path must not appear.
-        path_notes = [n for n in applicable if n.get("upper_id") is None or n.get("upper_id") in node_ids[:-1]]
+                path_notes.append(note)
         edge_ev = path.get("evidence") or []
         for ev in edge_ev:
-            add_evidence(ev, pkey, "membership")
+            add_evidence(ev, pkey, pv_id, "membership")
         note_ev: List[Dict[str, str]] = []
         seen_ne: Set[str] = set()
         for n in path_notes:
             for ev in n.get("evidence") or []:
-                add_evidence(ev, pkey, "note:" + _as_text(n.get("id")))
+                add_evidence(ev, pkey, pv_id, "note:" + _as_text(n.get("id")))
                 if ev["id"] not in seen_ne:
                     seen_ne.add(ev["id"])
                     note_ev.append(ev)
@@ -471,24 +664,52 @@ def context_view(snapshot: Any, member_id: str, *, view_id: Optional[str] = None
     evidence = []
     for eid in sorted(evidence_index):
         item = evidence_index[eid]
-        item["count"] = len(item["paths"])  # one contribution per path
-        item["shared"] = item["count"] > 1
+        pvs = list(item.pop("_path_views").values())
+        item["views"] = sorted(item["views"])
+        item["path_count"] = len(item["paths"])
+        item["count"] = item["path_count"]  # retained compatibility: contribution per path
+        item["shared"] = item["path_count"] > 1
+        # Same-view sharing vs. explicit cross-view sharing are kept separate.
+        per_view_counts: Dict[str, int] = defaultdict(int)
+        for pv in pvs:
+            per_view_counts[pv] += 1
+        item["view_shared"] = any(c > 1 for c in per_view_counts.values())
+        item["cross_view_shared"] = len(item["views"]) > 1
         item["paths"].sort()
         evidence.append(item)
+
+    # Shared notes are within a view; keep view_id on each so a multi-view
+    # default query cannot turn them into a global responsibility.
     shared_notes = [n for n in active_notes if n.get("upper_id") is None]
     shared_evidence = [e for e in evidence if e.get("shared")]
+    same_view_shared_evidence = [e for e in evidence if e.get("view_shared")]
+    cross_view_evidence = [e for e in evidence if e.get("cross_view_shared")]
+
+    direct_views = sorted({_as_text(u.get("view_id")) for u in direct if u.get("view_id")})
     summary = {
         "direct_upper_count": len(direct),
+        "direct_upper_views": direct_views,
         "path_count": len(path_views),
+        "returned_path_count": len(path_views),
+        "complete": bool(meta.get("complete", True)),
+        "truncated": bool(meta.get("truncated", False)),
+        "limit": meta.get("limit"),
+        "max_depth": meta.get("max_depth"),
+        "depth_truncated": bool(meta.get("depth_truncated", False)),
+        "truncation_reason": meta.get("reason"),
+        "continuation": meta.get("continuation"),
         "shared_note_count": len(shared_notes),
         "shared_evidence_count": len(shared_evidence),
+        "view_shared_evidence_count": len(same_view_shared_evidence),
+        "cross_view_shared_evidence_count": len(cross_view_evidence),
         "root_evidence_count": len(evidence),
         "shared_notes": [dict(n) for n in shared_notes],
         "shared_evidence": [dict(e) for e in shared_evidence],
-        "note": "全局摘要只列共享说明与多路径共同证据；上级专属说明只在包含该上级的路径上下文中出现。",
+        "view_shared_evidence": [dict(e) for e in same_view_shared_evidence],
+        "cross_view_shared_evidence": [dict(e) for e in cross_view_evidence],
+        "views": sorted(valid_views),
+        "note": "摘要区分视图内共享说明、同视图多路径共同证据与显式跨视图共享证据；上级专属说明只在同视图且包含该上级的路径出现。",
     }
-    # `from_id` slices paths; direct uppers are still those of the member.
-    # Attach path-specific direct upper names for display convenience.
     for pv in path_views:
         upp = pv["nodes"][-2] if len(pv["nodes"]) >= 2 else {}
         pv["direct_upper"] = dict(upp) if isinstance(upp, dict) else None
@@ -498,7 +719,8 @@ def context_view(snapshot: Any, member_id: str, *, view_id: Optional[str] = None
             "notes": [dict(n) for n in active_notes], "shared_notes": [dict(n) for n in shared_notes],
             "summary": summary, "evidence": evidence,
             "conflicts": list(info.get("conflicts") or []),
-            "note": "节点身份唯一；直接上层与路径按关系记录。共享节点保留全部路径，不把某条路径的专属说明提升为全局职责。"}
+            "note_conflicts": list(info.get("note_conflicts") or []),
+            "note": "节点身份唯一；直接上层与路径按关系记录。缺省视图按路径携带 view_id 分组，不把某一视图的说明或证据提升为全局职责。"}
 
 
 def resolve_node(snapshot: Any, text: str, *, view_id: Optional[str] = None) -> List[Dict[str, Any]]:

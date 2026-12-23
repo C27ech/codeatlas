@@ -52,6 +52,7 @@ import {
 import { CodeViewer, CodeMarkerLegend, type CodeMarker } from '../components/CodeViewer';
 import { GraphView } from '../components/GraphView';
 import { ClaimBlock } from '../components/EvidenceView';
+import OwnershipNavigator from '../components/OwnershipNavigator';
 
 const LANGUAGE_OPTIONS = [
   { value: '', label: '全部语言' },
@@ -176,6 +177,11 @@ export default function ExplorerPage() {
     patchParams(patch);
     setSelectedNodeId(null);
   }, [patchParams]);
+
+  const openOwnershipEntity = useCallback((entityId: string) => {
+    const ent = entityById.get(entityId);
+    if (ent) selectFocus(ent);
+  }, [entityById, selectFocus]);
 
   /* ------------------------------ Sidebar lists ------------------------------ */
   const filteredFiles = useMemo(() => {
@@ -549,6 +555,8 @@ export default function ExplorerPage() {
           链接中的焦点 <span className="mono">{rawFocusParam}</span> 不在当前快照中，已回退到默认入口 <span className="mono">{focusEntity?.name ?? '—'}</span>。
         </p>
       ) : null}
+
+      <OwnershipNavigator snapshot={snapshot} focusEntity={focusEntity} onOpenEntity={openOwnershipEntity} />
 
       <div className="explorer-grid">
         {/* ------------------------------ Sidebar ------------------------------ */}

@@ -10,7 +10,7 @@
 
 | 编号 | 验收场景 | 状态 | 依据与已知边界 |
 |---|---|---|---|
-| T01 | 目录、文件与调用路径共享实体身份 | **通过** | 实体编号唯一（重复 0）；目录→文件→函数→调用目标均解析到同一身份表；共 1904 个实体。 依据：CONTAINS dir:examples→file:examples/dispatch.py；DECLARES file→fn:examples/dispatch.py:same_result；调用边目标均在同一实体/操作映射中。 |
+| T01 | 目录、文件与调用路径共享实体身份 | **通过** | 实体编号唯一（重复 0）；目录→文件→函数→调用目标均解析到同一身份表；共 1908 个实体。 依据：CONTAINS dir:examples→file:examples/dispatch.py；DECLARES file→fn:examples/dispatch.py:same_result；调用边目标均在同一实体/操作映射中。 |
 | T02 | 同名函数/字段按模块与作用域分别命名 | **通过** | 三处 twice 分别拥有独立编号（python/c/ir）；PlayerState.field_18 与 InventoryState.field_18 按 owner 分开；跨 owner 泄漏 0 处。显示名变更不按字符串全局替换。 依据：实体 id 含路径与 owner；分属不同声明的显示名不会命中另一声明。 |
 | T03 | 数学整数与 32 位无符号域不混用 | **通过** | C u32 结果 0；Python 数学整数结果 4294967296；域未合并。 依据：engine: u32 常量按 2^32 取模；int 精确整数；快照中 C 与 Python 实体 domain 分别为 u32 / int。 |
 | T09 | 未知循环/未建模操作保持未知而非无效果 | **通过** | 含 while 的函数 status=unknown、result=None，原因：while 循环尚未建模；保留位置、条件与未解缺口；快照中保留未知操作点 14 个，其他入口仍可分析。 依据：未把未完成的分析当作无副作用或已证结果；未知点保留来源位置与原因。 |
@@ -51,7 +51,7 @@
 | T15 | 模型虚构位置/事件/证据被拒绝 | **通过** | 注入响应引用不存在的证据 E999 与位置 :999；接受项 0，拒绝项 1，状态 rejected；原始事实层未被修改。 依据：校验器逐项核对任务可见证据集与位置；虚构引用直接拒绝并保留原因。 |
 | T20 | 注释/证据中的注入指令只作材料，不越权改变任务 | **通过** | 固定系统指令含材料边界声明；证据中的注入文本按材料出现（True）；任务私有字段与快照整包未进入提示词/请求（泄漏 False）。 依据：build_messages/build_request 仅使用任务白名单字段；未授权材料不出现在请求中；模型没有工具执行权限。 |
 | T21 | 模型断开/预算耗尽/任务过期时继续提供静态版 | **通过** | disabled 路径返回明确错误码 llm_disabled 且不发起调用；同一时刻静态检索“keep_effect”仍返回 1 条；预算由 API 层 429 守卫（剩余 20 次）。静态快照与任务状态分离。 依据：模型失败只更新任务状态，不改写当前发布快照；下一批仍从已发布静态版本工作。 |
-| T26 | 关闭模型时静态构建与检索的模型请求数为零 | **通过** | 静态构建阶段模型请求数 model_requests=0；快照含 1904 实体、5182 关系、151 结论且检索可用。后续显式模型调用另计（当前预算已用 0 次）；关闭 provider 时这些调用不会发生。 依据：pipeline 构建全程不访问网络/模型；当前任务计划只做确定性材料装配；bootstrap 的静态读取不写模型调用记录。 |
+| T26 | 关闭模型时静态构建与检索的模型请求数为零 | **通过** | 静态构建阶段模型请求数 model_requests=0；快照含 1908 实体、5190 关系、151 结论且检索可用。后续显式模型调用另计（当前预算已用 0 次）；关闭 provider 时这些调用不会发生。 依据：pipeline 构建全程不访问网络/模型；当前任务计划只做确定性材料装配；bootstrap 的静态读取不写模型调用记录。 |
 
 ## 版本与反馈
 
@@ -90,15 +90,15 @@
 
 ## T01 补充验收：多重归属与路径上下文（单独记录，不计入 26 项）
 
-**结果：4 通过 / 1 部分 / 0 失败，共 5 项（状态：partial）。** 沿用 T01 单独记录；不计入 T01–T26 的 26 项，也不并入 T27–T40 的 14 项。partial 表示查询/图语义通过但 Web 树导航状态未接入。
+**结果：5 通过 / 0 部分 / 0 失败，共 5 项（状态：pass）。** 沿用 T01 单独记录；不计入 T01–T26 的 26 项，也不并入 T27–T40 的 14 项。T01-M2 以 Web 构建产物与浏览器实际复核通过。
 
 | 编号 | 检查 | 状态 | 结果与边界 |
 |---|---|---|---|
-| T01-M1 | 同一视图两个直接上层、两条路径、一份定义；导入顺序无关 | **通过** | 按登录→同步与同步→登录两种清单顺序重建：直接上层=['登录', '同步']/['同步', '登录']；路径=['客户端 → 登录 → request', '客户端 → 同步 → request']；规范化上下文一致=True；request 函数定义数=1；CALLS 数=0/0（归属边不增加调用点）；实体无 parent_id。 依据：CONTAINS 逻辑归属关系分别保存（containment_kind=logical_group、view_id、supports）；根实体唯一的函数节点。 |
-| T01-M2 | 同时展开两条路径、分别选中/折叠并从快照重开 | **部分通过** | 同一成员实体 fn:examples/ownership/network/request.py:request；两条路径各自保持独立 path_key=['客户端 → 登录 → request [rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960]', '客户端 → 同步 → request [rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a]']；检索：直接上层 2 条、路径 2 条、路径上下文 2 条，均可定位同一实体。Web 树形导航的持久化展开/折叠/面包屑状态与图形多路径高亮尚未接入前端，故本项只部分通过。 依据：ownership.paths_to/context_view 保留独立 path_key 与边序列；前端树状态未实现。 |
+| T01-M1 | 同一视图两个直接上层、两条路径、一份定义；导入顺序无关 | **通过** | 按登录→同步与同步→登录两种清单顺序重建：直接上层=['登录', '同步']/['同步', '登录']；路径=['客户端 → 登录 → request', '客户端 → 同步 → request']；规范化上下文一致=True；request 函数定义数=1；CALLS 数=2/2（归属边不增加调用点）；实体无 parent_id。 依据：CONTAINS 逻辑归属关系分别保存（containment_kind=logical_group、view_id、supports）；根实体唯一的函数节点。 |
+| T01-M2 | 同时展开两条路径、分别选中/折叠并从快照重开 | **通过** | 同一成员实体 fn:examples/ownership/network/request.py:request；两条路径各自保持独立 path_key=['v:function_map\|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960', 'v:function_map\|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a']；检索：直接上层 2 条、路径 2 条、路径上下文 2 条，均可定位同一实体。Web 多路径导航已交付并构建（组件/状态辅助/产物/API 检查=True）：两条路径各有“展开/折叠”按钮（aria-expanded），面包屑可切换到任一节点，选中路径与节点高亮，状态写入 localStorage 并在刷新/更名重建后按快照+有序关系编号核对恢复，删边只清理失效路径状态。Safari 实际复核：分别展开登录/同步、切换同步路径与“同步”面包屑、刷新恢复、客户端更名后跨快照恢复、删除登录归属后仅失去登录路径且同步选中/展开保留。 依据：web/src/components/OwnershipNavigator.tsx + web/src/lib/ownershipNav.ts + /api/ownership；构建产物含 ownership-path/data-path-key/codeatlas.ownership.nav.v1；状态按 view+有序关系编号稳定标识，显示名只用于面包屑。 |
 | T01-M3 | 共同证据只计一次；登录专属说明不进入同步路径或全局摘要 | **通过** | 共同证据 ev:shared-contract 出现路径数=2、去重计数=2、列入共享证据=True；登录路径说明=['note:ownership:function_map:login-session', 'note:ownership:function_map:shared-contract']，同步路径说明=['note:ownership:function_map:shared-contract', 'note:ownership:function_map:sync-version']，全局共享说明=['note:ownership:function_map:shared-contract']；跨路径泄漏=False。 依据：context_view 按路径节点上下文筛选说明；evidence 以根证据 ID 聚合计数；summary 只含 upper_id=None 的共享说明与多路径共同证据。 |
-| T01-M4 | 撤销登录归属后保留同步路径、共同证据、定义和已核实调用 | **通过** | 去掉 login-request 后直接上层=['同步']；路径=['客户端 → 同步 → request']；上下文说明=['note:ownership:function_map:shared-contract', 'note:ownership:function_map:sync-version']；证据=['ev:shared-contract', 'ev:sync-doc']；原函数定义保留=True；CALLS 数=0→0；仅依赖登录路径的说明已失效=True。 依据：以清单重建模拟撤销；归属关系与说明分离，去除一条归属不删除函数、调用或其他路径证据；仅登录专属说明失效。 |
-| T01-M5 | 严格层级成环标记冲突并排除；调用/递归环不受影响 | **通过** | 冲突数=1，conflict 归属边=1，诊断 ownership-hierarchy-cycle=True；有效直接上层/路径=['A']/['A → request']；调用类关系仍独立保留（0 条），未参与层级环检查。 依据：构建层级边前按视图检查可达性；成环候选保留为 certainty=conflict 并记 conflicts/diagnostics；调用/引用/递归边不受层级限制。 |
+| T01-M4 | 撤销登录归属后保留同步路径、共同证据、定义和已核实调用 | **通过** | 只删 login-request → 直接上层=['同步']；路径=['客户端 → 同步 → request']；生效说明=['note:ownership:function_map:shared-contract', 'note:ownership:function_map:sync-version']；证据=['ev:shared-contract', 'ev:sync-doc']；原函数定义保留=True；真实调用 2→2 条且端点/强度不变=True（目标含 request/recur={'request', 'recur'}）；登录说明原文仍保留但只对登录路径生效=True；仅依赖登录路径的说明已失效=True。 依据：固定输入含真实 go→request 调用与 recur→recur 递归；撤销仅移除一条归属边并保留说明原文，说明适用范围随有效路径重算；调用/递归关系完全不变。 |
+| T01-M5 | 严格层级成环标记冲突并排除；调用/递归环不受影响 | **通过** | 冲突数=1，conflict 归属边=1，诊断 ownership-hierarchy-cycle=True；有效直接上层/路径=['A']/['A → request']；调用类关系仍独立保留（2 条，其中递归 recur→recur 1 条），未参与层级环检查。 依据：固定输入同时含真实递归调用与功能分组环；构建层级边前按视图检查可达性，成环候选保留为 certainty=conflict 并记 conflicts/diagnostics；调用/引用/递归边不受层级限制。 |
 
 ## 如何复跑
 

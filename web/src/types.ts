@@ -397,6 +397,119 @@ export interface Snapshot {
   [key: string]: unknown;
 }
 
+export interface OwnershipEntityRef {
+  id: string;
+  name?: string;
+  kind?: string;
+  view_id?: string;
+  group_id?: string;
+  viewIds?: string[];
+  direct_upper_count?: number;
+  [key: string]: unknown;
+}
+
+export interface OwnershipEvidence {
+  id: string;
+  label?: string;
+  paths?: string[];
+  sources?: string[];
+  views?: string[];
+  count?: number;
+  path_count?: number;
+  shared?: boolean;
+  view_shared?: boolean;
+  cross_view_shared?: boolean;
+  [key: string]: unknown;
+}
+
+export interface OwnershipNote {
+  id: string;
+  note: string;
+  upper_id?: string | null;
+  view_id?: string;
+  context_scope?: string;
+  evidence?: OwnershipEvidence[];
+  [key: string]: unknown;
+}
+
+export interface OwnershipUpstreamPath {
+  path_key: string;
+  view_id?: string | null;
+  node_ids?: string[];
+  edge_ids?: string[];
+  path_label?: string;
+}
+
+export interface OwnershipPath {
+  view_id?: string | null;
+  path_key: string;
+  path_label: string;
+  member_id?: string;
+  from_id?: string | null;
+  node_ids: string[];
+  nodes: OwnershipEntityRef[];
+  edge_ids: string[];
+  direct_upper_id?: string | null;
+  direct_upper?: OwnershipEntityRef | null;
+  notes?: OwnershipNote[];
+  note_evidence?: OwnershipEvidence[];
+  all_evidence?: OwnershipEvidence[];
+  evidence?: OwnershipEvidence[];
+  supports?: unknown[];
+  upstream_paths?: OwnershipUpstreamPath[];
+  upstream_path_count?: number;
+  [key: string]: unknown;
+}
+
+export interface OwnershipSummary {
+  direct_upper_count?: number;
+  path_count?: number;
+  returned_path_count?: number;
+  complete?: boolean;
+  truncated?: boolean;
+  depth_truncated?: boolean;
+  truncation_reason?: string | null;
+  continuation?: string | null;
+  shared_note_count?: number;
+  shared_evidence_count?: number;
+  view_shared_evidence_count?: number;
+  cross_view_shared_evidence_count?: number;
+  shared_notes?: OwnershipNote[];
+  shared_evidence?: OwnershipEvidence[];
+  views?: string[];
+  [key: string]: unknown;
+}
+
+export interface OwnershipView {
+  id: string;
+  title?: string;
+  description?: string;
+  manifests?: string[];
+  [key: string]: unknown;
+}
+
+export interface OwnershipResponse {
+  status: string;
+  schema?: string;
+  snapshot_id?: string;
+  source_hash?: string;
+  snapshot_seq?: number;
+  snapshot_label?: string;
+  member?: OwnershipEntityRef | null;
+  member_id?: string;
+  view_id?: string | null;
+  views?: OwnershipView[];
+  members?: OwnershipEntityRef[];
+  direct_uppers?: Array<{ upper: OwnershipEntityRef; upper_id: string; view_id?: string; edges?: unknown[]; supports?: unknown[] }>;
+  paths?: OwnershipPath[];
+  notes?: OwnershipNote[];
+  shared_notes?: OwnershipNote[];
+  evidence?: OwnershipEvidence[];
+  summary?: OwnershipSummary;
+  note?: string;
+  [key: string]: unknown;
+}
+
 export interface SnapshotSummary {
   id: string;
   seq?: number;

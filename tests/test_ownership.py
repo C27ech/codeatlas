@@ -217,10 +217,10 @@ class OwnershipTests(unittest.TestCase):
         res = acceptance_v03.compute_ownership_acceptance(None, self.snap, self.snap, [])
         statuses = {i["id"]: i["status"] for i in res["items"]}
         self.assertEqual([i["id"] for i in res["items"]], ["T01-M1", "T01-M2", "T01-M3", "T01-M4", "T01-M5"])
-        self.assertEqual(statuses, {"T01-M1": "pass", "T01-M2": "partial", "T01-M3": "pass",
+        self.assertEqual(statuses, {"T01-M1": "pass", "T01-M2": "pass", "T01-M3": "pass",
                                     "T01-M4": "pass", "T01-M5": "pass"})
-        self.assertEqual((res["passed"], res["partial"], res["failed"], res["total"]), (4, 1, 0, 5))
-        self.assertEqual(res["status"], "partial")
+        self.assertEqual((res["passed"], res["partial"], res["failed"], res["total"]), (5, 0, 0, 5))
+        self.assertEqual(res["status"], "pass")
 
 
 if __name__ == "__main__":

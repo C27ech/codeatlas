@@ -5042,8 +5042,40 @@ def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tu
     if m:
         from_text, to_text = m.group(1).strip(), m.group(2).strip()
 
-    # Resolve mentioned logical groups / functions (longest names first).
-    mentioned: List[Tuple[int, int, Dict[str, Any]]] = []
+    wants_members = any(k in low for k in ("成员", "member", "members"))
+
+    def _ambiguous(what: str, text: str, cands: List[Dict[str, Any]]):
+        ids = "、".join(_s(c.get("id")) for c in cands[:8])
+        return ("%s %s 匹配多个实体（%s），无法唯一确定；请用实体 ID 或视图限定后查询，不按顺序挑选。" % (what, text, ids),
+                "同名实体保留歧义，不把第一个候选当作已证目标。")
+
+    # Explicit start/end in "从 X 到 Y": unresolved or ambiguous endpoints
+    # stay errors and never fall back to full-graph paths.
+    from_ent: Optional[Dict[str, Any]] = None
+    target_ent: Optional[Dict[str, Any]] = None
+    if from_text:
+        fc = [e for e in _resolve(from_text) if _s(e.get("kind")) == "group"]
+        if not fc:
+            return ("未能解析逻辑归属起点 %s（缺失或未找到匹配的组实体，不退回全图）" % from_text,
+                    "已明确指定起点但无法解析；请检查视图与组名/实体 ID。")
+        if len(fc) > 1:
+            expl, note = _ambiguous("起点", from_text, fc)
+            return expl, note
+        from_ent = fc[0]
+    if to_text:
+        tc = _resolve(to_text)
+        tc = [e for e in tc if _s(e.get("kind")) in ("group", "function")]
+        if not tc:
+            return ("未能解析逻辑归属终点 %s（缺失或未找到匹配实体）" % to_text,
+                    "已明确指定终点但无法解析；不会用其他同名/相邻节点代替。")
+        if len(tc) > 1:
+            expl, note = _ambiguous("终点", to_text, tc)
+            return expl, note
+        target_ent = tc[0]
+
+    # Resolve mentioned logical groups / functions (longest names first), keeping
+    # all entity candidates for an ambiguous display name.
+    mentioned: List[Tuple[int, int, str, List[Dict[str, Any]]]] = []
     names = []
     for ent in index.snapshot.get("entities") or []:
         if not isinstance(ent, dict) or ent.get("kind") not in ("group", "function"):
@@ -5057,50 +5089,56 @@ def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tu
         pos = query.casefold().find(nm.casefold())
         if pos < 0:
             continue
-        # Skip a match inside an already-claimed longer name at the same span.
-        if any(p0 <= pos < p0 + ln for p0, ln, _e in mentioned):
+        if any(p0 <= pos < p0 + ln for p0, ln, _n, _c in mentioned):
             continue
-        for ent in _resolve(nm):
-            if _s(ent.get("kind")) in ("group", "function"):
-                mentioned.append((pos, len(nm), ent))
-                break
+        cands = [ent for ent in _resolve(nm) if _s(ent.get("kind")) in ("group", "function")]
+        if cands:
+            mentioned.append((pos, len(nm), nm, cands))
     mentioned.sort(key=lambda x: x[0])
 
-    target_ent: Optional[Dict[str, Any]] = None
-    from_ent: Optional[Dict[str, Any]] = None
-    if to_text:
-        to_candidates = _resolve(to_text)
-        if to_candidates:
-            target_ent = to_candidates[0]
-        if from_text:
-            fc = _resolve(from_text)
-            if fc:
-                from_ent = fc[0]
-        if target_ent is None:
-            for _p, _l, ent in reversed(mentioned):
-                if _s(ent.get("id")) != (_s(from_ent.get("id")) if from_ent else None):
-                    target_ent = ent
-                    break
     if target_ent is None:
-        # Prefer an explicitly mentioned function for direct-upper/context
-        # queries; for member-list queries prefer a group.
-        wants_members = any(k in low for k in ("成员", "member", "members"))
+        mentions = []
+        for _pos, _ln, nm, cands in mentioned:
+            if from_ent is not None and nm == _s(from_ent.get("name")) and all(_s(e.get("id")) == _s(from_ent.get("id")) for e in cands):
+                continue
+            mentions.append((nm, cands))
         if wants_members:
-            for _p, _l, ent in mentioned:
-                if _s(ent.get("kind")) == "group":
-                    target_ent = ent
-                    break
-        if target_ent is None:
-            for _p, _l, ent in reversed(mentioned):
-                if _s(ent.get("kind")) == "function":
-                    target_ent = ent
-                    break
-        if target_ent is None and mentioned:
-            target_ent = mentioned[-1][2]
+            group_mentions = [(nm, [e for e in cands if _s(e.get("kind")) == "group"]) for nm, cands in mentions]
+            group_mentions = [(nm, gs) for nm, gs in group_mentions if gs]
+            if group_mentions:
+                if len(group_mentions) > 1 or len(group_mentions[0][1]) > 1:
+                    cands = [e for _nm, gs in group_mentions for e in gs]
+                    expl, note = _ambiguous("目标组", " / ".join(nm for nm, _ in group_mentions), cands)
+                    return expl, note
+                target_ent = group_mentions[0][1][0]
+        if target_ent is None and mentions:
+            func_cands = []
+            group_cands = []
+            for _nm, cands in mentions:
+                for e in cands:
+                    if _s(e.get("kind")) == "function":
+                        if e not in func_cands:
+                            func_cands.append(e)
+                    elif _s(e.get("kind")) == "group":
+                        if e not in group_cands:
+                            group_cands.append(e)
+            if func_cands:
+                if len(func_cands) > 1:
+                    expl, note = _ambiguous("目标函数", " / ".join(nm for nm, _ in mentions), func_cands)
+                    return expl, note
+                target_ent = func_cands[0]
+            elif group_cands:
+                if len(group_cands) > 1:
+                    expl, note = _ambiguous("目标组", " / ".join(nm for nm, _ in mentions), group_cands)
+                    return expl, note
+                target_ent = group_cands[0]
     if target_ent is None:
         # A bare function/group name may not have been in the query text list.
         for nm in _known_names_in_order(index, plan.get("cleaned") or query):
-            cands = _resolve(nm)
+            cands = [e for e in _resolve(nm) if _s(e.get("kind")) in ("group", "function")]
+            if len(cands) > 1:
+                expl, note = _ambiguous("目标", nm, cands)
+                return expl, note
             if cands:
                 target_ent = cands[0]
                 break
@@ -5154,25 +5192,37 @@ def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tu
         return ("逻辑组 %s 在视图 %s 没有直接成员。" % (tname, view_id or "默认"), "0 条成员不代表同名函数或目录子项。")
 
     if wants_paths:
-        paths = _ownership.paths_to(index.snapshot, tid, view_id=view_id, from_id=from_id)
+        paths, pmeta = _ownership.paths_bundle(index.snapshot, tid, view_id=view_id, from_id=from_id)
         for i, p in enumerate(paths):
             _result("res:owner:path:%s:%s" % (tid, p["path_key"]), "ownership_path", tid,
                     p["path_label"],
                     "逻辑路径 %s（%d 条归属边）；目标实体唯一：%s。归属边不新增调用点。" % (
                         p["path_label"], len(p["edge_ids"]), tid),
                     _loc(target_ent), group=None,
-                    extra={"view_id": view_id, "target_id": tid, "from_id": from_id,
+                    extra={"view_id": p.get("view_id"), "target_id": tid, "from_id": from_id,
                            "node_ids": p["node_ids"], "edge_ids": p["edge_ids"],
                            "direct_upper_id": p["direct_upper_id"], "path_key": p["path_key"],
-                           "path_count": len(paths), "supports": p["supports"],
-                           "evidence": p.get("evidence") or []},
+                           "path_count": len(paths), "returned_path_count": len(paths),
+                           "complete": bool(pmeta.get("complete", True)),
+                           "truncated": bool(pmeta.get("truncated", False)),
+                           "path_limit": pmeta.get("limit"),
+                           "truncation_reason": pmeta.get("reason"),
+                           "continuation": pmeta.get("continuation"),
+                           "upstream_paths": p.get("upstream_paths") or [],
+                           "supports": p["supports"], "evidence": p.get("evidence") or []},
                     directness=100.0 - i)
         if resp._items:
-            note_txt = ""
-            if wants_context or True:
-                note_txt = "；每条路径保留独立归属边与上下文，登录专属说明不进入同步路径。"
-            return ("逻辑归属：从 %s 到 %s 有 %d 条有效路径。" % (from_id or "根", tname, len(resp._items)),
-                    "路径按关系序列区分，同一目标实体可有多条路径。" + note_txt)
+            partial_note = ""
+            if pmeta.get("truncated"):
+                partial_note = ("；结果不完整（%s），续查：%s" % (pmeta.get("reason") or "达到数量/深度上限",
+                                                        pmeta.get("continuation") or "用 from_id 限定起点或增大上限"))
+            return ("逻辑归属：从 %s 到 %s 返回 %d 条%s有效路径%s。" % (
+                        from_id or "根", tname, len(resp._items), "去重后的" if from_id else "", partial_note),
+                    "路径按有序关系编号区分，同一目标实体可有多条路径；每条路径只携带本视图且包含该上层的说明，不把某路径专属说明提升为全局职责。")
+        if pmeta.get("truncated"):
+            return ("没有在返回上限内找到从 %s 到 %s 的有效路径（已截断：%s）" % (
+                        from_id or "根", tname, pmeta.get("reason") or "达到上限"),
+                    "续查：%s" % (pmeta.get("continuation") or "用 from_id 限定起点或增大 max_paths"))
         return ("没有从 %s 到 %s 的有效逻辑路径。" % (from_id or "根", tname),
                 "层级冲突边（conflict）不纳入有效路径；共享成员可能只由另一条路径到达。")
 
@@ -5187,10 +5237,11 @@ def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tu
                         p["path_label"], "；".join(notes) or "无专属说明",
                         "、".join(evs) or "无", (cv.get("summary") or {}).get("root_evidence_count")),
                     _loc(target_ent), group=None,
-                    extra={"view_id": view_id, "target_id": tid, "path_key": p["path_key"],
+                    extra={"view_id": p.get("view_id"), "target_id": tid, "path_key": p["path_key"],
                            "path_label": p["path_label"], "notes": p.get("notes") or [],
                            "evidence": p.get("all_evidence") or [],
                            "direct_upper_id": p.get("direct_upper_id"),
+                           "upstream_paths": p.get("upstream_paths") or [],
                            "summary": cv.get("summary") or {}},
                     directness=100.0 - i)
         if resp._items:
@@ -5209,7 +5260,7 @@ def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tu
                     tname, _s(upp.get("name")) or uid, view_id or "默认", "、".join(item.get("categories") or []),
                     "、".join(e["id"] for e in item.get("edges") or []), len(item.get("supports") or [])),
                 _loc(uent), group=None,
-                extra={"view_id": view_id, "member_id": tid, "upper_id": uid,
+                extra={"view_id": item.get("view_id") or view_id, "member_id": tid, "upper_id": uid,
                        "categories": item.get("categories") or [],
                        "edge_ids": [e["id"] for e in item.get("edges") or []],
                        "supports": item.get("supports") or [],

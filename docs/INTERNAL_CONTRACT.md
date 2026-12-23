@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.5`
+- 分析器版本：`ca-2026.12.6`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.5",
+  "analysis_version": "ca-2026.12.6",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -262,13 +262,15 @@
 }
 ```
 
-- 实体：`kind:"group"`，`id:"group:<view>:<gid>"`，字段 `view_id`、`group_id`、`supports`、`aliases`；`kind:"context_note"`，`id:"note:ownership:<view>:<note_id>"`，字段 `view_id`、`upper_id`（共享为 null）、`member_id`、`context_scope`（`upper|shared`）、`note`、`evidence`、`supports`。无实体的单值 `parent_id`/“主归属”字段。
-- 关系：每个上层→成员/子组一条 `CONTAINS`，`scope={"view_id","category"}`，`qualifiers={"containment_kind":"logical_group","view_id","category","supports":[{manifest,declaration,evidence?}]}`；成员类别默认 `功能归属`、层级类别 `功能分组`。`supports` 合并同一声明的多清单来源并按清单排序；直接上层按上层实体去重。`REFERS_TO`（note→member）`scope` 带 `view_id/context_scope/context_upper`。归属边不生成操作、调用点或执行路径。
-- 环：仅严格层级 `CONTAINS` 检查环；成环候选仍写为关系，`certainty:"conflict"`、`qualifiers.hierarchy_conflict=true`、`reason`，并列入 `ownership.conflicts` 与 `ownership-hierarchy-cycle` 诊断；有效上层/路径查询排除 `conflict`。`CALLS/MAY_CALL/REFERS_TO` 等调用/引用/递归关系不参与。
-- `snapshot.ownership`：`{schema, status:"recorded"|"not_recorded", views:[{id,title,description,manifests}], conflicts:[...], manifest_paths, counts:{groups,hierarchy_edges,memberships,context_notes,hierarchy_conflicts}, note}`。
-- 查询模块 `codeatlas.ownership`：`ownership_info`、`direct_uppers(snapshot, member_id, view_id=, excluded_edge_ids=)`、`group_members`、`paths_to(snapshot, member_id, view_id=, from_id=, excluded_edge_ids=)`、`context_view(...)`、`resolve_node`。`paths_to` 每条路径含 `node_ids/edge_ids/path_key/supports/evidence`，同一成员实体可出现于多条路径。`context_view` 只把 `upper_id` 在路径节点中的说明纳入该路径（`upper_id=null` 为共享）；`evidence[].count` 为经过路径数，跨路径共同证据只计一次并进 `summary.shared_evidence`；`summary.shared_notes` 仅共享说明。`excluded_edge_ids` 用于撤销/排除某条归属边后的预览。
-- 检索：`search_snapshot` 的 `ownership` 意图识别“直接上层 / 成员 / 功能路径 / 用途说明 / 功能上下文 / 共享组件”等线索；结果 `kind` 可为 `group`、`member`、`ownership_path`、`ownership_context`，并带 `edge_ids/path_key/node_ids/notes/evidence`。无归属线索的既有查询不进入该意图。
-- 验收：`/api/acceptance` 额外返回 `ownership_acceptance`，为 T01 补充 `T01-M1..M5`（4 通过 / 1 部分 / 0 失败）；不计入 26 项或 T27–T40 的计数。`T01-M2` partial 因 Web 树形导航的持久化展开/折叠与多路径高亮尚未接入前端；图/查询层已经支持两条路径独立保留。
+- 实体：`kind:"group"`，`id:"group:<view>:<gid>"`，字段 `view_id`、`group_id`、`supports`、`aliases`；`kind:"context_note"`，`id:"note:ownership:<view>:<note_id>"`（发生显式编号冲突时隔离为 `<note_id>~conflict~k`），字段 `view_id`、`upper_id`（共享为 null）、`member_id`、`context_scope`（`upper|shared`）、`note`、`evidence`、`supports`、`source_note_id`。无实体的单值 `parent_id`/“主归属”字段。未声明 ID 的说明规范化为 `auto:<manifest>:note:<n>`，不同清单不合并。
+- 关系：每个上层→成员/子组一条 `CONTAINS`，`scope={"view_id","category"}`，`qualifiers={"containment_kind":"logical_group","view_id","category","supports":[{manifest,declaration,evidence?}],"hierarchy_sources":["parent"|"membership"],"categories":[...]}`；成员类别默认 `功能归属`、层级类别 `功能分组`。等价成员引用（实体 ID / `{path,symbol}` / `{entity_id}`）先解析为同一 member 实体，再合并全部 supports/evidence；直接上层按上层实体去重。`REFERS_TO`（note→member）`scope` 带 `view_id/context_scope/context_upper`。归属边不生成操作、调用点或执行路径。
+- 环：全部组间逻辑 `CONTAINS`——来自 `parent` 或 memberships 的组目标——统一按视图、按确定顺序检查可达性；成环候选仍写为关系，`certainty:"conflict"`、`qualifiers.hierarchy_conflict=true`、`conflict_reason`、`hierarchy_sources`，并列入 `ownership.conflicts` 与 `ownership-hierarchy-cycle` 诊断；有效上层/路径查询排除 `conflict`。`CALLS/MAY_CALL/REFERS_TO` 等调用/引用/递归关系不参与，调用数不变。显式同号说明冲突记 `ownership-note-id-conflict` 诊断，不同声明隔离为独立说明，不共享证据。
+- `snapshot.ownership`：`{schema, status, views, conflicts:[{view_id,parent,child,reason,supports,sources}], note_conflicts:[...], manifest_paths, counts:{groups,hierarchy_edges,memberships,context_notes,hierarchy_conflicts,note_id_conflicts}, note}`。
+- 查询模块 `codeatlas.ownership`：`ownership_info`、`direct_uppers(snapshot, member_id, view_id=, excluded_edge_ids=)`、`group_members`、`paths_to(snapshot, member_id, view_id=, from_id=, excluded_edge_ids=, max_paths=, max_depth=)` / `paths_bundle`（返回路径与完整性元数据）、`context_view(...)`、`resolve_node`。`paths_to` 每条路径含 `view_id/node_ids/edge_ids/path_key/supports/evidence`，同一成员实体可出现于多条路径；`path_key = "v:<view>|e:<ordered relation ids>"`，不含显示名。`from_id` 先限定起点再限制数量/深度；同一显式起点下去重共享后缀，原完整路径列在 `upstream_paths`（`upstream_path_count`）。`context_view.summary` 含 `complete,truncated,limit,max_depth,depth_truncated,truncation_reason,continuation,direct_upper_count,path_count,returned_path_count,shared_note_count,view_shared_evidence_count,cross_view_shared_evidence_count,shared_evidence,shared_notes,views`。
+- 视图/说明/证据隔离：无 `view_id` 时 `paths_to/context_view/direct_uppers` 返回多个视图的路径与直接上层，每条路径携带自己的 `view_id`；说明必须同视图且（共享说明 `upper_id=null` 或 `upper_id` 在路径节点中）才纳入。`evidence[]` 含 `paths,sources,views,count,path_count,shared,view_shared,cross_view_shared`；`summary.shared_evidence` 为多路径共同证据，`shared_notes` 仅视图内共享说明；跨视图共享证据另列 `cross_view_shared_evidence`。`excluded_edge_ids` 用于撤销/排除某条归属边后的预览。
+- 检索：`search_snapshot` 的 `ownership` 意图识别“直接上层 / 成员 / 功能路径 / 用途说明 / 功能上下文 / 共享组件”等线索；结果 `kind` 可为 `group`、`member`、`ownership_path`、`ownership_context`，并带 `view_id/edge_ids/path_key/node_ids/notes/evidence/upstream_paths/complete/truncated` 等。明确指定但无法解析的起点/终点返回错误与 `total=0`，不回退全图；同名多实体返回歧义（包含候选 ID），不取第一个当 proved。
+- Web/API：`GET /api/ownership?snapshot_id=&member_id=&view_id=&from_id=&excluded_edge_ids=`；无 `member_id` 返回 `{status,views,members:[{id,name,view,path,direct_upper_count,views}],snapshot_id,source_hash}`，有则返回 `context_view` 加 `snapshot_id/source_hash/snapshot_seq/snapshot_label`。Explorer `OwnershipNavigator` 持久化 `{version:1,snapshot_id,source_hash,member_id,view_id,selection:{path_key,edge_ids,node_id},expanded:[{path_key,edge_ids}]}` 到 `localStorage`（key `codeatlas.ownership.nav.v1:<member>:<view>`）；跨快照按有序 `edge_ids` 重新验证，更名保留选择，删边只清理失效项。
+- 验收：`/api/acceptance` 额外返回 `ownership_acceptance`，为 T01 补充 `T01-M1..M5`（**5 通过 / 0 部分 / 0 失败**）；不计入 26 项或 T27–T40 的计数。`T01-M2` Web 多路径导航通过（独立展开/折叠、面包屑切换、高亮、刷新/更名/删边后的恢复）；`T01-M4/M5` 使用真实 `go→request` 与 `recur→recur` 输入和负对照。
 
 ### 2.5 可选扩展：temporal_bases 比较基准与 T32 claims
 
@@ -460,6 +462,7 @@ class OpenAICompatibleProvider(Provider)
 - `POST /api/annotations/{id}/revoke` → `{revoked_id, affected_entities, affected_operations, effective_labels}`
 - `POST /api/annotations/{id}/confirm` → 将 `confirmed` 置 true（用户确认显示偏好）。
 - `GET /api/search?q=…&snapshot_id=&limit=20` → 见 §5。
+- `GET /api/ownership?snapshot_id=&member_id=&view_id=&from_id=&excluded_edge_ids=` → 无 `member_id` 时为成员/视图概览；有则返回 §2.4 的 `context_view` 加 `snapshot_id/source_hash/snapshot_seq`。未记录归属返回 `status:"not_recorded"`；非法/未匹配的显式起点由检索与调用方报错，不静默放宽。
 - `GET /api/graph?focus=<entity_id>&snapshot_id=&depth=2&entry=<entry>&relations=…` → `{focus, depth, nodes:[{id,label,original_name,kind,language,status,strength,badges:[],is_focus}], edges:[{id,type,source,target,label,certainty,condition,scope}], groups:[{id,label,kind,members:[ids],entry,exit}], truncated:false, note:"…"}`；节点包含一跳邻域、确定/条件/可能/候选/未知线型信息由 `certainty` 给出；支持入口与条件过滤，未选定条件时同时展示可能分支。
 - `GET /api/tasks?snapshot_id=` → `{tasks}`；`POST /api/tasks/plan` `{mode?: "health"|"all"}` → `{tasks, created}`，幂等（同快照+同 cache key 不重复创建）；`POST /api/tasks/{id}/run` → `{task, annotation?, validation, llm}`；`POST /api/tasks/run` `{max?: 3}` → `{tasks, results, llm}`；`POST /api/tasks/{id}/dismiss` → `{task}`。
 - `GET /api/settings/llm` → `{provider, model, available_providers, remote_configured, budget}`；`POST /api/settings/llm` `{provider, model?, budget?}` → 同形。远程不可用而选择 `openai` 时返回 422。

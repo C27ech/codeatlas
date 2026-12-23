@@ -527,8 +527,8 @@ class SnapshotBuilder:
         views: Dict[str, Dict[str, Any]] = {}
         group_records: Dict[Tuple[str, str], Dict[str, Any]] = {}
         parent_records: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-        member_records: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
-        note_records: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        membership_decls: List[Dict[str, Any]] = []
+        note_decls: List[Dict[str, Any]] = []
         for rec, norm in manifests:
             view = norm["view"]
             vid = str(view["id"])
@@ -560,38 +560,23 @@ class SnapshotBuilder:
                         if sup not in pr["supports"]:
                             pr["supports"].append(dict(sup))
             for m in norm.get("memberships") or []:
-                mkey = (vid, str(m["upper"]), json.dumps(m.get("member"), ensure_ascii=False, sort_keys=True),
-                        str(m.get("category") or ownership.CATEGORY_MEMBER))
-                item = member_records.setdefault(mkey, {
+                membership_decls.append({
                     "view_id": vid, "upper_gid": str(m["upper"]), "member_ref": m.get("member"),
                     "category": str(m.get("category") or ownership.CATEGORY_MEMBER),
-                    "supports": [], "evidence": [], "manifest": rec["path"], "declarations": [],
+                    "supports": [dict(x) for x in (m.get("supports") or [])],
+                    "evidence": [dict(x) for x in (m.get("evidence") or [])],
+                    "manifest": rec["path"], "mid": m.get("id"),
                 })
-                item["declarations"].append({"id": m.get("id"), "manifest": rec["path"]})
-                for sup in m.get("supports") or []:
-                    if sup not in item["supports"]:
-                        item["supports"].append(dict(sup))
-                for ev in m.get("evidence") or []:
-                    if ev not in item["evidence"]:
-                        item["evidence"].append(dict(ev))
             for n in norm.get("notes") or []:
                 nid = str(n["id"])
-                nkey = (vid, nid)
-                item = note_records.setdefault(nkey, {
+                note_decls.append({
                     "view_id": vid, "nid": nid, "note": n.get("note") or "",
                     "upper_gid": n.get("upper"), "member_ref": n.get("member"),
                     "context_scope": n.get("context_scope") or ("shared" if not n.get("upper") else "upper"),
-                    "evidence": [], "supports": [], "manifests": [],
+                    "evidence": [dict(x) for x in (n.get("evidence") or [])],
+                    "supports": [dict(x) for x in (n.get("supports") or [])],
                     "manifest": rec["path"], "span": manifest_span(rec, '"id": "%s"' % nid),
                 })
-                if rec["path"] not in item["manifests"]:
-                    item["manifests"].append(rec["path"])
-                for ev in n.get("evidence") or []:
-                    if ev not in item["evidence"]:
-                        item["evidence"].append(dict(ev))
-                for sup in n.get("supports") or []:
-                    if sup not in item["supports"]:
-                        item["supports"].append(dict(sup))
 
         def group_entity_id(vid: str, gid: str) -> str:
             return "group:%s:%s" % (vid, gid)
@@ -621,17 +606,122 @@ class SnapshotBuilder:
                 "claim_ids": [], "synthetic": True, "extension": ownership.SCHEMA,
             })
 
+        def resolve_member(ref: Any, vid: Optional[str] = None) -> Optional[str]:
+            if isinstance(ref, str):
+                val = ref.strip()
+                return val if val in self.entity_by_id else None
+            if isinstance(ref, dict):
+                for k in ("entity_id", "id"):
+                    val = ref.get(k)
+                    if isinstance(val, str) and val in self.entity_by_id:
+                        return val
+                if ref.get("group") is not None:
+                    gid = str(ref.get("group"))
+                    vid2 = str(ref.get("view_id") or vid or "")
+                    eid = group_entity_id(vid2, gid)
+                    if eid in self.entity_by_id:
+                        return eid
+                path = ref.get("path")
+                symbol = ref.get("symbol") or ref.get("function")
+                if isinstance(path, str) and path:
+                    path_n = path.replace("\\", "/").lstrip("./")
+                    if symbol:
+                        eid = "fn:%s:%s" % (path_n, symbol)
+                        if eid in self.entity_by_id:
+                            return eid
+                    else:
+                        fid = "file:%s" % path_n
+                        if fid in self.entity_by_id:
+                            return fid
+            return None
+
+        declared_group_eids = {group_entity_id(vid, gid) for (vid, gid) in group_records}
+
+        def merge_support_list(target: List[Dict[str, Any]], extra: Sequence[Any]) -> None:
+            for sup in extra:
+                if isinstance(sup, dict) and sup not in target:
+                    target.append(dict(sup))
+
+        # Resolve every membership first, then aggregate declarations that name
+        # the same (view, upper, resolved member, category) — including the
+        # equivalent entity-ID and path+symbol reference forms.
+        membership_map: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+        for decl in membership_decls:
+            vid = decl["view_id"]
+            up_eid = group_entity_id(vid, decl["upper_gid"])
+            member_id = resolve_member(decl["member_ref"], vid)
+            if up_eid not in self.entity_by_id:
+                self.diagnostics.append({"severity": "error", "code": "ownership-upper-missing",
+                                         "path": decl["manifest"], "line": 1,
+                                         "message": "归属边引用了未声明的上层组 %s；未生成该归属" % decl["upper_gid"]})
+                continue
+            if not member_id:
+                self.diagnostics.append({"severity": "error", "code": "ownership-member-missing",
+                                         "path": decl["manifest"], "line": 1,
+                                         "message": "归属边成员 %s 未解析到当前快照实体；未按名称猜测" % json.dumps(decl["member_ref"], ensure_ascii=False)})
+                continue
+            k = (vid, decl["upper_gid"], member_id, decl["category"])
+            item = membership_map.setdefault(k, {
+                "view_id": vid, "upper_gid": decl["upper_gid"], "member_id": member_id,
+                "category": decl["category"], "supports": [], "evidence": [],
+                "member_refs": [], "manifests": [], "declarations": [],
+                "manifest": decl["manifest"],
+            })
+            merge_support_list(item["supports"], decl.get("supports") or [])
+            for ev in decl.get("evidence") or []:
+                if ev not in item["evidence"]:
+                    item["evidence"].append(dict(ev))
+            if decl["member_ref"] not in item["member_refs"]:
+                item["member_refs"].append(decl["member_ref"])
+            if decl["manifest"] not in item["manifests"]:
+                item["manifests"].append(decl["manifest"])
+            item["declarations"].append({"id": decl.get("mid"), "manifest": decl["manifest"]})
+
+        # Every logical containment between two groups — whether written as a
+        # group's ``parent`` or as a membership whose member is a group — goes
+        # through one cycle check.
+        group_edges: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+
+        def add_group_edge(vid: str, src_gid: str, tgt_gid: str, *, supports: Sequence[Any],
+                           source_kind: str, category: str, manifest: str, span: Dict[str, Any]) -> None:
+            key = (vid, src_gid, tgt_gid)
+            item = group_edges.setdefault(key, {
+                "view_id": vid, "src_gid": src_gid, "tgt_gid": tgt_gid, "supports": [],
+                "sources": set(), "categories": set(), "manifest": manifest, "span": span,
+            })
+            merge_support_list(item["supports"], supports)
+            item["sources"].add(source_kind)
+            item["categories"].add(category)
+            if item["manifest"] > manifest:
+                item["manifest"] = manifest
+                item["span"] = span
+
+        for pkey, pr in parent_records.items():
+            v, pg, cg = pkey
+            add_group_edge(v, pg, cg, supports=pr["supports"], source_kind="parent",
+                           category=ownership.CATEGORY_GROUP, manifest=pr["manifest"], span=pr["span"])
+        for (vid, upper_gid, member_id, category), item in membership_map.items():
+            if member_id not in declared_group_eids:
+                continue
+            cent = self.entity_by_id.get(member_id) or {}
+            tgt_gid = str(cent.get("group_id") or str(member_id).split(":")[-1])
+            add_group_edge(vid, upper_gid, tgt_gid, supports=item["supports"],
+                           source_kind="membership", category=category,
+                           manifest=item["manifest"],
+                           span=manifest_span(self.inputs.file_records.get(item["manifest"]) or {},
+                                              '"id": "%s"' % upper_gid))
+
         accepted: Dict[str, Dict[str, set]] = {}
         conflicts: List[Dict[str, Any]] = []
         hierarchy_edges_added = 0
-        for key in sorted(parent_records):
+        for key in sorted(group_edges):
             vid, pgid, cgid = key
-            pr = parent_records[key]
+            ge = group_edges[key]
             peid, ceid = group_entity_id(vid, pgid), group_entity_id(vid, cgid)
             if peid not in self.entity_by_id or ceid not in self.entity_by_id:
                 self.diagnostics.append({"severity": "error", "code": "ownership-upper-missing",
-                                     "path": pr["manifest"], "line": pr["span"]["start_line"],
-                                     "message": "功能分组引用了未声明的上层或成员组：%s → %s" % (pgid, cgid)})
+                                         "path": ge["manifest"], "line": ge["span"]["start_line"],
+                                         "message": "功能分组引用了未声明的上层或成员组：%s → %s" % (pgid, cgid)})
                 continue
             adj = accepted.setdefault(vid, defaultdict(set))
             stack, seen, cyclic = [cgid], set(), False
@@ -644,62 +734,39 @@ class SnapshotBuilder:
                     continue
                 seen.add(cur)
                 stack.extend(adj.get(cur, set()))
-            supports = sorted(pr["supports"], key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+            supports = sorted(ge["supports"], key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+            sources = sorted(ge["sources"])
+            categories = sorted(ge["categories"])
+            category = ownership.CATEGORY_GROUP if "parent" in sources else (categories[0] if categories else ownership.CATEGORY_GROUP)
             qualifiers = {"containment_kind": ownership.LOGICAL_KIND, "view_id": vid,
-                          "category": ownership.CATEGORY_GROUP, "supports": supports}
+                          "category": category, "supports": supports,
+                          "hierarchy_sources": sources, "categories": categories}
             if cyclic:
                 qualifiers["hierarchy_conflict"] = True
                 qualifiers["conflict_reason"] = "加入 %s → %s 会与既有严格层级形成环；保留来源，不纳入有效层级" % (pgid, cgid)
                 conflicts.append({"view_id": vid, "parent": pgid, "child": cgid,
-                                  "reason": qualifiers["conflict_reason"], "supports": supports})
+                                  "reason": qualifiers["conflict_reason"], "supports": supports,
+                                  "sources": sources})
                 self.diagnostics.append({"severity": "warning", "code": "ownership-hierarchy-cycle",
-                                     "path": pr["manifest"], "line": pr["span"]["start_line"],
-                                     "message": qualifiers["conflict_reason"]})
+                                         "path": ge["manifest"], "line": ge["span"]["start_line"],
+                                         "message": qualifiers["conflict_reason"]})
             else:
                 adj[pgid].add(cgid)
             self.add_relation(
-                "CONTAINS", peid, ceid, label=ownership.CATEGORY_GROUP,
-                certainty="conflict" if cyclic else "proved", span=pr["span"], condition=[],
-                scope={"view_id": vid, "category": ownership.CATEGORY_GROUP},
+                "CONTAINS", peid, ceid, label=category,
+                certainty="conflict" if cyclic else "proved", span=ge["span"], condition=[],
+                scope={"view_id": vid, "category": category},
                 qualifiers=qualifiers,
             )
             hierarchy_edges_added += 1
 
-        def resolve_member(ref: Any) -> Optional[str]:
-            if isinstance(ref, str):
-                return ref if ref in self.entity_by_id else None
-            if isinstance(ref, dict):
-                for k in ("entity_id", "id"):
-                    val = ref.get(k)
-                    if isinstance(val, str) and val in self.entity_by_id:
-                        return val
-                path = ref.get("path")
-                symbol = ref.get("symbol") or ref.get("function")
-                if isinstance(path, str) and path:
-                    path_n = path.replace("\\", "/").lstrip("./")
-                    if symbol:
-                        eid = "fn:%s:%s" % (path_n, symbol)
-                        return eid if eid in self.entity_by_id else None
-                    fid = "file:%s" % path_n
-                    return fid if fid in self.entity_by_id else None
-            return None
-
         memberships_added = 0
-        for key in sorted(member_records):
-            vid, upper_gid, member_ref_json, category = key
-            mr = member_records[key]
+        for key in sorted(membership_map):
+            vid, upper_gid, member_id, category = key
+            if member_id in declared_group_eids:
+                continue
+            mr = membership_map[key]
             up_eid = group_entity_id(vid, upper_gid)
-            member_id = resolve_member(mr["member_ref"])
-            if up_eid not in self.entity_by_id:
-                self.diagnostics.append({"severity": "error", "code": "ownership-upper-missing",
-                                     "path": mr["manifest"], "line": 1,
-                                     "message": "归属边引用了未声明的上层组 %s；未生成该归属" % upper_gid})
-                continue
-            if not member_id:
-                self.diagnostics.append({"severity": "error", "code": "ownership-member-missing",
-                                     "path": mr["manifest"], "line": 1,
-                                     "message": "归属边成员 %s 未解析到当前快照实体；未按名称猜测" % json.dumps(mr["member_ref"], ensure_ascii=False)})
-                continue
             supports = sorted(mr["supports"], key=lambda x: (str(x.get("manifest") or ""),
                                                               str(x.get("declaration") or ""),
                                                               json.dumps(x, ensure_ascii=False, sort_keys=True)))
@@ -710,67 +777,113 @@ class SnapshotBuilder:
                 scope={"view_id": vid, "category": category},
                 qualifiers={"containment_kind": ownership.LOGICAL_KIND, "view_id": vid,
                             "category": category, "supports": supports,
-                            "member_ref": mr["member_ref"]},
+                            "member_refs": mr["member_refs"], "evidence": mr["evidence"]},
             )
             memberships_added += 1
 
-        notes_added = 0
-        for key in sorted(note_records):
-            vid, nid = key
-            nr = note_records[key]
-            member_id = resolve_member(nr["member_ref"])
-            upper_gid = nr.get("upper_gid")
+        # Notes: resolve target/upper first, then merge declarations with the
+        # same explicit (view, id) only when target, scope and text all agree.
+        # A conflicting explicit id is diagnosed and isolated — its evidence is
+        # never attached to another upper's note.
+        note_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for decl in note_decls:
+            vid = decl["view_id"]
+            member_id = resolve_member(decl["member_ref"], vid)
+            upper_gid = decl.get("upper_gid")
             up_eid = group_entity_id(vid, str(upper_gid)) if upper_gid else None
             if not member_id:
                 self.diagnostics.append({"severity": "error", "code": "ownership-note-member-missing",
-                                     "path": nr["manifest"], "line": nr["span"]["start_line"],
-                                     "message": "上下文说明 %s 的 member 未解析；未生成说明" % nid})
+                                         "path": decl["manifest"], "line": decl["span"]["start_line"],
+                                         "message": "上下文说明 %s 的 member 未解析；未生成说明" % decl["nid"]})
                 continue
             if upper_gid and (not up_eid or up_eid not in self.entity_by_id):
                 self.diagnostics.append({"severity": "error", "code": "ownership-upper-missing",
-                                     "path": nr["manifest"], "line": nr["span"]["start_line"],
-                                     "message": "上下文说明 %s 引用了未声明的上层组 %s；未生成说明" % (nid, upper_gid)})
+                                         "path": decl["manifest"], "line": decl["span"]["start_line"],
+                                         "message": "上下文说明 %s 引用了未声明的上层组 %s；未生成说明" % (decl["nid"], upper_gid)})
                 continue
-            neid = "note:ownership:%s:%s" % (vid, nid)
-            member_ent = self.entity_by_id.get(member_id) or {}
-            upper_ent = self.entity_by_id.get(up_eid) if up_eid else None
             scope_kind = "shared" if not up_eid else "upper"
-            scopes = sorted(nr["supports"], key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
-            rec = self.inputs.file_records.get(nr["manifest"]) or {}
-            display = "共享用途：%s" % member_ent.get("name", member_id) if scope_kind == "shared" else "%s 路径用途：%s" % (
-                (upper_ent or {}).get("name", upper_gid), member_ent.get("name", member_id))
-            self.add_entity({
-                "id": neid, "kind": "context_note", "name": display,
-                "qualified_name": "%s::%s" % (vid, nid), "path": nr["manifest"], "file_id": rec.get("id"),
-                "language": "ownership", "view_id": vid, "note_id": nid, "note": nr["note"],
-                "upper_id": up_eid, "upper_name": (upper_ent or {}).get("name"),
-                "member_id": member_id, "context_scope": scope_kind,
-                "evidence": sorted(nr["evidence"], key=lambda x: str(x.get("id"))),
-                "supports": scopes, "span": nr["span"], "summary": nr["note"],
-                "behavior_tags": ["context_note", "ownership", "scope:%s" % scope_kind],
-                "structure_tags": ["ownership", "context_note"],
-                "metrics": {"evidence": len(nr["evidence"])}, "call_count": 0, "caller_count": 0,
-                "is_entry_candidate": False, "claim_ids": [], "synthetic": True,
-                "extension": ownership.SCHEMA,
-            })
-            self.add_relation(
-                "REFERS_TO", neid, member_id, label="上下文说明（%s）" % scope_kind,
-                certainty="proved", span=nr["span"], condition=[],
-                scope={"view_id": vid, "context_scope": scope_kind, "context_upper": up_eid},
-                qualifiers={"note_id": nid, "evidence": sorted(nr["evidence"], key=lambda x: str(x.get("id"))),
-                            "supports": scopes},
-            )
-            notes_added += 1
+            norm = dict(decl)
+            norm.update({"member_id": member_id, "upper_id": up_eid, "scope_kind": scope_kind})
+            note_groups.setdefault((vid, decl["nid"]), []).append(norm)
+
+        notes_added = 0
+        note_conflicts: List[Dict[str, Any]] = []
+        for (vid, nid) in sorted(note_groups):
+            decls = note_groups[(vid, nid)]
+            sigs = {(d["upper_id"] or "", d["member_id"], d["note"], d["scope_kind"]) for d in decls}
+            batches: List[Tuple[str, List[Dict[str, Any]]]] = []
+            if len(sigs) > 1:
+                note_conflicts.append({"view_id": vid, "note_id": nid,
+                                       "manifests": sorted({d["manifest"] for d in decls})})
+                self.diagnostics.append({
+                    "severity": "warning", "code": "ownership-note-id-conflict",
+                    "path": decls[0]["manifest"], "line": decls[0]["span"]["start_line"],
+                    "message": ("上下文说明编号 %s 在同一视图被用于不同上层/成员/文本/作用域；"
+                                "已隔离为独立说明并保留各自证据，不跨路径合并。" % nid),
+                })
+                # one isolated note per distinct signature; deterministic suffix
+                by_sig: Dict[Any, List[Dict[str, Any]]] = {}
+                for d in decls:
+                    sig = (d["upper_id"] or "", d["member_id"], d["note"], d["scope_kind"])
+                    by_sig.setdefault(sig, []).append(d)
+                for idx, sig in enumerate(sorted(by_sig, key=lambda x: repr(x))):
+                    batches.append(("~conflict~%d" % (idx + 1), by_sig[sig]))
+            else:
+                batches.append(("", decls))
+
+            for suffix, items in batches:
+                first = items[0]
+                scopes: List[Dict[str, Any]] = []
+                evidence: Dict[str, Dict[str, str]] = {}
+                for d in items:
+                    merge_support_list(scopes, d.get("supports") or [])
+                    for ev in d.get("evidence") or []:
+                        if isinstance(ev, dict) and ev.get("id"):
+                            evidence.setdefault(str(ev["id"]), dict(ev))
+                scopes.sort(key=lambda x: json.dumps(x, ensure_ascii=False, sort_keys=True))
+                ev_list = [evidence[k] for k in sorted(evidence)]
+                internal_nid = nid if not suffix else "%s%s" % (nid, suffix)
+                neid = "note:ownership:%s:%s" % (vid, internal_nid)
+                member_ent = self.entity_by_id.get(first["member_id"]) or {}
+                upper_ent = self.entity_by_id.get(first["upper_id"]) if first["upper_id"] else None
+                scope_kind = first["scope_kind"]
+                rec = self.inputs.file_records.get(first["manifest"]) or {}
+                display = ("共享用途：%s" % member_ent.get("name", first["member_id"]) if scope_kind == "shared"
+                           else "%s 路径用途：%s" % ((upper_ent or {}).get("name", first["upper_id"]),
+                                                     member_ent.get("name", first["member_id"])))
+                self.add_entity({
+                    "id": neid, "kind": "context_note", "name": display,
+                    "qualified_name": "%s::%s" % (vid, internal_nid), "path": first["manifest"],
+                    "file_id": rec.get("id"), "language": "ownership", "view_id": vid,
+                    "note_id": internal_nid, "source_note_id": nid, "note": first["note"],
+                    "upper_id": first["upper_id"], "upper_name": (upper_ent or {}).get("name"),
+                    "member_id": first["member_id"], "context_scope": scope_kind,
+                    "evidence": ev_list, "supports": scopes, "span": first["span"],
+                    "summary": first["note"],
+                    "behavior_tags": ["context_note", "ownership", "scope:%s" % scope_kind],
+                    "structure_tags": ["ownership", "context_note"],
+                    "metrics": {"evidence": len(ev_list)}, "call_count": 0, "caller_count": 0,
+                    "is_entry_candidate": False, "claim_ids": [], "synthetic": True,
+                    "extension": ownership.SCHEMA,
+                })
+                self.add_relation(
+                    "REFERS_TO", neid, first["member_id"], label="上下文说明（%s）" % scope_kind,
+                    certainty="proved", span=first["span"], condition=[],
+                    scope={"view_id": vid, "context_scope": scope_kind, "context_upper": first["upper_id"]},
+                    qualifiers={"note_id": nid, "isolated_note_id": internal_nid,
+                                "evidence": ev_list, "supports": scopes},
+                )
+                notes_added += 1
 
         views_list = sorted(views.values(), key=lambda v: v["id"])
         manifest_paths = [rec["path"] for rec, _ in manifests]
         self.ownership_info = {
             "schema": ownership.SCHEMA, "status": "recorded", "views": views_list,
-            "conflicts": conflicts,
+            "conflicts": conflicts, "note_conflicts": note_conflicts,
             "manifest_paths": sorted(set(manifest_paths)),
             "counts": {"groups": len(group_records), "hierarchy_edges": hierarchy_edges_added,
                        "memberships": memberships_added, "context_notes": notes_added,
-                       "hierarchy_conflicts": len(conflicts)},
+                       "hierarchy_conflicts": len(conflicts), "note_id_conflicts": len(note_conflicts)},
             "note": ("归属按关系记录，成员可有零/一/多个直接上层；严格层级环保留为 conflict 且不进入有效上层/路径；"
                      "调用、引用和递归关系不受此层级检查限制。"),
         }

@@ -1955,47 +1955,84 @@ class _Session:
         self._pending.setdefault("mem_reads", []).append(entry)
 
     def _mem_write_record(self, st: _State, addr: Addr, size: int, value: Any,
-                          old_state: Optional[str]) -> None:
+                          old_state: Optional[str], original_value: Any = None) -> None:
         if not self._tracking(st) or self._active is None:
             return
-        # Match the stored value to the register read that produced it. The
-        # order of stp/ldp reads is deterministic, so pop the first match.
-        rvlist = self._pending.setdefault("read_values", [])
+        size_bits = int(size) * 8
+        stored = _truncate(value, size_bits)
+        stored_text = fmt(stored)
+        orig = original_value if original_value is not None else value
+        pending = self._pending
+        rvlist = pending.setdefault("read_values", [])
+        mem_reads = pending.get("mem_reads") or []
+        old_mem_tokens: List[str] = []
+        for mr in mem_reads:
+            tok = mr.get("content")
+            if tok and tok not in old_mem_tokens:
+                old_mem_tokens.append(tok)
+        reg_tokens: List[str] = []
+        for item in rvlist:
+            v = item.get("value")
+            if isinstance(v, (Addr, FnRef)):
+                continue
+            tok = item.get("token")
+            if tok and tok not in reg_tokens:
+                reg_tokens.append(tok)
+
         content: Optional[str] = None
+        # Reuse a register-read value token only when its actual value is
+        # exactly the stored content (same width/value). A byte store of W=257
+        # must create a new 8-bit content value 1 derived from the low byte,
+        # not point CONTENT at the 32-bit/64-bit source 257.
         best = None
         for i, item in enumerate(rvlist):
             v = item.get("value")
-            if v is value or (not isinstance(v, Unknown) and v == value):
-                best = i
-                break
-        if best is None:
-            mem_read = self._pending.get("last_mem_read")
-            if mem_read and mem_read.get("content"):
-                content = mem_read["content"]
-                self._pending["last_mem_read"] = None
-        else:
+            if v is orig or (not isinstance(v, Unknown) and v == orig):
+                tok = item.get("token")
+                tok_val = self._values.get(tok or "", {}).get("value") if tok else None
+                if tok_val == stored_text:
+                    best = i
+                    break
+        if best is not None:
             content = rvlist.pop(best).get("token")
+        elif old_mem_tokens:
+            # Read-modify-write copy-back: reuse old content only if stored
+            # value is unchanged; otherwise a new content version is required.
+            last = pending.get("last_mem_read")
+            if last and last.get("content") and fmt(last.get("value")) == stored_text:
+                content = last.get("content")
+
         if not content:
-            # Stored constant not tied to a register read still receives a
-            # value version defined by this instruction.
-            vtok = self._make_value(value, "stored_value", int(size) * 8,
-                                    [{"start": 0, "end": int(size) * 8,
-                                      "source": "store", "role": "definition"}],
-                                    st, op_info=self._active, note="写入栈槽的内容值")
+            # A new stored content value. Preserve old memory content and any
+            # non-address operand sources so RMW chains and byte projections can
+            # be traced back (257 -> low 8 bits -> 1).
+            sources: List[str] = []
+            for tok in old_mem_tokens + reg_tokens:
+                if tok not in sources:
+                    sources.append(tok)
+            segs = [{"start": 0, "end": size_bits, "source": "projected" if size_bits < 64 else "store",
+                     "role": "definition"}]
+            note = ("写入栈槽 %s（%d 字节）的实际内容 %s" % (self._loc_stack(addr.offset, size), int(size), stored_text))
+            if size_bits < 64 and reg_tokens:
+                note += "；由来源值的低 %d 位裁剪得到" % size_bits
+            elif old_mem_tokens:
+                note += "；由旧内容与本次计算结果得到"
+            vtok = self._make_value(stored, "stored_value", size_bits, segs, st,
+                                    op_info=self._active, derived_from=sources, note=note)
             content = vtok
             de = {"op": dict(self._active), "value": vtok, "register": None,
-                  "slot": len(self._pending.setdefault("defs", [])), "bits": int(size) * 8,
-                  "width": int(size) * 8, "guards": self._guards_now(st)}
+                  "slot": len(self._pending.setdefault("defs", [])), "bits": size_bits,
+                  "width": size_bits, "guards": self._guards_now(st)}
             self._defs.append(de); self._pending["defs"].append(de)
         loc_key = self._loc_stack(addr.offset, size)
         stok = self._make_state(loc_key, content, "write", st, op_info=self._active,
                                 note="写入栈槽 %s（%d 字节）" % (loc_key, int(size)))
         st.mem_versions[int(addr.offset)] = {"state": stok, "size": int(size), "value": content,
-                                             "segments": [{"start": 0, "end": int(size) * 8,
+                                             "segments": [{"start": 0, "end": size_bits,
                                                            "source": content, "role": "memory"}]}
         rec = {"op": dict(self._active), "location": loc_key, "space": "stack",
-               "offset": int(addr.offset), "size": int(size), "bits": int(size) * 8,
-               "width": int(size) * 8, "state_in": old_state, "state_out": stok,
+               "offset": int(addr.offset), "size": int(size), "bits": size_bits,
+               "width": size_bits, "state_in": old_state, "state_out": stok,
                "value": content, "guards": self._guards_now(st)}
         self._writes.append(rec)
         self._pending["writes"].append(rec)
@@ -2143,11 +2180,16 @@ class _Session:
             elif isinstance(old, Sym) and old.kind == "bool":
                 st.regs[canon] = tv
             elif isinstance(old, Const) and isinstance(tv, Const):
-                st.regs[canon] = _const((old.n & ~mask) | (tv.n & mask))
+                # Merge in the physical 64-bit register: a low-byte/word write
+                # must never erase an already-known high 32 bits.
+                st.regs[canon] = _const((old.n & ~mask) | (tv.n & mask), 64)
             elif isinstance(old, Const) and old.n & ~mask == 0:
                 st.regs[canon] = tv
             else:
-                st.regs[canon] = _arith("|", _arith("&", old, _const(U32_MASK ^ mask)), tv)
+                u64_mask = (1 << 64) - 1
+                st.regs[canon] = _arith(
+                    "|", _arith("&", old, _const(u64_mask & ~mask, 64), 64),
+                    _truncate(tv, bits), 64)
         if self._tracking(st) and self._active is not None:
             merged = st.regs.get(canon)
             self._track_reg_write(st, canon, bits, result_value if result_value is not None else (merged if merged is not None else value),
@@ -2265,9 +2307,17 @@ class _Session:
         canon, bits, high = parts
         if high:
             old = st.regs.get(canon, Unknown("高位字节写入前未初始化"))
-            low = _arith("&", old, _const(0xFF))
-            mid = _arith("&", old, _const(0xFF00))
-            merged = _arith("|", low, _arith("|", _shift_left(_truncate(value, 8), 8), _arith("&", old, _const(0xFFFF0000))))
+            # AH/BH/CH/DH replace only bits [8,16) of the physical register;
+            # preserve all other known bits (including the high 32 bits) and
+            # stay unknown if the old value was partially/fully unknown.
+            if isinstance(old, (Partial, Unknown)):
+                merged = Unknown("高位字节写入前寄存器高位未知")
+            else:
+                u64_mask = (1 << 64) - 1
+                low = _arith("&", old, _const(0xFF, 64), 64)
+                newhi = _shift_left(_truncate(value, 8), 8, 64)
+                high = _arith("&", old, _const(u64_mask & ~0xFFFF, 64), 64)
+                merged = _arith("|", low, _arith("|", newhi, high, 64), 64)
             st.regs[canon] = merged
             if self._tracking(st) and self._active is not None:
                 self._track_reg_write_high_byte(st, canon, merged)
@@ -2364,9 +2414,10 @@ class _Session:
             if o < off + size and off < o + s:
                 del st.mem[o]
                 st.mem_versions.pop(o, None)
-        st.mem[off] = (size, value)
+        stored = _truncate(value, size * 8)
+        st.mem[off] = (size, stored)
         if self._tracking(st) and self._active is not None:
-            self._mem_write_record(st, addr, size, value, old_state)
+            self._mem_write_record(st, addr, size, stored, old_state, original_value=value)
 
     def _arm_addr_of(self, st: _State, mem_tok: str) -> Tuple[str, int]:
         parsed = _arm_mem(mem_tok)

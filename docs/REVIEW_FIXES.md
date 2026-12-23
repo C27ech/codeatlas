@@ -112,3 +112,16 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **未使用重读历史**：读取 `current = t.fuel` 但公式仍用旧 `old` 时保留 `captured_read` 结论与原 `old_expr`；测试同时验证旧表达式不变，而 `fresh` 改用 `current` 时 `old_expr` 含新版本号并得到 `closed/pre_store_value`。
 - **验收与测试**：T32 移出占位并加入扩展矩阵，当前 **3 通过（T27/T28/T32）/ 0 部分 / 0 失败 / 11 未运行**；核心 T01–T26 保持 26/0/0；T01-M 保持 4/1/0。新增 `tests/test_t32.py` 4 项，自动化测试 **325 → 329 项**全部通过；分析版本 `ca-2026.12.5`。文档/契约更新；`docs/review/` 仍为本地未提交材料。
 - **仍未完成（按审计计划）**：T29–T31（对象/别名/字节重叠/生命周期与布局，之后把 T32 扩展到可能别名场景）、T33–T34（合流/循环/事件）、T35–T37（跨语言共同阅读与显式假设）、T38–T39（传播与调度联动）、T40（真人/真实模型成本试验）、T32 的多字段/分支/循环/写后干扰扩展，以及工作台最小值阅读路径的界面实现。
+
+## 9. 873d397 多归属与值图第二轮审计修复（Web 多路径 + T01-M2 实机通过）
+
+独立审计材料 `docs/review/ownership-873d397/`（本地、未提交）对 `873d397` 的 30 组检查修复前为 9 通过 / 21 未达预期。本轮在不修改任何评审材料的前提下修复并复核：**`review.py --check` 30/30 通过**；旧 `vg_review.py --check` 仍为 24/24 + 汇编语法 4/4；原自动化测试从 329 增至 **346 项全部通过**（新增 `tests/test_ownership_audit.py` 17 项）；核心 26/0/0；扩展 T27/T28/T32 通过，T29–T31/T33–T40 仍 `not_run`；T01-M 从 4 通过/1 部分变为 **5 通过/0 部分/0 失败**。分析版本 `ca-2026.12.6`。
+
+- **视图/说明隔离、证据与编号**：无 `view_id` 时路径逐个携带 view 并只接收同视图说明；共享说明仅在同视图内生效；同视图多路径证据（`view_shared`）、跨视图共享证据（`cross_view_shared`）分列。未指定说明 ID 时生成 `auto:<manifest>:note:<n>` 唯一键；显式同号但目标/作用域/文本冲突时记 `ownership-note-id-conflict`，隔离说明和证据。成员引用先解析成实体再合并，同一归属的等价 ID/`path+symbol` 形式保留 2 份 supports 与全部证据。
+- **统一判环**：`parent` 与 group-target `memberships` 混用也能查出环（`CYCLE_BY_MEMBER` 现为 1 条有效边 + 1 冲突）；调用和递归关系不参与且保持原端点/强度。
+- **查询限定与路径**：明确但无法解析的起点不再回退全图，返回解析失败；同名多 request 返回歧义候选，不取首个作 proved；129 个上层时摘要返回 129/完整；先按显式 `from_id` 限定起点再数量/深度限制（第 129 个上层与 33 层链一步可达均可查）；共享后缀在同起点下按有序关系去重并附两条 `upstream_paths`；`path_key = v:<view>|e:<ordered relation ids>`，仅改显示名不变；`summary` 带 `complete/truncated/limit/max_depth/truncation_reason/continuation`。
+- **x86 物理宽度部分写**：`AL/AH/AX` 在 64 位物理寄存器上合并，不再清除已知高 32 位；18 个 `HIGH_*` 组合全部从 0 变 1（6 个 skip 保持 1），EAX 32 位写仍正确清零高位；未初始化高位仍为 unknown。
+- **内存状态 CONTENT**：`addl $3,-4(%rsp)`（立即数或寄存器加数）的状态内容由旧 12 变为实际计算值 15，并保留旧内容和加数来源；`strb`/`movb %al` 写 257 的低字节后内容为 8 位值 1，来源链指回 257 的源值；读取、CONTENT 边、来源位段与结果一致。LDP/pop/路径来源与 vg-1 关系族回归保持通过。
+- **T01-M4/M5 真调用与 UI**：T01-M 验收固定输入加入 `go→request` 与 `recur→recur`；M4 仅移除 login-request 归属边（说明原文保留，生效说明按有效路径重算；计数保留 3 条 context_note），CALLS/递归端点数与强度前后一致；M5 同一输入叠加功能分组环，冲突被隔离而递归仍保留。新增故意破坏的负对照（跨视图说明不泄漏、同名绑定不静默选择、删除调用边后调用签名比较失败、错误 CONTENT 状态被检测）。
+- **Web 多路径导航（T01-M2 通过）**：新增 `/api/ownership`、`web/src/components/OwnershipNavigator.tsx`、`web/src/lib/ownershipNav.ts`；Explorer 中每条路径独立展开/折叠、面包屑切换、选中路径/节点高亮；状态按 `{snapshot_id, source_hash, member_id, view_id, selection:{path_key,edge_ids,node_id}, expanded}` 写 localStorage，并在加载时按当前 `edge_ids` 校验。**Safari 实际复核**：分别展开登录/同步两条路径并保留各自说明、切换同步路径与“同步”面包屑、刷新后展开/选中恢复、将客户端显示名改“终端”重建后按关系编号跨快照恢复（breadcrumb 显示终端、选择仍为同步）、删登录归属后仅清理失效登录状态并保留同步选中/展开，恢复清单后重新出现两条路径且原选择保持。`web/dist` 已重建并包含新资源。
+- **仍存在/未做**：T29–T31 的对象/别名/字节重叠/生命周期、T33–T34 合流/事件、T35–T39 跨语言与传播调度、T40 真实评测均未实现；Web 导航尚不提供拖拽编辑归属/在线写说明；审计方材料 `docs/review/` 保持本地未提交；上述“通过”只针对 30 组定向检查与所列回归，不代表总体错误率或 v0.3 全面完成。
