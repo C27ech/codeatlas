@@ -180,10 +180,14 @@ class State:
     # they were captured, so an unused re-read cannot erase the historical
     # comparison basis of a value captured before an unknown call.
     unknown_epoch: int = 0
+    # Known current field contents (separate from read-result versions).  A
+    # literal written content can be returned by a subsequent read without
+    # pretending the read did not create its own event/result identity.
+    field_contents: Dict[str, Optional[Val]] = field(default_factory=dict)
 
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
-                     set(self.stale_locs), int(self.unknown_epoch))
+                     set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents))
 
 
 @dataclass
@@ -290,13 +294,15 @@ def _expr_text(expr: Expr) -> str:
 
 
 class _Analyzer:
-    def __init__(self, program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None):
+    def __init__(self, program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None,
+                 alias_constraints: Optional[Dict[Any, str]] = None):
         self.program = program
         self.entry = entry
         self.domain = program.domain
         self.modulus = 2 ** 32 if program.domain == "u32" else None
         self.session = Session(program=program, entry=entry, domain=program.domain, modulus=self.modulus)
         self.bindings = bindings or {}
+        self.alias_constraints = alias_constraints or {}
         self.assumption_set = set()
         self.loc_versions: Dict[str, int] = {}
 
@@ -415,6 +421,24 @@ class _Analyzer:
             if not self.bindings:
                 pass
             args = self._entry_args(fn)
+            # Optional explicit alias assumptions for this analysis run only.
+            # Default is never distinct merely because parameter names differ.
+            if self.alias_constraints:
+                pidx = {p.name: i for i, p in enumerate(fn.params)}
+                for pair, kind in self.alias_constraints.items():
+                    names = list(pair) if isinstance(pair, (tuple, list)) else [x.strip() for x in str(pair).split(",")]
+                    if len(names) != 2 or names[0] not in pidx or names[1] not in pidx:
+                        raise AnalysisInputError(f"别名约束对象无效：{pair}")
+                    if kind == "same":
+                        i, j = pidx[names[0]], pidx[names[1]]
+                        if args[i].kind != OBJ or args[j].kind != OBJ:
+                            raise AnalysisInputError("same 约束只能用于对象参数")
+                        args[j] = Val(OBJ, "obj", args[i].value, args[i].args, args[i].meta)
+                        self.add_assumption(f"显式假设参数 {names[0]} 与 {names[1]} 指向同一对象（仅本次分析）")
+                    elif kind == "distinct":
+                        self.add_assumption(f"显式假设参数 {names[0]} 与 {names[1]} 指向相异对象（仅本次分析）")
+                    else:
+                        raise AnalysisInputError("alias constraint must be same/distinct")
             state = State({}, {}, {})
             for param, value in zip(fn.params, args):
                 state.env[param.name] = value
@@ -655,9 +679,15 @@ class _Analyzer:
         """
         val = self._next_field_val(base, owner, field_name, display, state)
         state.heap[loc_key] = val
+        was_stale = loc_key in state.stale_locs
         state.stale_locs.discard(loc_key)
+        content = None if was_stale else state.field_contents.get(loc_key)
+        # Reads keep a fresh value-version identity in formulas.  Direct field
+        # returns materialize a known literal content in exec_return, where the
+        # caller's observable result is unambiguous.
+        result_val = val
         if not record:
-            return val
+            return result_val
         meta = getattr(val, "meta", ())
         self.session.field_events.append({
             "kind": "read", "loc_key": loc_key, "display": display,
@@ -676,9 +706,11 @@ class _Analyzer:
             "loc_key": loc_key, "display": display,
             "owner_type": owner, "field": field_name,
             "field_entity": _field_entity(self.program, owner, field_name),
-            "value": str(val), "guards": _guard_strings(state.guards), "value_kind": val.kind,
+            "value": str(val), "returned_value": str(result_val),
+            "storage_value": str(content) if content is not None else None,
+            "guards": _guard_strings(state.guards), "value_kind": result_val.kind,
         })
-        return val
+        return result_val
 
     def eval_attr(self, expr: Expr, state: State, stack: List[str], current_fn: str,
                   record: bool = True) -> Tuple[Val, Dict[str, Any]]:
@@ -782,6 +814,9 @@ class _Analyzer:
         # An unknown callback may write any field visible to it. Values already
         # read into heap are no longer proven to be the current pre-store value.
         state.stale_locs.update(state.heap.keys())
+        state.stale_locs.update(state.field_contents.keys())
+        for _lk in list(state.field_contents):
+            state.field_contents[_lk] = None
         state.unknown_epoch = int(getattr(state, "unknown_epoch", 0)) + 1
         self.session.field_events.append({
             "kind": "unknown", "loc_key": None, "display": None,
@@ -894,7 +929,7 @@ class _Analyzer:
         local_env = {p.name: v for p, v in zip(fn.params, args)}
         local_types = {p.name: v.meta[0] for p, v in zip(fn.params, args) if v.kind == OBJ}
         callee_state = State(local_env, local_types, state.heap, list(state.guards),
-                             set(state.stale_locs), int(state.unknown_epoch))
+                             set(state.stale_locs), int(state.unknown_epoch), state.field_contents)
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -1040,6 +1075,14 @@ class _Analyzer:
             return [self.exec_augassign(stmt, state, stack, current_fn)]
         if tag == "return":
             val = self.eval_expr(stmt.value, state, stack, current_fn) if stmt.value is not None else Val(VOID, "literal", None)
+            # A direct `return obj.field` can materialize known literal current
+            # content (actual provider write), while reads used in formulas keep
+            # their fresh field value-version identity.
+            if stmt.value is not None and getattr(stmt.value, "tag", None) == "attr" and val.op == "field":
+                loc = str(val.value)
+                content = state.field_contents.get(loc) if loc not in state.stale_locs else None
+                if content is not None and content.op == "literal":
+                    val = content
             frame_returns.append({"value": val, "guards": tuple(state.guards), "span": stmt.span,
                                   "state": state})
             return []
@@ -1253,6 +1296,7 @@ class _Analyzer:
             })
             self.session.writes.append(write_record)
             state.heap[loc_key] = new_field_val
+            state.field_contents[loc_key] = rhs
             state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的赋值目标", target.span, "unsupported_assign")
@@ -1347,6 +1391,7 @@ class _Analyzer:
             })
             self.session.writes.append(write_record)
             state.heap[loc_key] = new_field_val
+            state.field_contents[loc_key] = new
             state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的复合赋值目标", target.span)
@@ -1805,11 +1850,13 @@ class _Analyzer:
         return "".join(parts)
 
 
-def analyze_entry(program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def analyze_entry(program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None,
+                  alias_constraints: Optional[Dict[Any, str]] = None) -> Dict[str, Any]:
     """Analyze one entry and return a JSON-friendly summary with claims inputs."""
-    return _Analyzer(program, entry, bindings).run()
+    return _Analyzer(program, entry, bindings, alias_constraints).run()
 
 
-def analyze_program(program: ProgramModel, bindings: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, Any]]:
+def analyze_program(program: ProgramModel, bindings: Optional[Dict[str, str]] = None,
+                    alias_constraints: Optional[Dict[Any, str]] = None) -> Dict[str, Dict[str, Any]]:
     """Analyze every function as an entry (general summaries)."""
-    return {name: analyze_entry(program, name, bindings) for name in program.functions}
+    return {name: analyze_entry(program, name, bindings, alias_constraints) for name in program.functions}

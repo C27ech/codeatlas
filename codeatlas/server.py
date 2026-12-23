@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import ANALYSIS_VERSION, APP_NAME, RULES_VERSION, __version__
-from . import graphview, pipeline
+from . import graphview, pipeline, query_api
 from .store import Store, now_iso
 
 
@@ -1209,6 +1209,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, app.update_llm_settings(body))
         elif path == "/api/observations":
             self._json(200, app.add_observation(body))
+        elif path == "/api/query":
+            # Structured read-only query: never rebuilds, preprocesses or calls a model.
+            req = body.get("request") if isinstance(body, dict) and isinstance(body.get("request"), dict) else body
+            envelope = body.get("envelope") if isinstance(body, dict) and isinstance(body.get("envelope"), dict) else None
+            sid = req.get("snapshot") if isinstance(req, dict) else None
+            raw = app.store.get_snapshot_raw(sid if isinstance(sid, str) and app.store.get_snapshot_row(sid) else None)
+            if raw is None:
+                self._json(200, {"snapshot": sid, "status": "error", "error": "unresolved_id",
+                                 "message": "找不到指定快照", "executed": False})
+                return
+            self._json(200, query_api.execute_query(raw, req, envelope))
         else:
             parts = [p for p in path.split("/") if p]
             # /api/annotations/{id}/revoke|confirm

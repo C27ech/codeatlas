@@ -170,6 +170,18 @@ class Store:
 
     # ---------------- snapshots ----------------
     def save_snapshot(self, raw: Dict[str, Any], *, set_current: bool = True) -> None:
+        # Validate preprocess evidence endpoints before any transaction/pointer move.
+        # Snapshots without preprocess (old format) remain readable; broken new
+        # preprocess blocks are rejected while the previous publication stays live.
+        from .preprocess import validate_preprocess
+        inv = raw.get("inventory") if isinstance(raw.get("inventory"), dict) else {}
+        bs = inv.get("batch_state") if isinstance(inv.get("batch_state"), dict) else {}
+        if bs.get("mode") == "input_batches" or (isinstance(raw.get("batch_state"), dict)
+                                                 and raw["batch_state"].get("analysis_complete") is False):
+            raise ValueError("input batch snapshot is a resumable intermediate and cannot be published as a complete version")
+        errors = validate_preprocess(raw)
+        if errors:
+            raise ValueError("preprocess validation failed: " + "; ".join(errors[:8]))
         with self.tx() as conn:
             conn.execute(
                 "INSERT INTO snapshots(id,project_id,seq,label,status,parent_id,created_at,published_at,source_hash,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",

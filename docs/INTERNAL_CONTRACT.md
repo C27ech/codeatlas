@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.10`
+- 分析器版本：`ca-2026.12.11`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.10",
+  "analysis_version": "ca-2026.12.11",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -293,7 +293,7 @@
 - **版本与字段轨迹（temporal 审计修复）**：`snapshot.field_traces` 为 `{function_entity_id: [event]}`；事件含 `seq, kind("read"|"write"|"unknown"), caller, line, col, epoch, location, object_id, owner_type, field, read_seq, read_version, value, source_op`；write 另含 `old_value, new_value, pre_write_version, post_write_version` 与（若为 F02）`f02, pattern, comparison_basis, coverage, intervening_unknown, intervening_write, version_match, possible_alias_before, old_expr, new_expr`。`source_op` 精确指向对应 read/write operation ID。
 - **F02 版本校验**：`claim.scope` 增加 `location, object_id, read_seq, read_version, pre_write_version, post_write_version, version_match, possible_alias_before, source_op`；`entry_exit_*` claim 另含 `entry_read_version, entry_read_seq, final_read_version, pre_write_version, post_write_version, location, object_id, source_op`。仅当公式实际采用的字段 Val 版本等于写回前当前版本（同一对象身份）且无未知调用屏障，才发布 `pre_store_value/closed`；显式同字段写、复合赋值或别名写导致版本失配时，`strict_decrease`/`non_increasing` 降为 `captured_read/partial` 并记录 `intervening_write=true`，独立 `entry_exit` 仍可成立。写入键使用对象身份（`u=t` 共享相同 `object_id`；调用参数保留调用方对象身份），显示名才使用语法变量名；不同对象形参同类型视为可能别名，只阻断受影响的退出净变化，不给无条件结论。
 - **搜索绑定**：普通写操作结果只接收 `subject==operation_id`、entry/path 相容、精确 `predicate`、canonical `pre_store_value`（legacy 无 tag F02 等价 pre_store；`pre_write` 别名兼容）的结论；`entry_exit_*` 单独分类，绝不进入 strict_decrease/non_increase/lower_bound 集合，也不计入写前严格下降。字段/函数级聚合结论不得按字段名/ID/函数名/行号移植到某个写操作；规则兜底（f02 元数据）同样检查 basis、blocked 和精确 operation。`哪里写入 fuel` 中普通后续写入不继承另一写入的零下界/非增说明。
-- **T32 验收**：`acceptance_v03._t32` 缓存构建 20 个固定单字段程序（clean/hook/unused/fresh/hook_both/write_before/write_after/negative_after/set1/set8/set9/set1_unused/set1_fresh/aug/alias_mid/alias_after/inline_after/possible_alias/same_line/other_function），逐个核对 claims 的 subject/entry/predicate/coverage/basis、`field_traces` 版本与 source_op 绑定、搜索正例/负例与字段写入下界；并跑三种故意破坏对照（串换 subject、入口出口谓词改挂写前、删除覆盖写依赖及 version mismatch），全部必须被拒。分析版本 `ca-2026.12.10`。
+- **T32 验收**：`acceptance_v03._t32` 缓存构建 20 个固定单字段程序（clean/hook/unused/fresh/hook_both/write_before/write_after/negative_after/set1/set8/set9/set1_unused/set1_fresh/aug/alias_mid/alias_after/inline_after/possible_alias/same_line/other_function），逐个核对 claims 的 subject/entry/predicate/coverage/basis、`field_traces` 版本与 source_op 绑定、搜索正例/负例与字段写入下界；并跑三种故意破坏对照（串换 subject、入口出口谓词改挂写前、删除覆盖写依赖及 version mismatch），全部必须被拒。分析版本 `ca-2026.12.11`。
 - 验收：扩展矩阵 T27–T40 当前 T27、T28、T30、T32 通过，T29、T31 部分通过（**4 通过 / 2 部分 / 0 失败 / 8 未运行**）；T32 验收已扩展为 20 种固定构造 + 逐事件来源/时序校验 + 6 组（完整与 5 种破坏）对照。`test_t32.py` 4 项、`test_temporal_audit.py` 7 项、`test_storage_audit.py` 10 项、`test_byte_origin_audit.py` 6 项、`test_alias_lifetime_audit.py` 10 项为回归保护。
 
 ### 2.6 storage-4583e12：跨函数状态、顺序、证据身份、读取/存储分离与字节叠层
@@ -303,7 +303,7 @@
 - **证据身份**：`field_traces` 事件带 `path`；builder 关联键含 path/caller/line/col/kind/object-field location；unknown 事件映射 call op。`_resolve_fields` 现在返回全部同等强度的候选字段实体（此前只留第一个），同名跨文件 `Tank.fuel` 的 `哪里写入`/`严格下降` 查询按实体分组返回所有适用写入（或明确歧义），交换文件内容不改变结果；不再按字段名/行号串联证据。
 - **读取结果 vs 存储状态**：`_write_after_read` 扫描捕获读取之后的真实 `write` 事件（含同 owner/field 的可能别名写），而非比较读取 Val 版本；两次无写读取产生不同 `read_seq/read_version` 但共享同一存储状态，F02 的 pre_store 仍为 closed。entry_exit 允许末次 F02 使用“入口读之后、无任何 write/unknown 夹在其间”的后续读取（同一存储状态），有写入或未知调用则不再算入口等价；显式覆盖/复合赋值/别名覆盖仍按版本失配降为 captured_read。
 - **T30 字节叠层**：汇编 State 新增 `mem_bytes`（每字节 `known/byte/store_offset/store_size/content_token`），精确槽快路径保留；重叠写后按半开区间逐字节覆盖并小端重组，`out` 为 `memory_reconstruct` 值（每字节 8 位来源段 + `derived_from` 各写 content 值），并记录合成状态。偏移4写1、偏移5写2 后偏移4读得 513，来源按地址为 p、q、q、q；偏移0/1/8 等全部 18×2 组匹配；真正未初始化仍 `unknown` 且说明“未初始化”；部分重叠不再误标。符号写重叠时保留覆盖/未解字节说明，不猜测。
-- **T29 / T31 状态（storage 审计轮）**：当时 T29 部分通过、T31 未运行；后续 byte-origin 轮新增公共 `FieldAliasStore` 四行/T32 对照与 `LifecycleModel` 合成事件验收（T31 通过，T29 仍部分），详见 §2.7。分析版本现为 `ca-2026.12.10`。
+- **T29 / T31 状态（storage 审计轮）**：当时 T29 部分通过、T31 未运行；后续 byte-origin 轮新增公共 `FieldAliasStore` 四行/T32 对照与 `LifecycleModel` 合成事件验收（T31 通过，T29 仍部分），详见 §2.7。分析版本现为 `ca-2026.12.11`。
 
 ### 2.7 byte-origin-eae43f99：地址身份、读取投影、字节来源反查与 T31 生命周期模型
 
@@ -314,14 +314,21 @@
 - **公共存储层 `codeatlas/storage_model.py`**：
   - `FieldAliasStore(alias="same"|"disjoint"|"unknown", refs, field, entry_value)`：对象字段状态/写入（`write` 返回每分支 `pre_value/pre_state/post_state/provider/delta/direction`）和读取（`read` 返回独立 read 结果、实际提供者，未定时按 `same_object`/`distinct_objects` 分支合并）。`t29_alias_scenarios()` 固定四行：写1读回2/1/条件；入口10、q写1、p写8（写前 +7 / −2 / 条件，历史与净 −2）；q写99、重读+2（101/12/条件）；先降到8再 q写99（首个写证明保留，净 +89/−2/条件）。这是 T29 的公共可测内核；前端尚未全部接入（T29 仍部分）。
   - `LifecycleModel`：`allocate(instance_id, site, address, layout=..., candidate_layouts=...)`、`end_lifetime`、`write`、`read`、`ambiguous_write/ambiguous_read`、`revoke_layout_mapping`、`replay`。语言级初始化字节与物理残留字节分开：同地址新生命周期首读 `uninitialized`、`value=None`，仅以 `residual_bytes/residual_from` 暴露旧实例/旧字段残留，不继承业务字段或状态证明；同分配点同时存活实例按已知地址独立；身份未定只做条件化写/读分支；未知布局保留 `offset/width/candidate fields`，`business_name=None`，撤销映射后仍保留物理偏移与候选，增量 `replay` 重建值且不保留未经证实名称。`_t31` 以合成事件验收；alias-lifetime 复审后验收改查联合条件状态并把 T31 标为**部分通过**（模型层可用，真实前端尚未派发生命周期/布局事件）。
-- **T30 验收（`_t30`）**：两架构固定程序（unit0/1/5/8、pattern5、empty）仍检查数值；`_t30_unit5_provenance` 额外校验逐字节应有提供者（写状态、内容 token、源字节下标与 store_size/offset）、段覆盖恰为连续 [0,32) 无缺口/重叠、`derived_from` 为两个真实写内容、`FLOWS_TO` 从两来源到重组值、两个 `STATE_OUT` 真实写操作、合成状态的 `STATE_IN` 来自读取操作，以及 `trace_value` contributors 的写操作/范围覆盖。非法来源 token、交换来源、重叠段与删边均失败。分析版本 `ca-2026.12.10`。
+- **T30 验收（`_t30`）**：两架构固定程序（unit0/1/5/8、pattern5、empty）仍检查数值；`_t30_unit5_provenance` 额外校验逐字节应有提供者（写状态、内容 token、源字节下标与 store_size/offset）、段覆盖恰为连续 [0,32) 无缺口/重叠、`derived_from` 为两个真实写内容、`FLOWS_TO` 从两来源到重组值、两个 `STATE_OUT` 真实写操作、合成状态的 `STATE_IN` 来自读取操作，以及 `trace_value` contributors 的写操作/范围覆盖。非法来源 token、交换来源、重叠段与删边均失败。分析版本 `ca-2026.12.11`。
 
 ### 2.8 alias-lifetime-75447b5：联合条件状态、分支证据、选择性重放与 T31 部分
 
 - **`LifecycleModel` 联合分支**：内部 `_branches` 每项含 `condition/initialized/physical/last_choice`。`ambiguous_write(candidates, offset,width,value,op)` 过滤 `alive` 实例，按现有分支×目标克隆并实际写入 `_write_branch`；返回 `conditional/branches[{condition,target,address,offset,width,value,op,pre_value,...}]`。C=11,D=22 选写99 后直接读 C/D 得分支值 {99,11}/{22,99}；`ambiguous_read(..., same_reference=False)` 跨分支×候选列出 11/22/99，`same_reference=True` 按 `last_choice` 只给 99。确定写 C=55 在所有分支更新 C，保留条件与 D 的联合 {(55,22),(55,99)}；已结束实例 `read` 返回 `ended_lifetime`，`write` 与 `ambiguous_write` 不把其当作活动目标。`_read_branch` 在部分初始化时返回已初始化字节的 `provenance`（`byte_offset/write_op/source_byte/...`）并把未写/旧生命周期字节列入 `residual_bytes/missing_bytes`。
 - **`FieldAliasStore` 分支语义**：`_merge_condition_results` 只有单分支才合并；多分支始终保留 `branches`（各自 `condition/object/state/value/provider`），仅提取所有分支共有的值和 provider。`read`/`state_of` 不再用相同值/provider 擦除对象/状态；缺失字段的 slot 视为显式未初始化（不抛 KeyError，且所有分支算完后再追加事件）；`write_branches` 用于按分支写回；操作号经 `_used_ops` 去重，显式 `op="w1"` 后自动编号不再生成 `w1`。三引用以上在构造时抛 `NotImplementedError`（完整五分区未实现，不能退回全同/全分离）。`t29_alias_scenarios` 四行输入分离：`write_q` 只指 `write:q=1`；`reread_plus` 未定分支真实写回 p 并重读出口，输入 provider 与最终 provider 分开；`reduce_then_other_write.net` 分支由最终 p 读产出且 provider 与条件对应。
 - **重放/选择性撤销**：`allocate` 事件保存 `layout/candidate_layouts`；`revoke_layout_mapping` 把布局保留为候选并记 `revoke_layout` 事件；`replay` 重放分配、写、结束、条件写、撤销并恢复所有事件（含读）的操作编号空间；`revoke C` 后 C 的 `business_name=None,candidates=["fuel"]`，D 仍已知 fuel，U 保留 hp/fuel 候选；重放后新自动写 ID 不与旧 ID 冲突。
-- **验收/负对照**：`_t29`/`_t31` 逐条件检查值、提供者、对象、状态、写前/写后/首写证明/联合状态/重放/撤销/已结束实例；T31 状态改 `partial`（公共模型层），T29 仍 `partial`（真实前端未接入）。`docs/review/alias-lifetime-75447b5/validator.py` 10/10：原样 T29/T31 通过、8 种破坏全部拒绝（错值、条件交换、净变化提供者交换、缺中间写、T31 错值、清空来源、条件值篡改、忽略撤销）。分析版本 `ca-2026.12.10`。
+- **验收/负对照**：`_t29`/`_t31` 逐条件检查值、提供者、对象、状态、写前/写后/首写证明/联合状态/重放/撤销/已结束实例；T31 状态改 `partial`（公共模型层），T29 仍 `partial`（真实前端未接入）。`docs/review/alias-lifetime-75447b5/validator.py` 10/10：原样 T29/T31 通过、8 种破坏全部拒绝（错值、条件交换、净变化提供者交换、缺中间写、T31 错值、清空来源、条件值篡改、忽略撤销）。分析版本 `ca-2026.12.11`。
+
+### 2.9 v0.6 首批（B0–B4）接口：清单、存储证据、预处理与只读查询
+
+- **输入清单 `inventory-1`**：`build_inventory(root, include=..., config_path=..., batch_offset=0, batch_limit=None)` 返回 `entries[]`（`path_id,path,content_id,hash,length,role,build_refs,selected,input_state,analysis_state,diagnostic_refs`）、`scope/counts/batch/selected_paths/batch_paths/digest`。`build_snapshot(..., batch_limit, batch_offset)` 将清单挂到 `snapshot.inventory` 并写 `batch_state`；批次快照 `status=partial` 且 `Store.save_snapshot` 拒绝把它作为完整版本发布。`build_snapshot(..., prep_batch_limit, prep_cursor)` 以累计切片发布 `preprocess`（部分时 manifest `publish_state=partial`、`next_cursor`）；最终切片恢复为与全量相同的 `preprocess`。
+- **存储证据 `storage_evidence`（`storage-evidence-1`）**：`entries[{entry_id,function,path,field_id,params,object_params,branches[{guard,condition,value,provider_line,provider_col,provider_op,provider_event{entry_id,event_seq,line,location,object_id,value,post_write_version},provider_state,read_line,read_col,read_op,read_result,read_value,object_id,location,field_id,storage_value,entry_id,context_id,guard_ids,assumption_refs,basis,coverage,gaps}],branch_results,assumptions}]` + `by_entry/by_field/assumptions`。真实 Python 普通整数字段：`build_snapshot(..., alias_assumptions={fn: "distinct_objects"|"same_object"|{pair:...}})` 只在本次构建施加上下文；默认对两个同类型对象参数保留 `same_object` 与 `distinct_objects` 两支；无字段契约的首次读产出 `symbolic_or_unknown/value=None/provider=None`，不继承演示默认值。`query_api.inspect` 对函数/字段返回证据。
+- **预处理 `preprocess`（`prep-1`）**：`manifest{snapshot_id,analysis_version,rules_version,template_version,input_digest,partition_refs,publish_state,coverage,limits,template_ids,internal_requests,...}`、`capabilities`、`indexes`（`query-index-1`：关系双向表、owner_by_op、events_by_op、field_reads/writes、call_ops_by_target、call_targets_by_op、incoming_by_target）、`usage`（字段：`read_sites/write_sites` 为操作 ID，`read_site_positions/write_site_positions` 为行:列，`read_entries/read_entry_ids/read_events/proved_call_sites/candidate_call_sites/open_effects/raw_projection/direct_reader_ids/direct_reader_callers/known_chain/counters/dependencies` 与 `storage_evidence`）、`checks`（C01–C07 记录及 `direct_reader_functions` 反例）、`impact_base`、`packets`、`dependencies.source_set_digest`、`frontiers`。`validate_preprocess(snapshot)` 校验支持/证据端点、检查唯一性、manifest/packet 引用与索引端点。`diff_preprocess(old,new,new_snapshot)` 返回 `source_set_invalidated/invalidated_subjects/counterexample_line/counterexamples`。
+- **只读查询 `ca-query-1`**：`query_api.validate_request(request)` 与 `execute_query(snapshot, request, envelope=None)`；`POST /api/query` 接受与库函数相同的请求（或 `{request,envelope}` 包装）。仅支持 `describe/lookup/walk/inspect`；`match/impact/diff` 与编辑操作明确 `unsupported`/`invalid_query`（B5）。响应总含 `snapshot,status,applied,unapplied,rows,candidates,gaps,coverage,page`，错误为 `invalid_query/unsupported/unresolved_id/constraint_lost/not_recorded` 且 `executed=false`。`envelope.locked` 保留会话锁定约束；`envelope.permission`（`allow_entity_ids/allow_operation_ids/allow_paths/allow_ids`）在读取前裁剪结果/使用/检查/证据与计数，游标绑定快照与权限摘要。分析版本 `ca-2026.12.11`。
 
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）
 

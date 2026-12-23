@@ -182,6 +182,13 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - 批注时间语义（`valid_from_seq` / `revoked_at_seq`）与快照 seq 解耦于物理行；切换当前快照仅移动指针。
 - 活动记录（activity）与模型调用日志用于审计，不参与事实推导。
 
+## 10.5 v0.6 首批（B0–B4：清单/存储证据/自动预处理/只读查询）
+
+- **输入与发布**：`inventory.py` 生成完整 `inventory-1`（路径/内容 ID/角色/选择与分析状态）；`pipeline.build_snapshot(..., batch_limit, batch_offset)` 支持输入分批与续批，中间快照不可发布；`build_snapshot(..., prep_batch_limit, prep_cursor)` 支持预处理累计切片恢复。`Store.save_snapshot` 在发布前验证 `preprocess` 引用端点，失败保持原 current；旧快照无 `preprocess` 返回 `not_recorded`。
+- **真实存储证据**：`storage_frontend.py` 驱动真实 Python 求值器逐别名分支产出 `storage_evidence`（V01–V04/V17）；`engine` 区分已知字段字面内容与读取结果版本，直接 `return obj.field` 物化供应写内容，公式读保持独立值版本；`alias_constraints` 仅在显式调用时施加。T29/T31 全量前端与真实生命周期事件仍未接入（均 partial）。
+- **自动预处理**：`preprocess.py` 在 `build_snapshot` 返回前调用 `query_index.py`、`usage.py`、`checklist.py`，发布 `preprocess`（schema `prep-1`）含 `manifest/capabilities/indexes/usage/checks/impact_base/packets/dependencies/frontiers`；C01–C07 随适用于已建模对象自动执行，`internal_requests=0`；`validate_preprocess` 校验支持/证据端点与检查唯一性；`diff_preprocess` 计算源集合失效与反例位置。
+- **只读查询**：`query_api.py` 仅读已发布快照/预处理，实现 `describe/lookup/walk/inspect`、`ca-query-1` 严格校验、约束保持（`constraint_lost`）、权限过滤与游标作用域绑定；`POST /api/query` 接入，`match/impact/diff` 明确 `unsupported`（B5）。新增 `tests/test_v06_inventory_publish.py`（5）与 `tests/test_v06_query_api.py`（11）；交付报告见 [V06_B01_B04.md](V06_B01_B04.md)。分析版本 `ca-2026.12.11`。
+
 ## 11. 验证与已知边界
 
 **验证资产**：

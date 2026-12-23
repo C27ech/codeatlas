@@ -15,6 +15,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import ANALYSIS_VERSION, RULES_VERSION
 from .builder import SnapshotBuilder
 from .frontends import parse_source, UnsupportedLanguage
+from .inventory import build_inventory
+from .storage_frontend import build_storage_evidence
+from .preprocess import run_preprocess, validate_preprocess
 
 DEFAULT_EXCLUDES = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist",
                     "data", "web", "codeatlas", "tests", "scripts", "docs", "工程框架",
@@ -41,6 +44,7 @@ class ProjectInputs:
     asm_reused: int = 0
     asm_analyzed: int = 0
     asm_cache_hits: int = 0
+    inventory: Dict[str, Any] = field(default_factory=dict)
 
 
 def _now_iso() -> str:
@@ -99,8 +103,7 @@ def _auto_discover(root: Path, excludes: set) -> Tuple[List[Dict[str, Any]], Lis
         suffix = p.suffix.lower()
         rel = p.relative_to(root).as_posix()
         if suffix in (".s", ".asm"):
-            if len(assemblies) < 200:
-                assemblies.append(rel)
+            assemblies.append(rel)
             continue
         if suffix in SOURCE_SUFFIXES:
             if suffix == ".json":
@@ -520,13 +523,47 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
                    snapshot_id: Optional[str] = None, seq: int = 1, label: Optional[str] = None,
                    parent_id: Optional[str] = None, config_path: Optional[str] = None,
                    include: Optional[List[str]] = None,
-                   created_at: Optional[str] = None) -> Dict[str, Any]:
-    """Load inputs, analyse and return an unpersisted raw snapshot (API decorates it later)."""
+                   created_at: Optional[str] = None,
+                   batch_limit: Optional[int] = None, batch_offset: int = 0,
+                   alias_assumptions: Optional[Dict[str, Any]] = None,
+                   prep_batch_limit: Optional[int] = None, prep_cursor: int = 0) -> Dict[str, Any]:
+    """Load inputs, analyse, attach inventory/storage evidence/preprocessing and return raw snapshot.
+
+    ``batch_limit``/``batch_offset`` process a slice of the complete input inventory
+    and record resume metadata (the inventory always lists every path).
+    ``prep_batch_limit``/``prep_cursor`` publish a cumulative prefix of fixed
+    checks with a resume cursor; a completed resume equals a full build.
+    """
     started = time.monotonic()
     created_at = created_at or _now_iso()
     use_cache = mode == "incremental" and analysis_cache is not None
+    rootp = Path(root).resolve()
+    inventory = build_inventory(rootp, include=include, config_path=config_path,
+                                batch_offset=batch_offset, batch_limit=batch_limit)
+    selected_paths = [e["path"] for e in inventory["entries"] if e.get("selected")]
+    batch_paths = list(inventory.get("batch_paths") or [])
+    analysis_include = None
+    if batch_limit is not None:
+        analysis_include = batch_paths
+    elif include is not None:
+        analysis_include = include
     inputs = load_project_inputs(root, config_path=config_path, analysis_cache=analysis_cache,
-                                 use_cache=use_cache, include=include)
+                                 use_cache=use_cache, include=analysis_include)
+    # Read-before/after stability: reject a build whose selected input changed while loading.
+    inv_by_path = {e["path"]: e for e in inventory["entries"]}
+    for entry in inventory["entries"]:
+        if not entry.get("selected"):
+            continue
+        if batch_limit is not None and entry["path"] not in set(batch_paths):
+            continue
+        full = rootp / entry["path"]
+        try:
+            now_hash = hashlib.sha256(full.read_bytes()).hexdigest()
+        except OSError:
+            raise RuntimeError("输入在构建期间不可读：%s" % entry["path"])
+        if now_hash != entry["hash"]:
+            raise RuntimeError("输入在读取前后发生变化，拒绝混合内容发布：%s" % entry["path"])
+    inputs.inventory = inventory
     sid = snapshot_id or f"snap_local_{seq:04d}"
     lbl = label or ("增量构建" if mode == "incremental" else "全量构建")
     builder = SnapshotBuilder(
@@ -535,6 +572,32 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
         started_at=created_at, duration_ms=0,
     )
     snapshot = builder.build()
+    # Real Python storage evidence (alias branches + actual write providers).
+    snapshot["storage_evidence"] = build_storage_evidence(
+        snapshot, inputs.source_programs, alias_assumptions=alias_assumptions)
+    # P11a-d: indexes, automatic fixed checks, usage packets and validation.
+    preprocess = run_preprocess(snapshot, batch_limit=prep_batch_limit, cursor=prep_cursor)
+    snapshot["preprocess"] = preprocess
+    inventory["batch_state"] = dict(inventory.get("batch") or {})
+    if batch_limit is not None:
+        inventory["batch_state"]["mode"] = "input_batches"
+        inventory["batch_state"]["published_complete"] = bool(inventory["batch"].get("complete"))
+        # A per-batch analysis is a resumable intermediate, never a complete
+        # published snapshot: only the selected slice was analysed in this doc.
+        snapshot["status"] = "partial"
+        snapshot["batch_state"] = {"analysis_complete": False, "mode": "input_batches",
+                                   "batch_offset": batch_offset, "batch_limit": batch_limit,
+                                   "inventory_complete": bool(inventory["batch"].get("complete"))}
+        snapshot["preprocess"]["manifest"]["publish_state"] = "partial"
+        snapshot["preprocess"]["manifest"]["input_batch_incomplete"] = True
+        snapshot["preprocess"]["manifest"].setdefault("gaps", []).append("input_batch_scope")
+        snapshot["preprocess"]["frontiers"].append({"kind": "input_batch_resume",
+                                                    "next_offset": inventory["batch"].get("next_offset")})
+    snapshot["inventory"] = inventory
+    snapshot["preprocess"]["manifest"]["inventory_digest"] = inventory.get("digest")
+    errs = validate_preprocess(snapshot)
+    if errs:
+        raise RuntimeError("预处理校验失败，拒绝发布：" + "; ".join(errs[:6]))
     snapshot["rebuild"]["duration_ms"] = int((time.monotonic() - started) * 1000)
     return snapshot
 
@@ -543,7 +606,22 @@ def canonical_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """Remove volatile fields for rebuild-consistency checks."""
     volatile = {"id", "seq", "label", "created_at", "published_at", "parent_id",
                 "is_current", "rebuild", "annotations", "effective_labels"}
-    return {k: v for k, v in snapshot.items() if k not in volatile}
+    out = {k: v for k, v in snapshot.items() if k not in volatile}
+    if isinstance(out.get("preprocess"), dict):
+        prep = copy.deepcopy(out["preprocess"])
+        sid = snapshot.get("id")
+        if isinstance(prep.get("manifest"), dict):
+            prep["manifest"]["snapshot_id"] = "<snapshot>"
+        if isinstance(prep.get("indexes"), dict):
+            prep["indexes"]["snapshot_id"] = "<snapshot>"
+        for c in prep.get("checks") or []:
+            if isinstance(c, dict) and isinstance(c.get("scope"), dict) and "snapshot" in c["scope"]:
+                c["scope"]["snapshot"] = "<snapshot>"
+        for p in (prep.get("packets") or {}).values():
+            if isinstance(p, dict) and isinstance(p.get("scope"), dict) and "snapshot" in p["scope"]:
+                p["scope"]["snapshot"] = "<snapshot>"
+        out["preprocess"] = prep
+    return out
 
 
 def write_debug_snapshot(snapshot: Dict[str, Any], path: str | Path) -> None:
