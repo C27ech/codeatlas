@@ -1428,6 +1428,8 @@ class _Frame:
     call_address: Optional[int]
     call_index: int
     call_instruction: str
+    reg_versions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    call_line: Optional[int] = None
 
 
 @dataclass
@@ -1439,6 +1441,11 @@ class _State:
     flags: Optional[Flags]
     guards: Tuple[Tuple[Cond, bool], ...]
     call_stack: Tuple[_Frame, ...]
+    # Optional value/state-version shadow maps. They never change symbolic
+    # evaluation results; they remember which persistent version produced the
+    # current content of each register / fixed stack slot.
+    reg_versions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    mem_versions: Dict[int, Dict[str, Any]] = field(default_factory=dict)
 
 
 def _normalise_literal(c: Cond, truth: bool) -> Tuple[Cond, bool]:
@@ -1449,6 +1456,68 @@ def _normalise_literal(c: Cond, truth: bool) -> Tuple[Cond, bool]:
                  None if c.truth is None else not c.truth)
         truth = not truth
     return c, truth
+
+
+def _seg_base(segments: Optional[Sequence[Dict[str, Any]]], width: int) -> List[Dict[str, Any]]:
+    """Return a disjoint [start,end) provenance cover over ``width`` bits."""
+    w = max(1, int(width))
+    src: List[Dict[str, Any]] = []
+    for seg in segments or ():
+        if not isinstance(seg, dict):
+            continue
+        try:
+            lo, hi = int(seg.get("start", 0)), int(seg.get("end", 0))
+        except (TypeError, ValueError):
+            continue
+        lo, hi = max(0, lo), min(w, hi)
+        if hi > lo:
+            src.append({"start": lo, "end": hi, "source": str(seg.get("source") or "unknown"),
+                        "role": str(seg.get("role") or "preserved")})
+    if not src:
+        return [{"start": 0, "end": w, "source": "unknown", "role": "uninitialized"}]
+    src.sort(key=lambda x: (x["start"], x["end"]))
+    out: List[Dict[str, Any]] = []
+    pos = 0
+    for item in src:
+        if item["start"] > pos:
+            out.append({"start": pos, "end": item["start"], "source": "unknown", "role": "uninitialized"})
+        lo = max(pos, item["start"])
+        hi = min(w, item["end"])
+        if hi > lo:
+            out.append({"start": lo, "end": hi, "source": item["source"], "role": item["role"]})
+        pos = max(pos, item["end"])
+    if pos < w:
+        out.append({"start": pos, "end": w, "source": "unknown", "role": "uninitialized"})
+    return out
+
+
+def _seg_replace(base: Sequence[Dict[str, Any]], lo: int, hi: int, source: str,
+                 role: str, width: int) -> List[Dict[str, Any]]:
+    """Replace the [lo,hi) range of a provenance cover; all other bits stay."""
+    w = max(1, int(width))
+    lo, hi = max(0, min(int(lo), w)), max(0, min(int(hi), w))
+    out: List[Dict[str, Any]] = []
+    if hi <= lo:
+        return [dict(x) for x in base]
+    for seg in base:
+        s, e = int(seg["start"]), int(seg["end"])
+        if e <= lo or s >= hi:
+            out.append(dict(seg))
+            continue
+        if s < lo:
+            out.append({"start": s, "end": lo, "source": seg["source"], "role": seg.get("role", "preserved")})
+        if e > hi:
+            out.append({"start": hi, "end": e, "source": seg["source"], "role": seg.get("role", "preserved")})
+    out.append({"start": lo, "end": hi, "source": source, "role": role})
+    out.sort(key=lambda x: (x["start"], x["end"]))
+    # Merge adjacent pieces that have identical provenance.
+    merged: List[Dict[str, Any]] = []
+    for seg in out:
+        if merged and merged[-1]["end"] == seg["start"] and merged[-1]["source"] == seg["source"] and merged[-1]["role"] == seg["role"]:
+            merged[-1]["end"] = seg["end"]
+        else:
+            merged.append(dict(seg))
+    return merged
 
 
 def _guard_strings(guards: Iterable[Tuple[Cond, bool]]) -> List[str]:
@@ -1549,12 +1618,354 @@ class _Session:
         self._lazy_names: Dict[str, str] = {}
         for i, canon in enumerate(self.arg_regs):
             self._lazy_names[canon] = "arg%d" % i
+        # Value/state version publication (optional extension vg-1). Only the
+        # entry function's own root frame is traced; inlined callees have their
+        # own entry session and are published there, avoiding context mixing.
+        self._values: Dict[str, Dict[str, Any]] = {}
+        self._states: Dict[str, Dict[str, Any]] = {}
+        self._locations: Dict[str, Dict[str, Any]] = {}
+        self._uses: List[Dict[str, Any]] = []
+        self._defs: List[Dict[str, Any]] = []
+        self._reads: List[Dict[str, Any]] = []
+        self._writes: List[Dict[str, Any]] = []
+        self._vseq = 0
+        self._sseq = 0
+        self._locseq: Dict[str, int] = {}
+        self._pending: Dict[str, Any] = {}
+        self._active: Optional[Dict[str, Any]] = None
         for i, p in enumerate(self.declared):
             if i >= len(self.arg_regs):
                 break
             canon = self.arg_regs[i]
             atom = Sym(p["name"], p["kind"] if p["kind"] in ("bool", "callback") else "num")
             self.entry_param_atoms[canon] = atom
+
+    # -- value/state version tracking -----------------------------------
+
+    def _tracking(self, st: _State) -> bool:
+        return st.func == self.entry and not st.call_stack
+
+    def _begin_instruction(self, st: _State, ins: Instr) -> None:
+        self._active = {"function": st.func, "line": ins.line, "address": ins.address,
+                        "index": ins.index, "text": ins.text}
+        self._pending = {"uses": [], "defs": [], "reads": [], "writes": [],
+                         "read_values": [], "last_mem_read": None}
+
+    def _guards_now(self, st: _State) -> List[str]:
+        return _guard_strings(st.guards)
+
+    def _loc_register(self, canon: str, width: int = 64) -> str:
+        key = "reg:%s" % canon
+        if key not in self._locations:
+            self._locations[key] = {
+                "key": key, "space": "register", "name": canon, "register": canon,
+                "width": width, "function": self.entry, "summary": "寄存器 %s（%d 位）" % (canon, width),
+            }
+        return key
+
+    def _loc_stack(self, off: int, size: int) -> str:
+        key = "stack:%d:%d" % (int(off), int(size))
+        if key not in self._locations:
+            self._locations[key] = {
+                "key": key, "space": "stack", "name": "stack[S%+d:+%d]" % (int(off), int(size)),
+                "offset": int(off), "size": int(size), "width": int(size) * 8,
+                "function": self.entry,
+                "summary": "入口栈指针 S %+d 字节起 %d 字节的私有栈槽" % (int(off), int(size)),
+            }
+        return key
+
+    @staticmethod
+    def _value_status(value: Any) -> str:
+        if isinstance(value, str):
+            return "unknown" if ("?" in value or "$" in value or "未知" in value) else "modeled"
+        try:
+            if _contains_unknown(value):
+                return "unknown"
+        except Exception:
+            pass
+        return "modeled"
+
+    def _make_value(self, value: Any, kind: str, width: int, segments: List[Dict[str, Any]],
+                    st: Optional[_State], op_info: Optional[Dict[str, Any]] = None,
+                    derived_from: Optional[List[str]] = None, entry: bool = False,
+                    note: str = "") -> str:
+        self._vseq += 1
+        token = "v%d" % self._vseq
+        value_text = value if isinstance(value, str) else fmt(value)
+        op = dict(op_info) if op_info else None
+        rec = {
+            "token": token, "kind": kind, "value": value_text, "width": int(width),
+            "segments": [dict(seg) for seg in segments],
+            "derived_from": [t for i, t in enumerate(derived_from or []) if t and t not in (derived_from or [])[:i]],
+            "function": self.entry, "line": op.get("line") if op else None,
+            "address": op.get("address") if op else None, "op": op,
+            "guards": self._guards_now(st) if st is not None else [],
+            "entry": bool(entry), "status": self._value_status(value), "note": note,
+        }
+        self._values[token] = rec
+        return token
+
+    def _make_state(self, loc_key: str, content: Optional[str], state_kind: str,
+                    st: Optional[_State], op_info: Optional[Dict[str, Any]] = None,
+                    note: str = "") -> str:
+        self._sseq += 1
+        token = "s%d" % self._sseq
+        num = self._locseq.get(loc_key, 0) + 1
+        self._locseq[loc_key] = num
+        op = dict(op_info) if op_info else None
+        rec = {
+            "token": token, "location": loc_key, "version": num, "kind": state_kind,
+            "content": content, "function": self.entry,
+            "line": op.get("line") if op else None,
+            "address": op.get("address") if op else None, "op": op,
+            "guards": self._guards_now(st) if st is not None else [],
+            "status": (self._values.get(content, {}).get("status", "unknown") if content else "unknown"),
+            "note": note,
+        }
+        self._states[token] = rec
+        return token
+
+    def _ensure_reg_version(self, st: _State, canon: str) -> Dict[str, Any]:
+        rv = st.reg_versions.get(canon)
+        if rv is not None:
+            return rv
+        value = st.regs.get(canon)
+        if value is None:
+            value = Unknown("未初始化的寄存器 %s" % canon)
+        if isinstance(value, Unknown):
+            segments = [{"start": 0, "end": 64, "source": "unknown", "role": "uninitialized"}]
+            kind = "entry"
+            note = "入口/初始值未知：%s" % value.reason
+        else:
+            segments = [{"start": 0, "end": 64, "source": "entry", "role": "entry"}]
+            kind = "entry"
+            note = "入口或首次读取的初始值"
+        loc_key = self._loc_register(canon, 64)
+        vtok = self._make_value(value, kind, 64, segments, st, op_info=None, entry=True, note=note)
+        stok = self._make_state(loc_key, vtok, "entry", st, op_info=None, note=note)
+        rv = {"state": stok, "value": vtok, "segments": segments, "width": 64}
+        st.reg_versions[canon] = rv
+        return rv
+
+    def _register_read(self, st: _State, canon: str, bits: int, value: Any) -> None:
+        if not self._tracking(st) or self._active is None:
+            return
+        rv = self._ensure_reg_version(st, canon)
+        slot = len(self._pending.setdefault("uses", []))
+        use = {"op": dict(self._active), "value": rv["value"], "register": canon,
+               "bits": int(bits), "slot": slot, "width": int(bits),
+               "guards": self._guards_now(st)}
+        self._uses.append(use)
+        self._pending["uses"].append(use)
+        rd = {"op": dict(self._active), "location": "reg:%s" % canon,
+              "space": "register", "register": canon, "state": rv["state"],
+              "value": rv["value"], "bits": int(bits), "width": int(bits),
+              "guards": self._guards_now(st)}
+        self._reads.append(rd)
+        self._pending["reads"].append(rd)
+        self._pending.setdefault("read_values", []).append(
+            {"value": value, "token": rv["value"], "register": canon, "bits": int(bits)})
+
+    def _track_reg_write(self, st: _State, canon: str, bits: int, value: Any,
+                         preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None) -> None:
+        if not self._tracking(st) or self._active is None:
+            return
+        phys = 64
+        old_rv = st.reg_versions.get(canon)
+        if old_rv is None and (bits < 32 or preserve_ranges):
+            old_rv = self._ensure_reg_version(st, canon)
+        old_segments = old_rv.get("segments") if old_rv else None
+        loc_key = self._loc_register(canon, phys)
+        # What does this definition consume? Register reads earlier in the same
+        # instruction (in slot order), plus an explicit memory-read content.
+        use_entries = list(self._pending.get("uses", []))
+        mem_read = self._pending.get("last_mem_read")
+        if mem_read:
+            # Stack/frame pointers only compute the address; they are not data
+            # sources of the loaded value. The memory content is the source.
+            address_regs = {"sp", "rsp", "rbp", "x29", "x30"}
+            sources = [u["value"] for u in use_entries
+                       if u.get("register") not in address_regs]
+            if mem_read.get("content"):
+                sources.append(mem_read["content"])
+            self._pending["last_mem_read"] = None
+        else:
+            sources = [u["value"] for u in use_entries]
+        if preserve_ranges:
+            if old_rv:
+                sources.append(old_rv["value"])
+            segments = _seg_base(old_segments, phys)
+            new_token_placeholder = None
+        elif bits < 32:
+            if old_rv:
+                sources.append(old_rv["value"])
+            segments = _seg_base(old_segments, phys)
+        else:
+            segments = None
+        # Create the value version first so its token can be the provenance
+        # source for the newly written bits.
+        kind = "memory_read" if mem_read else ("definition" if not preserve_ranges else "partial_definition")
+        if bits < 32 and not mem_read:
+            kind = "partial_definition"
+        vtok = self._make_value(value, kind, phys, segments or [], st, op_info=self._active,
+                                derived_from=sources, note=self._write_note(canon, bits, preserve_ranges))
+        if preserve_ranges:
+            segs = _seg_base(old_segments, phys)
+            for lo, hi in preserve_ranges:
+                segs = _seg_replace(segs, int(lo), int(hi), vtok, "definition", phys)
+        elif bits >= 64:
+            segs = [{"start": 0, "end": phys, "source": vtok, "role": "definition"}]
+        elif bits == 32:
+            segs = [{"start": 0, "end": 32, "source": vtok, "role": "definition"},
+                    {"start": 32, "end": phys, "source": "zero", "role": "zero_extend"}]
+        elif bits < 32:
+            segs = _seg_replace(_seg_base(old_segments, phys), 0, bits, vtok, "definition", phys)
+        else:
+            segs = [{"start": 0, "end": phys, "source": vtok, "role": "definition"}]
+        self._values[vtok]["segments"] = [dict(seg) for seg in segs]
+        stok = self._make_state(loc_key, vtok, "write", st, op_info=self._active,
+                                note="%s 写入寄存器 %s 的低 %d 位" % (self.entry, canon, bits))
+        old_state = old_rv.get("state") if old_rv else None
+        st.reg_versions[canon] = {"state": stok, "value": vtok, "segments": segs, "width": phys}
+        slot = len(self._pending.setdefault("defs", []))
+        de = {"op": dict(self._active), "value": vtok, "register": canon,
+              "slot": slot, "bits": int(bits), "width": int(bits),
+              "guards": self._guards_now(st)}
+        self._defs.append(de)
+        self._pending["defs"].append(de)
+        we = {"op": dict(self._active), "location": loc_key, "space": "register",
+              "register": canon, "bits": int(bits), "width": int(bits),
+              "state_in": old_state, "state_out": stok, "value": vtok,
+              "guards": self._guards_now(st)}
+        self._writes.append(we)
+        self._pending["writes"].append(we)
+
+    def _write_note(self, canon: str, bits: int, preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None) -> str:
+        if preserve_ranges:
+            return "部分写入 %s 位段 %s，其余位保留旧版本来源" % (
+                canon, "、".join("[%d,%d)" % (int(a), int(b)) for a, b in preserve_ranges))
+        if bits < 32:
+            return "写入 %s 的低 %d 位，高位保留旧版本来源" % (canon, bits)
+        if bits == 32 and canon in ("sp",):
+            return "写入 %s 的低 32 位" % canon
+        if bits == 32:
+            return "写入 %s 的低 32 位；高位清零" % canon
+        return "完整写入 %s 的 64 位" % canon
+
+    def _track_reg_write_high_byte(self, st: _State, canon: str, value: Any) -> None:
+        """x86 high-byte alias write (e.g. %ah): replace bits [8,16), keep rest."""
+        if not self._tracking(st) or self._active is None:
+            return
+        rv = self._ensure_reg_version(st, canon)
+        old_segments = rv.get("segments")
+        uses = [u["value"] for u in self._pending.get("uses", [])] + [rv["value"]]
+        vtok = self._make_value(value, "partial_definition", 64, old_segments or [], st,
+                                op_info=self._active, derived_from=uses,
+                                note="写入 %s 的高位字节 [8,16)，其余位保留旧版本来源" % canon)
+        segs = _seg_replace(_seg_base(old_segments, 64), 8, 16, vtok, "definition", 64)
+        self._values[vtok]["segments"] = [dict(seg) for seg in segs]
+        loc_key = self._loc_register(canon, 64)
+        stok = self._make_state(loc_key, vtok, "write", st, op_info=self._active)
+        st.reg_versions[canon] = {"state": stok, "value": vtok, "segments": segs, "width": 64}
+        de = {"op": dict(self._active), "value": vtok, "register": canon,
+              "slot": len(self._pending.setdefault("defs", [])), "bits": 8, "width": 8,
+              "guards": self._guards_now(st)}
+        self._defs.append(de); self._pending["defs"].append(de)
+        we = {"op": dict(self._active), "location": loc_key, "space": "register",
+              "register": canon, "bits": 8, "width": 8, "state_in": rv["state"],
+              "state_out": stok, "value": vtok, "guards": self._guards_now(st)}
+        self._writes.append(we); self._pending["writes"].append(we)
+
+    def _mem_read_record(self, st: _State, addr: Addr, size: int,
+                         content_token: Optional[str], state_token: str,
+                         loc_key: str) -> None:
+        if not self._tracking(st) or self._active is None:
+            return
+        rec = {"op": dict(self._active), "location": loc_key, "space": "stack",
+               "offset": addr.offset, "size": int(size), "bits": int(size) * 8,
+               "width": int(size) * 8, "state": state_token, "value": content_token,
+               "guards": self._guards_now(st)}
+        self._reads.append(rec)
+        self._pending["reads"].append(rec)
+        self._pending["last_mem_read"] = {"state": state_token, "content": content_token,
+                                          "location": loc_key, "size": int(size)}
+
+    def _mem_write_record(self, st: _State, addr: Addr, size: int, value: Any,
+                          old_state: Optional[str]) -> None:
+        if not self._tracking(st) or self._active is None:
+            return
+        # Match the stored value to the register read that produced it. The
+        # order of stp/ldp reads is deterministic, so pop the first match.
+        rvlist = self._pending.setdefault("read_values", [])
+        content: Optional[str] = None
+        best = None
+        for i, item in enumerate(rvlist):
+            v = item.get("value")
+            if v is value or (not isinstance(v, Unknown) and v == value):
+                best = i
+                break
+        if best is None:
+            mem_read = self._pending.get("last_mem_read")
+            if mem_read and mem_read.get("content"):
+                content = mem_read["content"]
+                self._pending["last_mem_read"] = None
+        else:
+            content = rvlist.pop(best).get("token")
+        if not content:
+            # Stored constant not tied to a register read still receives a
+            # value version defined by this instruction.
+            vtok = self._make_value(value, "stored_value", int(size) * 8,
+                                    [{"start": 0, "end": int(size) * 8,
+                                      "source": "store", "role": "definition"}],
+                                    st, op_info=self._active, note="写入栈槽的内容值")
+            content = vtok
+            de = {"op": dict(self._active), "value": vtok, "register": None,
+                  "slot": len(self._pending.setdefault("defs", [])), "bits": int(size) * 8,
+                  "width": int(size) * 8, "guards": self._guards_now(st)}
+            self._defs.append(de); self._pending["defs"].append(de)
+        loc_key = self._loc_stack(addr.offset, size)
+        stok = self._make_state(loc_key, content, "write", st, op_info=self._active,
+                                note="写入栈槽 %s（%d 字节）" % (loc_key, int(size)))
+        st.mem_versions[int(addr.offset)] = {"state": stok, "size": int(size), "value": content,
+                                             "segments": [{"start": 0, "end": int(size) * 8,
+                                                           "source": content, "role": "memory"}]}
+        rec = {"op": dict(self._active), "location": loc_key, "space": "stack",
+               "offset": int(addr.offset), "size": int(size), "bits": int(size) * 8,
+               "width": int(size) * 8, "state_in": old_state, "state_out": stok,
+               "value": content, "guards": self._guards_now(st)}
+        self._writes.append(rec)
+        self._pending["writes"].append(rec)
+
+    def _track_call_result(self, st: _State, op_info: Dict[str, Any], reg: str, value: Any) -> None:
+        """Create a caller-side value/state version for a call result."""
+        if not self._tracking(st) or op_info is None:
+            return
+        loc_key = self._loc_register(reg, 64)
+        old_rv = st.reg_versions.get(reg)
+        segs = [{"start": 0, "end": 64, "source": "call_result", "role": "definition"}]
+        vtok = self._make_value(value, "call_result", 64, segs, st, op_info=op_info,
+                                derived_from=[], note="调用返回结果写入 %s" % reg)
+        stok = self._make_state(loc_key, vtok, "write", st, op_info=op_info, note="调用返回结果")
+        st.reg_versions[reg] = {"state": stok, "value": vtok, "segments": [{"start": 0, "end": 64, "source": vtok, "role": "definition"}], "width": 64}
+        de = {"op": dict(op_info), "value": vtok, "register": reg, "slot": 0, "bits": 64, "width": 64,
+              "guards": []}
+        self._defs.append(de)
+        we = {"op": dict(op_info), "location": loc_key, "space": "register", "register": reg,
+              "bits": 64, "width": 64, "state_in": old_rv.get("state") if old_rv else None,
+              "state_out": stok, "value": vtok, "guards": []}
+        self._writes.append(we)
+
+    def value_graph(self) -> Dict[str, Any]:
+        """Public optional extension payload embedded in the function record."""
+        return {
+            "schema": "vg-1", "function": self.entry, "architecture": self.arch,
+            "values": [self._values[k] for k in sorted(self._values, key=lambda x: int(x[1:]))],
+            "states": [self._states[k] for k in sorted(self._states, key=lambda x: int(x[1:]))],
+            "locations": [self._locations[k] for k in sorted(self._locations)],
+            "uses": list(self._uses), "defs": list(self._defs),
+            "reads": list(self._reads), "writes": list(self._writes),
+            "note": "仅记录该函数作为入口时实际执行的符号路径；按 guards 区分路径，未执行/未建模路径不在此列表，也不代表不存在访问。",
+        }
 
     # -- parameters -----------------------------------------------------
 
@@ -1587,7 +1998,9 @@ class _Session:
     def _clone(self, st: _State) -> _State:
         return _State(func=st.func, pc=st.pc, regs=dict(st.regs),
                       mem=dict(st.mem), flags=st.flags, guards=st.guards,
-                      call_stack=st.call_stack)
+                      call_stack=st.call_stack,
+                      reg_versions={k: dict(v) for k, v in st.reg_versions.items()},
+                      mem_versions={k: dict(v) for k, v in st.mem_versions.items()})
 
     def _lazy_atom(self, st: _State, canon: str) -> Optional[Sym]:
         if st.func != self.entry or st.call_stack:
@@ -1609,33 +2022,54 @@ class _Session:
                 if lazy and st.func == self.entry and not st.call_stack and canon in self._lazy_names:
                     atom = self._lazy_atom(st, canon)
                 if atom is None:
-                    return Unknown("未初始化的寄存器 %s" % canon)
+                    out = Unknown("未初始化的寄存器 %s" % canon)
+                    if self._tracking(st):
+                        # A read of an uninitialised location still has a
+                        # distinct result version; its content stays unknown.
+                        rv = self._ensure_reg_version(st, canon)
+                        rv["value"] = self._make_value(out, "read_unknown", 64,
+                                                      [{"start": 0, "end": min(64, bits),
+                                                        "source": "unknown", "role": "uninitialized"},
+                                                       {"start": min(64, bits), "end": 64,
+                                                        "source": "unknown", "role": "uninitialized"}],
+                                                      st, op_info=self._active, note="读取未初始化寄存器 %s" % canon)
+                        rv["state"] = self._make_state(self._loc_register(canon, 64), rv["value"],
+                                                       "entry", st, op_info=self._active)
+                        rv["segments"] = self._values[rv["value"]]["segments"]
+                        self._register_read(st, canon, bits, out)
+                    return out
             st.regs[canon] = atom
         v = st.regs[canon]
-        return _truncate(v, bits)
+        out = _truncate(v, bits)
+        if self._tracking(st) and self._active is not None:
+            self._register_read(st, canon, bits, out)
+        return out
 
-    def _write_canon(self, st: _State, canon: str, bits: int, value: Value) -> None:
+    def _write_canon(self, st: _State, canon: str, bits: int, value: Value,
+                     preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None) -> None:
         if canon is None:
             return
+        old_rv = None
+        if self._tracking(st) and (bits < 32 or preserve_ranges):
+            old_rv = self._ensure_reg_version(st, canon)
         if bits >= 32:
             st.regs[canon] = _truncate(value, bits)
-            return
-        mask = (1 << bits) - 1
-        tv = _truncate(value, bits)
-        old = st.regs.get(canon)
-        if old is None or isinstance(old, Unknown):
-            st.regs[canon] = tv
-            return
-        if isinstance(old, Sym) and old.kind == "bool":
-            st.regs[canon] = tv
-            return
-        if isinstance(old, Const) and isinstance(tv, Const):
-            st.regs[canon] = _const((old.n & ~mask) | (tv.n & mask))
-            return
-        if isinstance(old, Const) and old.n & ~mask == 0:
-            st.regs[canon] = tv
-            return
-        st.regs[canon] = _arith("|", _arith("&", old, _const(U32_MASK ^ mask)), tv)
+        else:
+            mask = (1 << bits) - 1
+            tv = _truncate(value, bits)
+            old = st.regs.get(canon)
+            if old is None or isinstance(old, Unknown):
+                st.regs[canon] = tv
+            elif isinstance(old, Sym) and old.kind == "bool":
+                st.regs[canon] = tv
+            elif isinstance(old, Const) and isinstance(tv, Const):
+                st.regs[canon] = _const((old.n & ~mask) | (tv.n & mask))
+            elif isinstance(old, Const) and old.n & ~mask == 0:
+                st.regs[canon] = tv
+            else:
+                st.regs[canon] = _arith("|", _arith("&", old, _const(U32_MASK ^ mask)), tv)
+        if self._tracking(st) and self._active is not None:
+            self._track_reg_write(st, canon, bits, value, preserve_ranges=preserve_ranges)
 
     def _arm_read(self, st: _State, name: str, lazy: bool = True) -> Value:
         parts = _arm_reg_parts(name)
@@ -1646,12 +2080,13 @@ class _Session:
             return _const(0)
         return self._read_canon(st, canon, bits, lazy)
 
-    def _arm_write(self, st: _State, name: str, value: Value) -> None:
+    def _arm_write(self, st: _State, name: str, value: Value,
+                   preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None) -> None:
         parts = _arm_reg_parts(name)
         if parts is None:
             raise AsmUnsupported("无法识别的 ARM64 寄存器 %s" % name)
         canon, bits = parts
-        self._write_canon(st, canon, bits, value)
+        self._write_canon(st, canon, bits, value, preserve_ranges=preserve_ranges)
 
     def _arm_rm_operand(self, st: _State, rm: str, width: int,
                         mod_tokens: Sequence[str], *, allow_extend: bool,
@@ -1752,6 +2187,8 @@ class _Session:
             mid = _arith("&", old, _const(0xFF00))
             merged = _arith("|", low, _arith("|", _shift_left(_truncate(value, 8), 8), _arith("&", old, _const(0xFFFF0000))))
             st.regs[canon] = merged
+            if self._tracking(st) and self._active is not None:
+                self._track_reg_write_high_byte(st, canon, merged)
             return
         self._write_canon(st, canon, bits, value)
 
@@ -1768,33 +2205,82 @@ class _Session:
 
     def _mem_load(self, st: _State, addr: Addr, size: int) -> Value:
         off = addr.offset
+        out: Optional[Value] = None
+        hit_loc: Optional[str] = None
         # Prefer an exact slot; otherwise find a wider stored value covering it.
         if off in st.mem:
             s, v = st.mem[off]
             if s == size:
-                return v
-            if s > size:
-                return _truncate(v, size * 8)
-        for o, (s, v) in st.mem.items():
-            if o <= off and o + s >= off + size:
-                if o == off:
-                    return _truncate(v, size * 8) if s != size else v
-                # Load from the middle of a slot: only constant offsets are
-                # modelled precisely when the stored value is a constant.
-                if isinstance(v, Const):
-                    shift = (off - o) * 8
-                    return _const((v.n >> shift) & ((1 << (size * 8)) - 1))
-        return Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
+                out = v
+                hit_loc = self._loc_stack(off, size)
+            elif s > size:
+                out = _truncate(v, size * 8)
+                hit_loc = self._loc_stack(off, s)
+        if out is None:
+            for o, (s, v) in st.mem.items():
+                if o <= off and o + s >= off + size:
+                    hit_loc = self._loc_stack(o, s)
+                    if o == off:
+                        out = _truncate(v, size * 8) if s != size else v
+                        break
+                    # Load from the middle of a slot: only constant offsets are
+                    # modelled precisely when the stored value is a constant.
+                    if isinstance(v, Const):
+                        shift = (off - o) * 8
+                        out = _const((v.n >> shift) & ((1 << (size * 8)) - 1))
+                        break
+        if out is None:
+            out = Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
+        if self._tracking(st) and self._active is not None:
+            if hit_loc is None:
+                hit_loc = self._loc_stack(off, size)
+                mv = st.mem_versions.get(off)
+                if mv is not None and mv.get("size") == size:
+                    state_tok, content_tok = mv["state"], mv.get("value")
+                else:
+                    # An uninitialised read keeps an explicit unknown entry
+                    # state instead of inventing a stored value.
+                    unk = self._make_value(out, "read_unknown", size * 8,
+                                           [{"start": 0, "end": size * 8,
+                                             "source": "unknown", "role": "uninitialized"}],
+                                           st, op_info=None, entry=True,
+                                           note="栈槽尚未写入，内容未知")
+                    state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
+                                                 note="未初始化的栈槽状态；内容未知")
+                    st.mem_versions[off] = {"state": state_tok, "size": size, "value": None}
+                    content_tok = None
+            else:
+                mv = st.mem_versions.get(off) or st.mem_versions.get(off if hit_loc == self._loc_stack(off, size) else off)
+                # Find the state version belonging to the covering location.
+                state_tok, content_tok = None, None
+                for _o, cand in st.mem_versions.items():
+                    if self._loc_stack(_o, int(cand.get("size", 0))) == hit_loc:
+                        state_tok, content_tok = cand.get("state"), cand.get("value")
+                        break
+                if state_tok is None:
+                    state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
+                                                 note="未记录的栈槽状态；内容未知")
+            self._mem_read_record(st, addr, size, content_tok, state_tok, hit_loc)
+        return out
 
     def _mem_store(self, st: _State, addr: Addr, size: int, value: Value) -> None:
         off = addr.offset
+        old_state = None
+        if self._tracking(st) and self._active is not None:
+            for _o, mv in st.mem_versions.items():
+                if _o == off:
+                    old_state = mv.get("state")
+                    break
         # Drop overlapping slots (conservative: overlapping writes are rare in
         # clang -O0 output and always same-size in this subset).
         for o in list(st.mem):
             s, _ = st.mem[o]
             if o < off + size and off < o + s:
                 del st.mem[o]
+                st.mem_versions.pop(o, None)
         st.mem[off] = (size, value)
+        if self._tracking(st) and self._active is not None:
+            self._mem_write_record(st, addr, size, value, old_state)
 
     def _arm_addr_of(self, st: _State, mem_tok: str) -> Tuple[str, int]:
         parsed = _arm_mem(mem_tok)
@@ -2222,9 +2708,21 @@ class _Session:
                 v = _const(~((imm & 0xFFFF) << shift), width)
             else:
                 old = self._arm_read(st, dst)
-                base_val = old.n if isinstance(old, Const) else 0
-                v = _const((base_val & ~(0xFFFF << shift)) | ((imm & 0xFFFF) << shift), width)
-            self._arm_write(st, dst, v)
+                field_mask = 0xFFFF << shift
+                field_value = (imm & 0xFFFF) << shift
+                if isinstance(old, Const):
+                    v = _const((old.n & ~field_mask) | field_value, width)
+                else:
+                    # MOVK preserves every other bit. If the old value is
+                    # symbolic or unknown, do not silently assume its high
+                    # bits were zero: keep the masked old expression.
+                    keep_mask = ((1 << width) - 1) ^ field_mask
+                    v = _arith("|", _arith("&", old, _const(keep_mask, width), width),
+                               _const(field_value, width), width)
+            if mn == "movk":
+                self._arm_write(st, dst, v, preserve_ranges=[(shift, shift + 16)])
+            else:
+                self._arm_write(st, dst, v)
             return done("%s %s ← #%d：%s = %s" % (mn, dst, imm, dst, fmt(v)), v)
 
         if mn in ("cmp", "cmn", "tst"):
@@ -2921,7 +3419,9 @@ class _Session:
                 target = info["name"]
                 frame = _Frame(func=st.func, callee=target, return_pc=ins.index + 1,
                                regs=dict(st.regs), call_address=ins.address,
-                               call_index=ins.index, call_instruction=ins.text)
+                               call_index=ins.index, call_instruction=ins.text,
+                               reg_versions={k: dict(v) for k, v in st.reg_versions.items()},
+                               call_line=ins.line)
                 ns = self._enter_function(st, target, gs, args)
                 if ns is not None:
                     # _enter_function clones before the frame is attached; use
@@ -2937,11 +3437,11 @@ class _Session:
                                          reason, target=info.get("target"))
                 ns.flags = None
                 ns.regs = dict(st.regs)
-                if self.arch == "arm64":
-                    ns.regs["x0"] = CallTok(token)
-                else:
-                    ns.regs["rax"] = CallTok(token)
+                result_reg = "x0" if self.arch == "arm64" else "rax"
+                ns.regs[result_reg] = CallTok(token)
                 ns.pc = ins.index + 1
+                if self._tracking(ns) and self._active is not None:
+                    self._track_call_result(ns, dict(self._active), result_reg, CallTok(token))
                 succs.append(ns)
         detail = self._call_detail(ins, call_kind, ev_targets)
         self._emit(st, ins, "call", targets=ev_targets, call_kind=call_kind,
@@ -3020,10 +3520,9 @@ class _Session:
             ns.func = frame.func
             ns.pc = frame.return_pc
             ns.regs = dict(frame.regs)
-            if self.arch == "arm64":
-                ns.regs["x0"] = value
-            else:
-                ns.regs["rax"] = value
+            ns.reg_versions = {k: dict(v) for k, v in frame.reg_versions.items()}
+            result_reg = "x0" if self.arch == "arm64" else "rax"
+            ns.regs[result_reg] = value
             ns.flags = None
             ns.call_stack = st.call_stack[:-1]
             ns.mem = st.mem
@@ -3033,6 +3532,10 @@ class _Session:
                     "call_instruction": frame.call_instruction,
                     "result": fmt(value),
                 })
+                op_info = {"function": frame.func, "line": frame.call_line,
+                           "address": frame.call_address, "index": frame.call_index,
+                           "text": frame.call_instruction}
+                self._track_call_result(ns, op_info, result_reg, value)
             return [ns]
         self.outcomes.append({"guards": st.guards, "value": value, "unknown": False})
         return []
@@ -3081,6 +3584,11 @@ class _Session:
                 continue
             ins = fn.instructions[st.pc]
             self.exec_count += 1
+            if self._tracking(st):
+                self._begin_instruction(st, ins)
+            else:
+                self._active = None
+                self._pending = {}
             try:
                 if self.arch == "arm64":
                     succ = self._exec_arm64(st, ins)
@@ -3908,6 +4416,12 @@ def _build_function_record(fn: FunctionDef, program: AsmProgram, session: _Sessi
         "tags": [],
         "call_contexts": call_contexts,
     }
+    try:
+        record["value_graph"] = session.value_graph()
+    except Exception as exc:  # optional extension must never lose the base record
+        record["value_graph"] = {"schema": "vg-1", "function": fn.name, "values": [], "states": [],
+                                 "locations": [], "uses": [], "defs": [], "reads": [], "writes": [],
+                                 "note": "值版本扩展生成失败：%s" % exc}
     record["steps"] = _build_steps(fn, record, own_events, call_contexts, session,
                                    program, arch, all_results)
     record["assumptions"] = _build_assumptions(
@@ -4153,6 +4667,18 @@ def analyze_build(build_meta, asm_text, listing_text=None, signatures=None,
             sess.declared = []
             sess.entry_param_atoms = {}
             sess.arg_regs = _ARM_CALL_REGS if arch == "arm64" else _X86_CALL_REGS
+            sess._values = {}
+            sess._states = {}
+            sess._locations = {}
+            sess._uses = []
+            sess._defs = []
+            sess._reads = []
+            sess._writes = []
+            sess._vseq = 0
+            sess._sseq = 0
+            sess._locseq = {}
+            sess._pending = {}
+            sess._active = None
         sessions[fn.name] = sess
         outcomes[fn.name] = outcome
 

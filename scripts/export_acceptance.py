@@ -44,6 +44,17 @@ def main() -> None:
             evidence = str(it.get("evidence", "")).replace("|", "\\|").replace("\n", " ")
             lines.append(f"| {it['id']} | {it['title']} | **{mark}** | {detail} 依据：{evidence} |")
         lines.append("")
+    ext = acc.get("extended") or {}
+    if ext.get("items"):
+        lines += ["## v0.3 扩展验收（T27–T40，独立于产品 26 项矩阵）", "",
+                  f"**扩展结果：{ext.get('passed', 0)} 通过 / {ext.get('partial', 0)} 部分 / {ext.get('failed', 0)} 失败 / {ext.get('not_run', 0)} 未运行，共 {ext.get('total', 0)} 项。** 未运行项不计入通过数。", "",
+                  "| 编号 | 扩展场景 | 状态 | 依据与缺口 |", "|---|---|---|---|"]
+        emark = {"pass": "通过", "partial": "部分通过", "fail": "未通过", "not_run": "未运行"}
+        for it in ext["items"]:
+            detail = str(it.get("detail", "")).replace("|", "\\|").replace("\n", " ")
+            evidence = str(it.get("evidence", "")).replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| {it['id']} | {it['title']} | **{emark.get(it['status'], it['status'])}** | {detail} 依据：{evidence} |")
+        lines.append("")
     lines += [
         "## 如何复跑",
         "",

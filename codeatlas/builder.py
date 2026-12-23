@@ -178,6 +178,7 @@ class SnapshotBuilder:
         self.assembly_entities: Dict[str, List[Dict[str, Any]]] = {}
         self.function_summaries: Dict[str, Dict[str, Any]] = {}
         self.python_structures: Dict[str, Dict[str, Any]] = {}
+        self.value_graph_info: Optional[Dict[str, Any]] = None
 
     # ---------------- primitive registration ----------------
     def add_entity(self, entity: Dict[str, Any]) -> str:
@@ -1334,6 +1335,11 @@ class SnapshotBuilder:
                           if any(f["language"] == lang for f in files_out)],
             "model_requests": 0, "candidate_names": 0,
         }
+        vg_info = getattr(self, "value_graph_info", None)
+        vg_counts = (vg_info or {}).get("counts") or {}
+        stats["value_versions"] = int(vg_counts.get("values", 0) or 0)
+        stats["state_versions"] = int(vg_counts.get("states", 0) or 0)
+        stats["storage_locations"] = int(vg_counts.get("locations", 0) or 0)
         capabilities = [
             {"id": "python", "title": "Python 源码前端", "level": "受限子集 · 可建流/可推导/可核验",
              "supported": ["顶层函数与 dataclass 字段", "局部赋值、if/else、提前返回",
@@ -1358,6 +1364,13 @@ class SnapshotBuilder:
              "supported": ["M01–M06 任务单、证据白名单、结构化响应核验",
                            "确定性脚本模型用于离线演示", "OpenAI 兼容接口可选（环境变量配置）"],
              "limitations": ["模型只给候选，不改写事实；弃答/拒绝/冲突状态保留", "默认禁用模型；无网络调用"]},
+            {"id": "value_versions", "title": "汇编值/状态版本（vg-1）", "level": "可选扩展 · ARM64/x86-64 寄存器与私有定长栈槽",
+             "supported": ["值版本（入口/定义/读取结果/调用结果）与独立状态版本",
+                           "DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT",
+                           "位段来源（保留高位 / 清零高位 / 未知位），整数次读取分别保留"],
+             "limitations": ["仅入口函数自身符号路径；内联被调函数由各自入口记录；按 guards 区分路径",
+                             "仅寄存器与固定私有栈槽；不含任意指针别名、堆对象、并发/原子/设备访问",
+                             "旧快照缺少 value_versions 时显示未记录，不等同于零访问"]},
         ]
         workspace = {
             "name": getattr(self.inputs, "name", "CodeAtlas 工作区"),
@@ -1374,6 +1387,10 @@ class SnapshotBuilder:
             "builds": self.builds, "entities": self.entities, "relations": self.relations,
             "operations": self.operations, "claims": self.claims,
             "structure": getattr(self, "structure", {"families": [], "similar_pairs": [], "hubs": {"functions": [], "fields": []}}),
+            "value_versions": (vg_info if vg_info is not None else {
+                "schema": "vg-1", "status": "not_recorded",
+                "reason": "本快照没有汇编构建，未生成值/状态版本图（未记录不等于零访问）",
+            }),
             "capabilities": capabilities, "diagnostics": self._dedupe_diagnostics(),
             "rebuild": {
                 "mode": self.mode, "started_at": self.started_at, "duration_ms": self.duration_ms,

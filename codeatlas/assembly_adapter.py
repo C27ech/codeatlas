@@ -162,6 +162,10 @@ class _AsmIntegrator:
         self.ops_at_line: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {}
         self.fn_meta: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.build_diags: List[Dict[str, Any]] = []
+        self.value_graph_builds: List[Dict[str, Any]] = []
+        self.value_graph_counts: Dict[str, int] = {"values": 0, "states": 0, "locations": 0,
+                                                   "uses": 0, "defs": 0, "reads": 0, "writes": 0,
+                                                   "flows_to": 0}
 
     # -------- creation --------
     def integrate_build(self, item: Dict[str, Any]) -> None:
@@ -217,6 +221,17 @@ class _AsmIntegrator:
         # Operations for each function (so cross-function context maps exist).
         for fname in list(self.build_functions[bid]):
             self._make_function_ops(bid, fname)
+        # Optional value/state version extension: registers and fixed stack slots.
+        for fname in list(self.build_functions[bid]):
+            try:
+                self._make_value_graph(bid, fname)
+            except Exception as exc:
+                self.build_diags.append({
+                    "severity": "warning", "code": "asm-value-graph-error",
+                    "path": asm_rel, "line": 1,
+                    "message": "函数 %s 的值版本扩展生成失败，基础汇编分析保留：%s: %s" % (
+                        fname, type(exc).__name__, exc),
+                })
         # Relations, contexts, claims.
         for fname in list(self.build_functions[bid]):
             self._make_function_relations(bid, fname)
@@ -544,6 +559,383 @@ class _AsmIntegrator:
                 return cands[0]
         return None
 
+    # -------- optional value/state version extension (vg-1) --------
+    def _trace_op(self, bid: str, fname: str, op_info: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(op_info, dict):
+            return None
+        if op_info.get("function") not in (None, fname):
+            return None
+        line = op_info.get("line")
+        address = op_info.get("address")
+        ahex = _hex(address) if address is not None else None
+        return self._op_at(bid, fname, address, ahex, line=line)
+
+    @staticmethod
+    def _vg_cert(status: str, guards: Any = None) -> str:
+        if status == "unknown":
+            return "unknown"
+        if guards:
+            return "conditional"
+        return "proved"
+
+    def _make_value_graph(self, bid: str, fname: str) -> None:
+        """Publish register/stack value versions, storage states and dataflow edges.
+
+        The payload is optional and additive: older snapshots simply do not have
+        these entities/relations. Relations use the shared v1 vocabulary
+        (DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT)
+        and qualifiers carry widths, bit ranges and path guards.
+        """
+        b = self.b
+        data = self.build_functions[bid].get(fname) or {}
+        fr = data.get("fr") or {}
+        ent = data.get("entity")
+        if not ent:
+            return
+        vg = fr.get("value_graph")
+        if not isinstance(vg, dict) or vg.get("schema") != "vg-1":
+            return
+        values = [v for v in (vg.get("values") or []) if isinstance(v, dict) and v.get("token")]
+        states = [v for v in (vg.get("states") or []) if isinstance(v, dict) and v.get("token")]
+        locations = [v for v in (vg.get("locations") or []) if isinstance(v, dict) and v.get("key")]
+        if not (values or states or locations):
+            return
+        fn_id = ent["id"]
+        meta = self.fn_meta.get((bid, fname), {})
+        path = ent.get("path") or (fr.get("span") or {}).get("path") or ""
+        build_entry = b.build_info.get(bid) or {}
+        arch = str(build_entry.get("architecture") or ent.get("architecture") or "unknown")
+        opt = str(build_entry.get("optimization") or ent.get("optimization") or "unknown")
+        arch_label = ARCH_LABELS.get(arch, arch.upper())
+        fspan = fr.get("span") or ent.get("span") or {}
+        f_start = int(fspan.get("start_line") or 1)
+        col_default = 1
+
+        def vg_id(prefix: str, token: str) -> str:
+            return "%s:asm:%s:%s:%s" % (prefix, bid, fname, token)
+
+        def loc_id(key: str) -> str:
+            return vg_id("loc", key)
+
+        def val_id(token: str) -> str:
+            return vg_id("val", token)
+
+        def state_id(token: str) -> str:
+            return vg_id("state", token)
+
+        def span_at(line: Any, address: Any = None) -> Dict[str, Any]:
+            ln = int(line) if isinstance(line, int) and line > 0 else f_start
+            sp: Dict[str, Any] = {"start_line": ln, "start_col": col_default,
+                                  "end_line": ln, "end_col": col_default + 1,
+                                  "start_offset": 0, "end_offset": 0}
+            if isinstance(address, int):
+                sp["address"] = address
+                sp["address_hex"] = _hex(address)
+            elif isinstance(address, str) and address:
+                sp["address"] = address
+            return sp
+
+        def location_of(line: Any, address: Any) -> Dict[str, Any]:
+            ln = int(line) if isinstance(line, int) and line > 0 else f_start
+            loc: Dict[str, Any] = {"path": path, "line": ln, "col": col_default,
+                                   "end_line": ln, "end_col": col_default + 1,
+                                   "label": "%s:%d" % (path, ln)}
+            if isinstance(address, int):
+                loc["address"] = address
+                loc["address_hex"] = _hex(address)
+            return loc
+
+        def scope_for(guards: Any = None, **extra: Any) -> Dict[str, Any]:
+            sc: Dict[str, Any] = {"entry": fname, "build_id": bid, "function": fname}
+            sc.update(extra)
+            return sc
+
+        # Location entities: registers / fixed private stack slots.
+        for loc in locations:
+            key = str(loc.get("key"))
+            eid = loc_id(key)
+            if eid in b.entity_by_id:
+                continue
+            space = str(loc.get("space") or "unknown")
+            width = int(loc.get("width") or (int(loc.get("size") or 0) * 8))
+            name = str(loc.get("name") or key)
+            summary = str(loc.get("summary") or ("寄存器 " + name if space == "register" else "私有栈槽 " + name))
+            b.add_entity({
+                "id": eid, "kind": "storage_location", "name": name,
+                "qualified_name": "%s::%s::%s" % (bid, fname, key),
+                "path": path, "file_id": None, "language": "assembly",
+                "build_id": bid, "architecture": arch, "optimization": opt,
+                "function": fname, "function_entity_id": fn_id, "scope": {"entry": fname},
+                "space": space, "register": loc.get("register"), "offset": loc.get("offset"),
+                "size": loc.get("size"), "width": width, "location_key": key,
+                "span": span_at(f_start), "location": location_of(f_start, None),
+                "summary": summary, "behavior_tags": ["storage_location", space],
+                "structure_tags": ["vg-1", "storage_location"], "metrics": {"width": width},
+                "call_count": 0, "caller_count": 0, "is_entry_candidate": False,
+                "claim_ids": [], "synthetic": True, "extension": "vg-1",
+            })
+
+        def_reg: Dict[str, str] = {}
+        def_slot: Dict[str, Any] = {}
+        for d in vg.get("defs") or []:
+            if isinstance(d, dict) and d.get("value"):
+                def_reg.setdefault(str(d["value"]), str(d.get("register") or ""))
+                def_slot.setdefault(str(d["value"]), d.get("slot"))
+        # Value-version entities.
+        for rec in values:
+            token = str(rec.get("token"))
+            eid = val_id(token)
+            if eid in b.entity_by_id:
+                continue
+            line = rec.get("line")
+            address = rec.get("address")
+            reg = def_reg.get(token) or ""
+            segs = [s for s in (rec.get("segments") or []) if isinstance(s, dict)]
+            name = (("%s#%s" % (reg, token)) if reg else token)
+            b.add_entity({
+                "id": eid, "kind": "value_version", "name": name,
+                "qualified_name": "%s::%s::%s" % (bid, fname, token),
+                "path": path, "file_id": None, "language": "assembly",
+                "build_id": bid, "architecture": arch, "optimization": opt,
+                "function": fname, "function_entity_id": fn_id, "token": token,
+                "value_kind": rec.get("kind"), "value": rec.get("value"),
+                "width": rec.get("width"), "status": rec.get("status") or "modeled",
+                "entry": bool(rec.get("entry")), "segments": segs,
+                "derived_from": [val_id(str(t)) for t in (rec.get("derived_from") or []) if t],
+                "defined_by_operation": None, "defined_by_line": line,
+                "guards": list(rec.get("guards") or []), "note": rec.get("note") or "",
+                "span": span_at(line, address), "location": location_of(line, address),
+                "summary": "值版本 %s = %s（%d 位，%s）%s" % (
+                    token, rec.get("value"), int(rec.get("width") or 0), rec.get("kind") or "value",
+                    ("；段来源 " + "、".join("%d..%d←%s" % (s.get("start"), s.get("end"), s.get("source"))
+                                             for s in segs[:6])) if segs else ""),
+                "behavior_tags": ["value_version", str(rec.get("kind") or "value")],
+                "structure_tags": ["vg-1", "value"], "segments_count": len(segs),
+                "metrics": {"width": int(rec.get("width") or 0), "segments": len(segs)},
+                "call_count": 0, "caller_count": 0, "is_entry_candidate": False,
+                "claim_ids": [], "synthetic": True, "extension": "vg-1",
+            })
+
+        # State-version entities.
+        for rec in states:
+            token = str(rec.get("token"))
+            eid = state_id(token)
+            if eid in b.entity_by_id:
+                continue
+            lkey = str(rec.get("location") or "")
+            line = rec.get("line")
+            address = rec.get("address")
+            content = rec.get("content")
+            state_kind = rec.get("kind") or "write"
+            b.add_entity({
+                "id": eid, "kind": "state_version", "name": "%s@%d" % (lkey, int(rec.get("version") or 0)),
+                "qualified_name": "%s::%s::%s" % (bid, fname, token),
+                "path": path, "file_id": None, "language": "assembly",
+                "build_id": bid, "architecture": arch, "optimization": opt,
+                "function": fname, "function_entity_id": fn_id, "token": token,
+                "defined_by_line": rec.get("line"), "defined_by_operation": None,
+                "location_id": loc_id(lkey), "location_key": lkey, "version": rec.get("version"),
+                "state_kind": state_kind, "content_value_id": val_id(str(content)) if content else None,
+                "content_token": content, "status": rec.get("status") or "unknown",
+                "guards": list(rec.get("guards") or []), "note": rec.get("note") or "",
+                "span": span_at(line, address), "location": location_of(line, address),
+                "summary": "状态版本 %s#%d（%s）：%s" % (
+                    lkey, int(rec.get("version") or 0), state_kind,
+                    ("内容来自值版本 %s" % content) if content else "内容未知"),
+                "behavior_tags": ["state_version", str(state_kind)],
+                "structure_tags": ["vg-1", "state"], "metrics": {"version": int(rec.get("version") or 0)},
+                "call_count": 0, "caller_count": 0, "is_entry_candidate": False,
+                "claim_ids": [], "synthetic": True, "extension": "vg-1",
+            })
+
+        # Relations: state → location / content.
+        for rec in states:
+            token = str(rec.get("token"))
+            eid = state_id(token)
+            st_op = self._trace_op(bid, fname, rec.get("op"))
+            if st_op is not None and eid in b.entity_by_id:
+                b.entity_by_id[eid]["defined_by_operation"] = st_op["id"]
+                if not rec.get("line"):
+                    b.entity_by_id[eid]["defined_by_line"] = st_op.get("line")
+            lkey = str(rec.get("location") or "")
+            guards = rec.get("guards") or []
+            cert = self._vg_cert(str(rec.get("status") or "unknown"), guards)
+            sp = span_at(rec.get("line"), rec.get("address"))
+            b.add_relation(
+                "VERSION_OF", eid, loc_id(lkey), label="状态版本属于存储位置 %s" % lkey,
+                certainty="proved", span=sp, condition=list(guards),
+                scope=scope_for(version=rec.get("version"), state_kind=rec.get("kind")),
+                qualifiers={"version": rec.get("version"), "state_kind": rec.get("kind"),
+                            "status": rec.get("status")},
+                evidence_ids=[],
+            )
+            if rec.get("content"):
+                b.add_relation(
+                    "CONTENT", eid, val_id(str(rec["content"])),
+                    label="状态内容 = 值版本 %s" % rec["content"],
+                    certainty=cert, span=sp, condition=list(guards),
+                    scope=scope_for(version=rec.get("version"), state_kind=rec.get("kind")),
+                    qualifiers={"version": rec.get("version"), "status": rec.get("status")},
+                    evidence_ids=[],
+                )
+
+        # Relations per value: DEFINES, FLOWS_TO.
+        for rec in values:
+            token = str(rec.get("token"))
+            eid = val_id(token)
+            guards = rec.get("guards") or []
+            cert = self._vg_cert(str(rec.get("status") or "modeled"), guards)
+            op = self._trace_op(bid, fname, rec.get("op"))
+            sp = span_at(rec.get("line"), rec.get("address"))
+            if op is not None and not rec.get("entry"):
+                b.add_relation(
+                    "DEFINES", op["id"], eid,
+                    label="定义值版本 %s = %s" % (token, rec.get("value")),
+                    certainty=cert, span=op.get("span") or sp, condition=list(guards),
+                    scope=scope_for(slot=def_slot.get(token), width=rec.get("width"),
+                                    value_kind=rec.get("kind")),
+                    qualifiers={"slot": def_slot.get(token), "register": def_reg.get(token),
+                                "width": rec.get("width"), "value_kind": rec.get("kind"),
+                                "segments": rec.get("segments") or []},
+                    evidence_ids=[],
+                )
+                # Keep a backlink on the value entity for query convenience.
+                self.value_graph_counts["defs"] += 1
+                ve = b.entity_by_id.get(eid)
+                if ve is not None:
+                    ve["defined_by_operation"] = op["id"]
+                    ve["defined_by_line"] = op.get("line")
+                    ve["defined_at"] = op.get("location") or location_of(op.get("line"), op.get("address"))
+            for src_token in rec.get("derived_from") or []:
+                src_eid = val_id(str(src_token))
+                if src_eid == eid or src_eid not in b.entity_by_id:
+                    continue
+                b.add_relation(
+                    "FLOWS_TO", src_eid, eid,
+                    label="值流：%s → %s（%s）" % (src_token, token, rec.get("kind") or "derive"),
+                    certainty=cert, span=sp, condition=list(guards),
+                    scope=scope_for(op=op["id"] if op else None, line=rec.get("line")),
+                    qualifiers={"via": rec.get("kind") or "derive", "width": rec.get("width"),
+                                "segments": rec.get("segments") or []},
+                    evidence_ids=[],
+                )
+                self.value_graph_counts["flows_to"] += 1
+
+        # USES / READS / STATE_IN.
+        for u in vg.get("uses") or []:
+            if not isinstance(u, dict):
+                continue
+            op = self._trace_op(bid, fname, u.get("op"))
+            tok = str(u.get("value") or "")
+            if op is None or val_id(tok) not in b.entity_by_id:
+                continue
+            guards = u.get("guards") or []
+            ve = b.entity_by_id.get(val_id(tok)) or {}
+            cert = self._vg_cert(str(ve.get("status") or "modeled"), guards)
+            b.add_relation(
+                "USES", op["id"], val_id(tok),
+                label="使用值版本 %s（%s 位，输入槽 %s）" % (tok, u.get("bits"), u.get("slot")),
+                certainty=cert, span=op.get("span") or span_at(u.get("op", {}).get("line")),
+                condition=list(guards),
+                scope=scope_for(input_slot=u.get("slot"), bits=u.get("bits")),
+                qualifiers={"input_slot": u.get("slot"), "slot": u.get("slot"),
+                            "register": u.get("register"), "bits": u.get("bits"),
+                            "width": u.get("width"), "operand_order": u.get("slot")},
+                evidence_ids=[],
+            )
+            self.value_graph_counts["uses"] += 1
+
+        for r in vg.get("reads") or []:
+            if not isinstance(r, dict):
+                continue
+            op = self._trace_op(bid, fname, r.get("op"))
+            lkey = str(r.get("location") or "")
+            if op is None or loc_id(lkey) not in b.entity_by_id:
+                continue
+            guards = r.get("guards") or []
+            st_tok = str(r.get("state") or "")
+            val_tok = str(r.get("value") or "")
+            se = b.entity_by_id.get(state_id(st_tok)) if st_tok else None
+            cert = self._vg_cert(str((se or {}).get("status") or "unknown"), guards)
+            b.add_relation(
+                "READS", op["id"], loc_id(lkey),
+                label="读取 %s（%s 位）" % (lkey, r.get("bits")),
+                certainty=cert, span=op.get("span") or span_at(r.get("op", {}).get("line")),
+                condition=list(guards),
+                scope=scope_for(space=r.get("space"), state=state_id(st_tok) if st_tok else None,
+                                width=r.get("bits")),
+                qualifiers={"space": r.get("space"), "register": r.get("register"),
+                            "offset": r.get("offset"), "size": r.get("size"),
+                            "bits": r.get("bits"), "width": r.get("width"),
+                            "state": state_id(st_tok) if st_tok else None,
+                            "value": val_id(val_tok) if val_tok else None},
+                evidence_ids=[],
+            )
+            if st_tok and state_id(st_tok) in b.entity_by_id:
+                b.add_relation(
+                    "STATE_IN", op["id"], state_id(st_tok),
+                    label="读取前状态 %s" % st_tok,
+                    certainty=cert, span=op.get("span") or span_at(r.get("op", {}).get("line")),
+                    condition=list(guards),
+                    scope=scope_for(space=r.get("space"), bits=r.get("bits")),
+                    qualifiers={"space": r.get("space"), "register": r.get("register"),
+                                "offset": r.get("offset"), "size": r.get("size"),
+                                "bits": r.get("bits")},
+                    evidence_ids=[],
+                )
+            self.value_graph_counts["reads"] += 1
+
+        # WRITES / STATE_OUT.
+        for w in vg.get("writes") or []:
+            if not isinstance(w, dict):
+                continue
+            op = self._trace_op(bid, fname, w.get("op"))
+            lkey = str(w.get("location") or "")
+            if op is None or loc_id(lkey) not in b.entity_by_id:
+                continue
+            guards = w.get("guards") or []
+            out_tok = str(w.get("state_out") or "")
+            in_tok = str(w.get("state_in") or "")
+            val_tok = str(w.get("value") or "")
+            se = b.entity_by_id.get(state_id(out_tok)) if out_tok else None
+            cert = self._vg_cert(str((se or {}).get("status") or "unknown"), guards)
+            b.add_relation(
+                "WRITES", op["id"], loc_id(lkey),
+                label="写入 %s（%s 位）" % (lkey, w.get("bits")),
+                certainty=cert, span=op.get("span") or span_at(w.get("op", {}).get("line")),
+                condition=list(guards),
+                scope=scope_for(space=w.get("space"), state_in=state_id(in_tok) if in_tok else None,
+                                state_out=state_id(out_tok) if out_tok else None, width=w.get("bits")),
+                qualifiers={"space": w.get("space"), "register": w.get("register"),
+                            "offset": w.get("offset"), "size": w.get("size"),
+                            "bits": w.get("bits"), "width": w.get("width"),
+                            "state_in": state_id(in_tok) if in_tok else None,
+                            "state_out": state_id(out_tok) if out_tok else None,
+                            "value": val_id(val_tok) if val_tok else None},
+                evidence_ids=[],
+            )
+            if out_tok and state_id(out_tok) in b.entity_by_id:
+                b.add_relation(
+                    "STATE_OUT", op["id"], state_id(out_tok),
+                    label="写入后状态 %s" % out_tok,
+                    certainty=cert, span=op.get("span") or span_at(w.get("op", {}).get("line")),
+                    condition=list(guards),
+                    scope=scope_for(space=w.get("space"), bits=w.get("bits")),
+                    qualifiers={"space": w.get("space"), "register": w.get("register"),
+                                "offset": w.get("offset"), "size": w.get("size"),
+                                "bits": w.get("bits")},
+                    evidence_ids=[],
+                )
+            self.value_graph_counts["writes"] += 1
+
+        self.value_graph_counts["locations"] += len(locations)
+        self.value_graph_counts["values"] += len(values)
+        self.value_graph_counts["states"] += len(states)
+        self.value_graph_builds.append({"build_id": bid, "architecture": arch,
+                                        "optimization": opt, "function": fname,
+                                        "values": len(values), "states": len(states),
+                                        "locations": len(locations)})
+
     def _make_function_relations(self, bid: str, fname: str) -> None:
         b = self.b
         data = self.build_functions[bid][fname]
@@ -864,4 +1256,14 @@ def integrate_assembly(builder: Any) -> None:
                 "severity": "error", "code": "asm-adapter-error", "path": rel, "line": 1,
                 "message": f"汇编结果接入失败：{type(error).__name__}: {error}",
             })
+    recorded = bool(integrator.value_graph_builds)
+    builder.value_graph_info = {
+        "schema": "vg-1",
+        "status": "recorded" if recorded else "not_recorded",
+        "counts": dict(integrator.value_graph_counts),
+        "builds": list(integrator.value_graph_builds),
+        "note": ("仅记录各入口函数自身符号执行路径上的寄存器与私有定长栈槽版本；"
+                 "条件/未建模路径按 guards 区分或不发布，不把空列表当作无访问。"
+                 "不含任意指针、对象布局、并发/原子/设备访问。"),
+    }
     return None

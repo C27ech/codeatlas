@@ -1,6 +1,6 @@
 # CodeAtlas 架构与实现说明
 
-> 对应设计基线 v0.2：`工程框架/README.md`、`工程框架/01`–`09`、`处理边界与交接流程.md`。
+> 本文对应实现时采用的设计基线 v0.2。后续[设计目标 v0.3](../工程框架/README.md) 中的[统一逻辑层](../工程框架/10-统一逻辑层与内存抽象.md)与[新增验收场景](../工程框架/11-评审回归与交付顺序.md)单独跟踪。
 > 本文说明目标设计如何落到可运行代码、哪些保证是程序化可复核的、哪些边界被有意保留为缺口。
 
 ## 1. 一句话定位
@@ -24,7 +24,7 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 | P02 严格局部化简 | `engine.py` (`arithmetic`, `make_if`, `merge_returns`) | 折叠/消元值、规则编号、步骤记录 | 仅证明值时才投影；保留调用、读写、异常、条件；`and/or` 按顺序短路并返回实际操作数，局部/导入名优先于内建 |
 | P03 结构建图 | `builder.py`、`assembly_adapter.py`、`python_structure.py` | 目录/文件/类型/字段/函数/未知目标、`CONTAINS`/`DECLARES`；语法未建模函数标 `structural_only`；候选 `CALLS`/`MAY_CALL` 标明 `verified=false` 与依据 | 未知目标按未解位置单独建节点；候选绑定只作位置召回，不并入已证结论 |
 | P04 控制流与路径 | `engine.py` 路径敏感执行、`builder._make_branch_op`、`graphview.py` | 条件分支、按入口 scoped 的调用与转移、递归分量 | 路径超限/未建模循环 → 显式 unknown，不静默丢路径 |
-| P05 值流与版本 | `engine.py` (`Val`, 字段版本, 入口特化)、`builder._make_field_op` | 读取/写入、值版本、实参绑定/参数来源、`arg_origins` | 环境读取每次产生新版本；未知调用后不复用旧值 |
+| P05 值流与版本 | `engine.py` (`Val`, 字段版本, 入口特化)、`builder._make_field_op`；`asm_frontend` + `assembly_adapter` 的 vg-1 值/状态版本 | 字段版本、寄存器/私有定长栈槽的 `value_version`/`state_version`/`storage_location`、`DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT`、`arg_origins` | 环境读取每次产生新版本；未知调用后不复用旧值；vg-1 仅覆盖入口函数自身符号路径，未记录不当作零访问 |
 | P06 存储与效果 | `engine.py` 的 `read/write/effect/exceptions`、`F02` | 字段位置、条件写回、钳位扣减、外部效果 | 未知调用保留 `open` 与外部效果缺口 |
 | P07 调用 | `engine.invoke_target`、`builder._make_call_op`、`assembly_adapter._make_function_relations` | 调用点、直接/回调/间接/尾调用边、上下文、绑定 | 候选不封闭时保留目标集合与 `tgt_closure=open` |
 | P08 跨函数推导 | `engine` 内联展开（入口级特化）+ 递归保护 + `merge_returns`；`pipeline._attach_imported_functions` 解析显式 `from … import …` 顶层函数 | 正常返回表达式、条件、效果、假设；跨文件本地模型带 `module_path` 参与内联，缓存键含导入模型 | 递归→不透明 token + partial；深度/路径预算→unknown；动态分派/属性/星号导入不冒充已解析 |
@@ -96,7 +96,8 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 ### 4.4 值版本
 
 - 字段每次读取分配新的递增编号（`state.field_18#v2`），写入后生成新版本；未知外部调用之后的第二次读取不能与前一次合并。`read_around_unknown` 是验收样例（T25）。
-- 汇编前端的寄存器/栈槽数据流在符号求值内部按定义更新；快照暴露每条指令的操作、真实地址、取值与守卫。寄存器级独立版本节点未发布为图实体，因此 T10 诚实标为 `partial`（见 §11）。
+- **汇编 vg-1 值/状态版本（可选扩展，T10/T27/T28）**：`asm_frontend._Session` 在入口函数自身符号路径上维护 `reg_versions`/`mem_versions` 影子映射与 trace，不改变符号求值结果；每次寄存器写入、部分写入、内存装入结果和调用结果产生独立 `value_version`，每次位置写入产生独立 `state_version`，寄存器与私有定长栈槽为 `storage_location`。位段来源按位记录：ARM64 `mov w`/x86 32 位写将高位标为 `zero`，`movk` 等部分写入保留旧版本来历，未初始化高位保持 `unknown` 绝不当作 0。`assembly_adapter._make_value_graph` 把 trace 映射为实体与关系；`builder._finalize` 写入 `snapshot["value_versions"]`（schema `vg-1`、status `recorded`/`not_recorded`、counts、builds）。
+- `valuegraph.py` 提供只读查询（`trace_value`、`trace_location`、`function_value_graph`、`extension_status`）；`search.py` 增加 `value_versions` 意图，支持“逻辑摘要”“原始访问”“值版本”“使用了 vN”“来源/下游”等问法。旧快照缺少 `value_versions` 时返回 `not_recorded` 说明，不解释为零访问。
 
 ## 5. 结构、等价与相似
 
@@ -173,8 +174,9 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 **验证资产**：
 
-- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）与独立评审回归（`test_review_fixes.py`，18 用例）。当前共 **303 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
-- `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **25 通过 / 1 部分 / 0 未通过**。
+- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）与 vg-1 值版本（`test_value_versions.py`，7 用例）。当前共 **310 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
+- `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **26 通过 / 0 部分 / 0 未通过**（T10 已由 vg-1 值/状态版本图通过）。
+- `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28 通过，T29–T40 明确 `not_run`**（2 通过 / 0 部分 / 0 失败 / 12 未运行）；`/api/acceptance` 以 `extended` 字段返回，不混入 T01–T26 计数。
 - `experiments/observations.py` 保持原 65,536 输入全量对照结论（值相同/进位不同/日志不同/三项全开）。
 - `scripts/verify_all.sh` 离线复跑全部测试、CLI 与验收。
 - 独立评审脚本（评审方单独提供，本地 `docs/review/`，未随仓库提交）`recheck.py --check` 在固定 `f89bda4` 输入与当前工作区均 `flags=[]`；复测表与修复详情见 [REVIEW_FIXES.md](REVIEW_FIXES.md)。
@@ -185,19 +187,21 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **结构级调用图**：`python_structure.analyze_file` 提取全部函数（顶层/方法/嵌套/异步）、调用点与导入；builder 新增 structural-only 函数实体和语法调用操作。候选边 `certainty=candidate`、`verified=false`，记录 binding basis 与 `target_closure=open`；检索调用点返回它们并显示“绑定未核实”。固定 `f89bda4` 自分析得到 809 个函数实体和 3658 `CALLS` + 36 `MAY_CALL`（语义仍全 unknown）；42 道调用位置题的“哪里调用了 X”从 0/42 提升为 42/42（前五）且首条 42/42，直接符号前五 42/42。
 - **独立汇编与输入**：自动发现 `.s/.asm` 并送入汇编前端；没有 listing 时不造地址，用文件/函数/行/序号作键，adapter 按行与条件连接真实转移/调用上下文。
 - **验收自身**：T16 传播异常不再被吞；T19 校验真实文件行界、实体/操作/结论存在性、真实两倍集合与真实调用边，title 伪造或 9999 行不再通过。
+- **v0.3 第一批值/状态版本（vg-1）**：`asm_frontend` 追踪入口函数自身路径上的寄存器与私有定长栈槽，`assembly_adapter` 发布 `value_version`/`state_version`/`storage_location` 与 `DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT`；`valuegraph.py` 与检索新增值版本/原始访问/使用/来源/下游查询；T10（重开快照后寄存器与栈槽顺序重用、正反查）通过；T27（ARM64 O0 `sum` 栈槽 153 写、154/155 读、加法两个输入槽）与 T28（全写后 `movk` 保留高位 / `mov w` 清零高位 / 未初始化高位保持 unknown）通过；旧快照缺少 `value_versions` 返回未记录；合成 `wide_unknown` 与 T10 反例均有测试。
 
 **仍然保留的缺口与明确不声称**：
 
-- **T10**：寄存器/栈槽值版本仍只在汇编求值内部维护，未发布为独立图实体；T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证。T10 仍是唯一 `partial`。
+- **vg-1 的边界**：值/状态版本只覆盖入口函数自身符号路径的寄存器与私有定长栈槽；内联被调函数由各自入口另行记录；不含任意指针/堆对象/别名、重叠字节重组、对象生命周期复用、并发/原子/易变/设备访问、循环合流、异常出口与入口出口净变化。T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证；**T29–T34 明确未运行**。
+- **T27–T40 是独立扩展目标**：本轮 T27/T28 通过；T29–T40 在 `acceptance_v03` 中为 `not_run`，不计入通过数。T35–T39 的跨语言共同阅读 / 显式整数假设 / 新传播场景尚未实现；T40 的真实读者/模型成本实验未开展。
 - **语义覆盖仍不通用**：自分析 809 个函数仍全部 `unknown`；结构图只证明语法位置，不证明动态绑定、返回值或副作用。无注解的 9 个两倍函数仍不会被证明（弃答而非误报），尚无“假设参数为内置整数”模式。
 - **跨文件范围**：只精确处理显式 `from … import …`（含相对导入/别名）顶层函数；不处理 `import a; a.fn()`、星号/重导出、实例方法/动态分派、全局可变状态与循环导入。
 - **汇编范围**：支持样本相关子集与移位/扩展，但 `ror`、寄存器变量移位、预/后变址、FP/SIMD/原子/复杂内存等仍降级；独立文本无真实地址，无法代替反汇编器或目标执行。
 - **验证深度**：T16/T19 已加负对照，其余验收条目尚未逐项变异测试；无真实 LLM 的质量/成本或真人理解时间对照，`evaluation.md` 六组试验未开展；性能基准仅限当前小/中型工程。
 
-**唯一的 `partial`：T10（寄存器/栈槽值版本图）**
+**T10 的落地方式（原 `partial` 已关闭）**
 
-- 已实现：汇编前端在符号求值内部为每次寄存器/栈槽写入建立新值，按定义-使用传播，按守卫汇合；快照的每条操作带真实地址、指令文本、取值与说明，测试覆盖值流与路径。
-- 未实现：把寄存器/栈槽定义版本发布为独立图实体及显式使用边（即用户可在图上看到“同一寄存器两次装入 = 两个版本节点、各自使用点”）。因此 T10 不标通过；这是当前最明确的后续扩展点。
+- 合成的 `_reuse` ARM64 函数：`mov w0,#1; add w1,w0,#1; mov w0,#2; add w2,w0,#1; str w1,[sp]; str w2,[sp]; ldr w3,[sp]; add w0,w3,#0; ret`。x0 的两次无关装入得到不同值版本与状态版本，第 6/8 行只使用各自前一版本；栈槽两次写入得到不同内容版本与状态版本，第 11 行读取只消费第二状态，第一状态仍可通过 `VERSION_OF/CONTENT/STATE_IN` 查到。快照 JSON 重开后结果不变。
+- 图/查询节点与行为由 `tests/test_value_versions.py`、`acceptance._t10`、`acceptance_v03._t27/_t28` 覆盖。T10 的通过只说明该受限值/状态版本图的持久化与定位，不表示已实现通用内存/别名/状态模型（见上列边界）。
 
 **有意不声称的范围**（详见 `README.md` 与 `工程框架/08-实施与验收.md`）：
 
@@ -217,8 +221,10 @@ codeatlas/
   ir.py                  语言中立 IR（Span/Expr/Stmt/FunctionModel/ProgramModel）
   engine.py              路径敏感符号求值、调用内联、F02、证明缺口
   builder.py             快照构建（实体/关系/操作/结论/证据）
-  assembly_adapter.py    汇编结果 → 关系/结论/未知目标/跨入口调用
+  assembly_adapter.py    汇编结果 → 关系/结论/未知目标/跨入口调用/vg-1 值状态版本
   python_structure.py    Python 只读语法结构索引与候选调用解析
+  valuegraph.py          vg-1 值/状态版本与原始访问只读查询
+  acceptance_v03.py      T27–T40 扩展验收（T27/T28 通过，其余 not_run）
   structure_builder.py   数值等价、行为模式族、相似对、枢纽
   graphview.py           局部关系图（0-1 BFS、入口过滤、递归分量）
   labels.py              命名候选传播、冲突冻结、撤销恢复、证据校验

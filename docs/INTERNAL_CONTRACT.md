@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.2`
+- 分析器版本：`ca-2026.12.3`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.2",
+  "analysis_version": "ca-2026.12.3",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -220,6 +220,28 @@
 
 **哈希校验（第二阶段补充）**：`builds[].source_hash`/`object_hash` 是从实际文件重算的值；`manifest_source_hash`/`manifest_object_hash` 保存清单声明；`source_hash_matches`、`object_hash_matches`、`source_verified` 记录核对结果。只有 `source_verified=true` 才可携带源码签名并发布 `MAPS_TO`；失配发布 `asm-source-hash-mismatch` / `asm-object-hash-mismatch` 诊断，保留独立汇编分析。无 listing 的汇编操作 `address/address_hex` 为 `null`，操作 ID 使用文件/函数/行/序号键，不生成伪地址。
 
+### 2.3 可选扩展：vg-1 值/状态版本（v0.3 第一批）
+
+`snapshot.value_versions` 是可选块；旧快照没有该键，网关/检索必须报告 `status: "not_recorded"`，不得解释为零访问。已记录时：
+
+```jsonc
+"value_versions": {
+  "schema": "vg-1", "status": "recorded",
+  "counts": {"values": 661, "states": 734, "locations": 388,
+             "uses": 595, "defs": 422, "reads": 686, "writes": 382, "flows_to": 298},
+  "builds": [{"build_id": "arm64-o0", "architecture": "arm64", "optimization": "O0",
+              "function": "sum", "values": 7, "states": 8, "locations": 5}],
+  "note": "仅入口函数自身符号路径；未记录/未建模路径不发布，也不等于无访问。"
+}
+```
+
+- 实体 `kind: "storage_location"`：`id: "loc:asm:<build>:<fn>:reg:<canon>"` 或 `...:stack:<offset>:<size>`；字段 `space(register|stack)`、`register`、`offset`、`size`、`width`、`function_entity_id`、`build_id`。
+- 实体 `kind: "value_version"`：`id: "val:asm:<build>:<fn>:<token>"`（`token` 如 `v4`），`value_kind`（`entry|definition|partial_definition|memory_read|read_unknown|call_result|stored_value`）、`value`、`width`、`status`（`modeled|unknown`）、`segments`、`derived_from`、`defined_by_operation/line`、`guards`。`segments` 为 `[{start,end,source,role}]` 的位段覆盖：`source` 是定义值 token、`"zero"` 或 `"unknown"`，`role` 标明 `definition/zero_extend/preserved/entry/memory/uninitialized`。
+- 实体 `kind: "state_version"`：`id: "state:asm:<build>:<fn>:<token>"`（`s4`），`location_id`、`version`（同一位置递增）、`state_kind(entry|write)`、`content_value_id/content_token`（可空）、`status`、`defined_by_operation/line`、`guards`。
+- 关系：`DEFINES`(op→value)、`USES`(op→value，`qualifiers.input_slot` 按读取顺序，两个槽分别成边)、`FLOWS_TO`(value→value，`qualifiers.via/segments`)、`READS`(op→location，`qualifiers.state/value/bits`)、`WRITES`(op→location，`qualifiers.state_in/state_out/value/bits`)、`STATE_IN`(op→state)、`STATE_OUT`(op→state)、`VERSION_OF`(state→location)、`CONTENT`(state→value)。`scope` 至少带 `entry/build_id`，读写在 `guards` 下条件成立；`certainty` 为 `proved/conditional/unknown`。
+- 覆盖限制：只发布入口函数自身符号路径上的寄存器与私有定长栈槽；内联被调函数由各自入口记录。无任意指针/堆对象/别名/重叠字节/生命周期/并发/原子/设备/循环合流/异常出口/入口出口净变化。
+- 查询：`codeatlas.valuegraph.trace_value(snapshot, token_or_id, build_id=, function=, direction=)`、`trace_location(...)`、`function_value_graph(...)`、`extension_status(snapshot)`；`search_snapshot` 的 `value_versions` 意图识别“逻辑摘要 / 原始访问 / 值版本 / 使用了 vN / 来源 / 下游”，返回 `kind` 为 `value_version|state_version|storage_location|operation|function` 的结果并带 `token/segments/operation_id` 等扩展字段。
+
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）
 
 `analyze_program(model, entry=None, bindings=None, collect_... )` 留给核心实现；外部只依赖其生成的 `AnalysisResult` 再经快照构建器转成上节形状。
@@ -394,7 +416,7 @@ class OpenAICompatibleProvider(Provider)
 - `GET /api/tasks?snapshot_id=` → `{tasks}`；`POST /api/tasks/plan` `{mode?: "health"|"all"}` → `{tasks, created}`，幂等（同快照+同 cache key 不重复创建）；`POST /api/tasks/{id}/run` → `{task, annotation?, validation, llm}`；`POST /api/tasks/run` `{max?: 3}` → `{tasks, results, llm}`；`POST /api/tasks/{id}/dismiss` → `{task}`。
 - `GET /api/settings/llm` → `{provider, model, available_providers, remote_configured, budget}`；`POST /api/settings/llm` `{provider, model?, budget?}` → 同形。远程不可用而选择 `openai` 时返回 422。
 - `GET /api/observations?snapshot_id=` → `{observations}`；`POST /api/observations` `{run_id?, build_id, entry, target_name?, inputs?, events?:[], note?}` → 写入演示/手工运行记录；`DELETE /api/observations/{id}` 删除自己添加的记录。
-- `GET /api/acceptance?snapshot_id=` → `{items:[{id:"T01", title, group, status:"pass"|"partial"|"fail", evidence, detail}], passed, partial, failed, total}`。可由验收模块基于实时快照/批注计算，并在响应头 `X-CodeAtlas-Acceptance` 写计数。
+- `GET /api/acceptance?snapshot_id=` → `{items:[{id:"T01", title, group, status:"pass"|"partial"|"fail", evidence, detail}], passed, partial, failed, total, extended}`。`items/passed/...` 只计 T01–T26；`extended` 为 v0.3 的 T27–T40 独立矩阵，状态取 `pass|partial|fail|not_run`，`not_run` 不计入通过数。可由验收模块基于实时快照/批注计算，并在响应头 `X-CodeAtlas-Acceptance` 写计数。
 - `GET /api/activity?limit=30` → `{activity:[{id, at, kind, title, detail, snapshot_id}]}`。
 - 静态资源：`GET /` 返回 `web/dist/index.html`；`GET /assets/*` 返回构建产物；未知非 `/api/` 路径回退到 `index.html`；`/api/*` 未匹配返回 JSON 404。支持 `--port`，测试可传 `port=0` 由 `ThreadingHTTPServer` 选端口。
 

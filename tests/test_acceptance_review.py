@@ -221,19 +221,18 @@ class AcceptanceReviewTests(unittest.TestCase):
         self.assertIn("examples/dispatch.py", result.get("detail", ""))
 
     # --------------------------------------------------------- whole matrix
-    def test_real_snapshot_acceptance_matrix_is_25_pass_1_partial_0_fail(self):
+    def test_real_snapshot_acceptance_matrix_is_26_pass_0_partial_0_fail(self):
         acc = self.acceptance
         items = acc.get("items") or []
         self.assertEqual(acc.get("total"), 26)
         self.assertEqual(len(items), 26)
         self.assertEqual(sorted(item["id"] for item in items),
                          ["T%02d" % number for number in range(1, 27)])
-        self.assertEqual(acc.get("passed"), 25)
-        self.assertEqual(acc.get("partial"), 1)
+        self.assertEqual(acc.get("passed"), 26)
+        self.assertEqual(acc.get("partial"), 0)
         self.assertEqual(acc.get("failed"), 0)
-        partial = [item["id"] for item in items if item.get("status") == "partial"]
-        self.assertEqual(partial, ["T10"])
         statuses = {item["id"]: item.get("status") for item in items}
+        self.assertEqual(statuses.get("T10"), "pass")
         self.assertEqual(statuses.get("T16"), "pass")
         self.assertEqual(statuses.get("T19"), "pass")
         for item in items:

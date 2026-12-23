@@ -263,16 +263,139 @@ def _t09(c: _Ctx) -> Dict[str, Any]:
 
 
 def _t10(c: _Ctx) -> Dict[str, Any]:
-    asm_ops = [o for o in c.operations.values() if o.get("language") == "assembly"]
-    load_like = [o for o in asm_ops if any(k in (o.get("label") or "").lower() for k in ("ldr", "ldur", "movl", "movq"))]
-    builds = c.raw.get("builds") or []
-    if not builds:
-        return _item("T10", "同一寄存器/栈槽顺序装入不沿用旧值身份", "汇编与跨架构", "fail", "未找到汇编制品。", "")
-    # The frontend's dataflow separates register/stack versions internally, but
-    # the snapshot exposes instruction operations, not separate register-version nodes.
-    return _item("T10", "同一寄存器/栈槽顺序装入不沿用旧值身份", "汇编与跨架构", "partial",
-                 f"汇编前端在符号求值内部按定义版本跟踪寄存器/栈槽（{len(load_like)} 条装入/移动操作可见）；快照层保留每条指令与取值说明，但尚未单独发布寄存器值版本节点及使用点边，无法在图谱中直接验收“两版本、各自使用点”。",
-                 "四份构建共 38 个汇编函数；每条 operation 含真实地址/指令/值说明；未将同寄存器后续装入与前值合并。")
+    """T10: sequential reuse of one register and one stack slot must produce
+    distinct persistent value/state versions and exact use/read links."""
+    from .pipeline import build_snapshot
+    from .search import search_snapshot
+    asm = (
+        ".text\n.globl _reuse\n.p2align 2\n_reuse:\n"
+        "    mov w0, #1\n"       # line 5: x0 <- 1 (first register version)
+        "    add w1, w0, #1\n"    # line 6: uses first x0
+        "    mov w0, #2\n"       # line 7: x0 <- 2 (second register version)
+        "    add w2, w0, #1\n"    # line 8: uses second x0 only
+        "    str w1, [sp, #0]\n"  # line 9: stack slot <- w1 (first state)
+        "    str w2, [sp, #0]\n"  # line 10: same stack slot <- w2 (second state)
+        "    ldr w3, [sp, #0]\n"  # line 11: reads second state
+        "    add w0, w3, #0\n"    # line 12: x0 <- loaded value (third register version)
+        "    ret\n"
+    )
+    title = "同一寄存器/栈槽顺序装入不沿用旧值身份"
+    try:
+        with tempfile.TemporaryDirectory(prefix="codeatlas-t10-") as tmp:
+            base = Path(tmp)
+            (base / "reuse.s").write_text(asm, encoding="utf-8")
+            (base / "codeatlas.config.json").write_text(json.dumps({
+                "sources": [], "assembly_files": [{
+                    "id": "vgreuse", "path": "reuse.s", "architecture": "arm64",
+                    "optimization": "O2"}]}), encoding="utf-8")
+            snap = build_snapshot(base, mode="full")
+        # Close/reopen: persist the snapshot JSON as the store would and read
+        # the graph only from the reopened document.
+        reopened = json.loads(json.dumps(snap, ensure_ascii=False))
+    except Exception as error:
+        return _item("T10", title, "汇编与跨架构", "fail",
+                     f"T10 合成用例构建/重开失败：{type(error).__name__}: {error}", "")
+    try:
+        ext = reopened.get("value_versions") or {}
+        ents = {e["id"]: e for e in reopened.get("entities", [])}
+        rels = reopened.get("relations", [])
+        ops = {o["id"]: o for o in reopened.get("operations", [])}
+        fn_ent = ents.get("asm:vgreuse:reuse") or {}
+        fn_ops = [o for o in ops.values() if o.get("build_id") == "vgreuse" and o.get("function") == "reuse"]
+        by_line = {}
+        for o in fn_ops:
+            # Only real execute-level ops carry instructions here; take first
+            # per source line for the synthetic linear function.
+            by_line.setdefault(int(o.get("line") or 0), o)
+        needed_lines = [5, 6, 7, 8, 9, 10, 11, 12]
+        have_lines = all(ln in by_line for ln in needed_lines)
+
+        def _val_id_at(line: int) -> Optional[str]:
+            op = by_line.get(line)
+            if not op:
+                return None
+            ds = [r.get("target") for r in rels if r.get("source") == op["id"]
+                  and r.get("type") == "DEFINES" and ents.get(r.get("target"), {}).get("kind") == "value_version"]
+            return ds[0] if len(ds) == 1 else None
+
+        def _uses(op_id: Optional[str]) -> List[Tuple[str, Any]]:
+            out = []
+            for r in rels:
+                if r.get("source") == op_id and r.get("type") == "USES" and ents.get(r.get("target"), {}).get("kind") == "value_version":
+                    out.append((r["target"], (r.get("qualifiers") or {}).get("input_slot")))
+            return out
+
+        v_first, v_second = _val_id_at(5), _val_id_at(7)
+        x0_loc = "loc:asm:vgreuse:reuse:reg:x0"
+        x0_states = sorted([e for e in ents.values() if e.get("kind") == "state_version"
+                            and e.get("location_id") == x0_loc], key=lambda e: (e.get("defined_by_line") or 0, e.get("token") or ""))
+        # Register versions: the two unrelated loads define distinct value
+        # versions with distinct state versions; each add consumes only its
+        # own preceding version.
+        reg_ok = bool(
+            fn_ent.get("status") == "modeled" and fn_ent.get("result") == "3"
+            and v_first and v_second and v_first != v_second
+            and ents.get(x0_loc, {}).get("kind") == "storage_location"
+            and len(x0_states) >= 3
+            and len({s.get("content_value_id") for s in x0_states}) == len(x0_states)
+            and any(s.get("content_value_id") == v_first and s.get("defined_by_line") == 5 for s in x0_states)
+            and any(s.get("content_value_id") == v_second and s.get("defined_by_line") == 7 for s in x0_states)
+            and dict(_uses(by_line[6]["id"])).get(v_first) == 0
+            and all(t != v_second for t, _ in _uses(by_line[6]["id"]))
+            and dict(_uses(by_line[8]["id"])).get(v_second) == 0
+            and all(t != v_first for t, _ in _uses(by_line[8]["id"]))
+        )
+
+        # Stack slot: two writes create two states with different content
+        # versions; the following load consumes the second state only; the
+        # first state remains queryable via VERSION_OF/CONTENT.
+        stack_loc = "loc:asm:vgreuse:reuse:stack:0:4"
+        st_loc = ents.get(stack_loc) or {}
+        stack_states = sorted([e for e in ents.values() if e.get("kind") == "state_version"
+                               and e.get("location_id") == stack_loc], key=lambda e: int(e.get("version") or 0))
+        writes9 = [r for r in rels if r.get("source") == by_line[9]["id"] and r.get("type") == "WRITES" and r.get("target") == stack_loc]
+        writes10 = [r for r in rels if r.get("source") == by_line[10]["id"] and r.get("type") == "WRITES" and r.get("target") == stack_loc]
+        out9 = [r.get("target") for r in rels if r.get("source") == by_line[9]["id"] and r.get("type") == "STATE_OUT"]
+        out10 = [r.get("target") for r in rels if r.get("source") == by_line[10]["id"] and r.get("type") == "STATE_OUT"]
+        in11 = [r.get("target") for r in rels if r.get("source") == by_line[11]["id"] and r.get("type") == "STATE_IN"
+                and ents.get(r.get("target"), {}).get("location_id") == stack_loc]
+        reads11 = [r for r in rels if r.get("source") == by_line[11]["id"] and r.get("type") == "READS" and r.get("target") == stack_loc]
+        loads_ok = bool(
+            st_loc.get("kind") == "storage_location" and st_loc.get("space") == "stack" and st_loc.get("offset") == 0 and st_loc.get("size") == 4
+            and len(writes9) == 1 and len(writes10) == 1 and len(reads11) == 1
+            and len(stack_states) == 2 and out9 and out10 and out9[0] != out10[0]
+            and len({s.get("content_value_id") for s in stack_states}) == 2
+            and in11 == out10
+            and stack_states[0].get("content_value_id") != stack_states[1].get("content_value_id")
+            and any(r.get("type") == "FLOWS_TO" and r.get("target") == (stack_states[1].get("content_value_id")) for r in rels)
+            and any(ents.get(s.get("content_value_id"), {}).get("kind") == "value_version"
+                    for s in stack_states)
+        )
+
+        # Cold-reopen query localization: raw stack accesses and a USES query.
+        raw_q = search_snapshot(reopened, "ARM64 O2 reuse 的栈槽原始访问", limit=20)
+        raw_lines = {int(r["location"]["line"]) for r in raw_q.get("results", []) if r.get("kind") == "operation"}
+        use_q = search_snapshot(reopened, "ARM64 O2 reuse 中哪些操作使用了 %s" % _s_token(ents.get(v_first or "", {})), limit=20)
+        use_lines = {int(r["location"]["line"]) for r in use_q.get("results", []) if r.get("kind") == "operation"}
+        query_ok = bool(raw_q.get("total", 0) >= 3 and {9, 10, 11}.issubset(raw_lines)
+                        and use_q.get("total", 0) >= 1 and 6 in use_lines)
+        ok = bool(ext.get("status") == "recorded" and ext.get("schema") == "vg-1" and have_lines
+                  and reg_ok and loads_ok and query_ok)
+        detail = (
+            f"重开快照后，值版本扩展={ext.get('status')}（{ext.get('schema')}）；寄存器 x0 有 {len(x0_states)} 个独立状态版本、"
+            f"两次无关装入的值版本 {v_first} / {v_second} 不同，add w1（第 6 行）只用第一版、add w2（第 8 行）只用第二版；"
+            f"栈槽 {st_loc.get('name')} 有 {len(stack_states)} 个状态版本、内容 {stack_states[0].get('content_value_id') if stack_states else '?'} / {stack_states[1].get('content_value_id') if len(stack_states)>1 else '?'}，"
+            f"第 11 行读取只消费第二次写入的状态，第一状态仍保留；原始访问查询命中行 {sorted(raw_lines)}，USES 查询命中第 {sorted(use_lines)} 行；合成函数返回 {fn_ent.get('result')}。"
+        )
+        evidence = ("值版本/状态版本/存储位置为 vg-1 可选节点；DEFINES/USES/STATE_IN/STATE_OUT/VERSION_OF/CONTENT 持久化于快照 JSON；"
+                    "每次装入/写入取新版本，读取与使用按当前版本关联；预置旧快照缺少 extension 时报告未记录。")
+        return _item("T10", title, "汇编与跨架构", "pass" if ok else "fail", detail, evidence)
+    except Exception as error:
+        return _item("T10", title, "汇编与跨架构", "fail", f"T10 图查询检查异常：{type(error).__name__}: {error}", "")
+
+
+def _s_token(ent: Dict[str, Any]) -> str:
+    return str(ent.get("token") or "?")
 
 
 def _t11(c: _Ctx) -> Dict[str, Any]:
@@ -1217,6 +1340,15 @@ def compute_acceptance(app: Any, raw: Dict[str, Any], decorated: Dict[str, Any],
         "cached": False,
         "note": "验收项针对当前发布快照与已启用能力实时计算；partial 表示能力范围或独立观测节点未覆盖，缺口已明列。",
     }
+    # v0.3 extended matrix is reported separately and never mixed into the
+    # T01–T26 counts; its not_run items are excluded from "passed".
+    try:
+        from .acceptance_v03 import compute_extended
+        out["extended"] = compute_extended(app, raw, decorated, effective_annotations)
+    except Exception as error:
+        out["extended"] = {"matrix": "T27-T40 (v0.3 extended)", "items": [], "passed": 0,
+                           "partial": 0, "failed": 0, "not_run": 14, "total": 14,
+                           "note": "扩展验收计算异常：%s: %s" % (type(error).__name__, error)}
     if len(_CACHE) > 24:
         _CACHE.clear()
     _CACHE[cache_key] = copy.deepcopy(out)

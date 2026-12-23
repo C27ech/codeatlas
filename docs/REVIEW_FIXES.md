@@ -65,3 +65,13 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 7. **验收仍不是完整正确性证明**：T16/T19 的负对照已通过，但本轮只针对评审展示的替身故障加固；其余 24 项没有逐一做同类变异测试，验收结果也不能替代独立盲测。
 8. **真实效果没有测量**：未运行任何真实 LLM、没有真人理解时间或 token 成本对照。`docs/review/evaluation.md` 的六组试验/目标仍是待做实验；本轮没有任何“降低 25% 时间/30% 成本”的结论。
 9. **性能**：当前 21 个源文件的构建约 3 秒，独立复测一次约 26 秒；未对大型仓库做规模/内存基准，结构调用图会随调用点数线性增长。
+
+## 5. v0.3 第一批实施（vg-1 值/状态版本；接续 534002f）
+
+> 上一节第 1–4 节保留为 534002f 的评审修复记录；以下为本轮按 `工程框架/11-评审回归与交付顺序.md` 第 2 步与第 1 步接口兼容要求继续实施的结果。`工程框架/` 的 v0.3 设计文档由另一侧补充，作为设计规范提交；`docs/review/` 仍为本地评审材料，不随仓库上传。
+
+- **新增可选扩展 `value_versions`（schema `vg-1`）**：快照新增 `storage_location`、`value_version`、`state_version` 实体，以及 `DEFINES / USES / FLOWS_TO / READS / WRITES / VERSION_OF / CONTENT / STATE_IN / STATE_OUT` 关系；`snapshot.value_versions` 声明 `recorded` / `not_recorded`、计数与按构建/函数明细。旧快照或纯 Python 快照缺少该块时查询返回“未记录”，不当作零访问；快照协议仍为 v1，新增字段为可选扩展。
+- **实现范围**：入口函数自身的寄存器与私有定长栈槽；每次寄存器/栈槽写入、内存装入结果、调用结果产生独立值版本与状态版本；寄存器/栈槽写入与读取逐次连接；`movk` 保留高位（来源为原值版本）、`mov w`/x86 32 位写清零高位（来源 `zero`）、未初始化高位保持 `unknown`；`FLOWS_TO` 记录数据来源；`STATE_IN/STATE_OUT/CONTENT/VERSION_OF` 记录状态版本链。
+- **查询与验收**：`valuegraph.py` 提供 `trace_value` / `trace_location` / `function_value_graph`；`search_snapshot` 新识别“逻辑摘要 / 原始访问 / 值版本 / 使用了 vN / 来源 / 下游”问法。核心矩阵 **T10 已通过**（26 通过 / 0 部分 / 0 未通过）；v0.3 扩展新增 `acceptance_v03.py`，**T27、T28 通过**，T29–T40 明确 `not_run`（**2 通过 / 0 部分 / 0 失败 / 12 未运行**，不计入 26 项，不计作通过）。`/api/acceptance` 以独立 `extended` 字段返回。
+- **测试**：新增 `tests/test_value_versions.py` 7 项；自动化测试 **303 → 310 项**，全部通过。原始 11 项 independent `recheck.py --check` 在固定 `f89bda4` 输入上仍为 `flags=[]`。快照示例 JSON 约 6.6 MB、构建约 0.2 秒；完整测试约 43 秒；本轮未做大型工程性能优化。
+- **仍未完成（详见 `docs/ACCEPTANCE.md` 的扩展矩阵）**：T29–T34（对象/别名/重叠字节/生命周期/合流/并发与事件）、T35–T37（跨语言共同主题、显式整数假设、改写同义集）、T38–T39（新版本与命名传播/调度联动）、T40（真人/真实模型成本试验）均未实施或未实测；vg-1 仅限入口函数符号路径，不含内联被调函数的跨调用版本、任意指针/堆、循环合流与入口出口净变化。本轮通过只关闭 T10 与 T27/T28，不代表 v0.3 全目标完成。

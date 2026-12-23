@@ -20,6 +20,8 @@ import ast
 import re
 import threading
 from collections import OrderedDict
+
+from . import valuegraph as _valuegraph
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 __all__ = ["search_snapshot", "parse_query"]
@@ -27,6 +29,8 @@ __all__ = ["search_snapshot", "parse_query"]
 SCHEMA_VERSION = 1
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 500
+VALUE_CUES = ("值版本", "值流", "逻辑摘要", "原始访问", "数据流", "value version", "value versions",
+              "value flow", "dataflow", "vg-1", "状态版本")
 
 # ---------------------------------------------------------------------------
 # 词表与规范常量
@@ -2926,6 +2930,12 @@ def _build_plan(index: "_Index", query: str, filters: Any) -> Dict[str, Any]:
         if callers_ctx:
             intent = "callers"
             params = {"target": callers_ctx["target"]}
+    # v0.3 可选扩展：值/状态版本、数据流与原始访问（只在有明确线索或值版本 token 时进入）
+    if not intent and (any(cue in low for cue in VALUE_CUES)
+                       or re.search(r"(?<![A-Za-z0-9_])[vs]\d+(?![A-Za-z0-9_])", low)):
+        intent = "value_versions"
+        semantic = False
+        params = {}
     # 字段写入/读取/降低
     field_ctx = None
     if not intent:
@@ -3055,6 +3065,7 @@ def _explain_plan(index: "_Index", plan: Dict[str, Any]) -> str:
     labels = {
         "empty": "空查询", "exact": "精确原文/词项与候选别名检索", "location": "文件位置定位",
         "callers": "调用点检索", "path": "经中间函数到目标的入口路径检索",
+        "value_versions": "值/状态版本、数据流与原始访问检索（vg-1 可选扩展）",
         "field_writes": "字段写入点检索", "field_reads": "字段读取点检索",
         "strict_decrease": "字段严格下降写回点检索", "returns_zero": "正常返回零的行为筛选",
         "zero_return_external": "正常返回零且仍可能调用外部函数的联合筛选",
@@ -4987,6 +4998,318 @@ def _edge_hits(index: "_Index", edge: Dict[str, Any], target: str, target_ids: S
     if edge.get("entity_id") and edge["entity_id"] in target_ids:
         return True
     return _s(edge.get("name")).casefold() == _s(target).casefold()
+
+
+def _run_value_versions(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
+    """Value/state version, dataflow and raw access queries over the vg-1 extension.
+
+    Missing extension on an old snapshot is reported as ``not_recorded`` and is
+    never treated as zero accesses.
+    """
+    info = _valuegraph.extension_status(index.snapshot)
+    if info.get("status") != "recorded":
+        return ("当前快照未记录值/状态版本扩展（%s）：%s" % (info.get("status"), info.get("note") or ""),
+                "旧协议快照保持可读；未记录不是零次读写。需重建快照后才可查询值版本。")
+    F = plan.get("F") or {}
+    query = str(plan.get("query") or "")
+    low = query.casefold()
+    cleaned = str(plan.get("cleaned") or query)
+    allowed_builds = []
+    for b in index.builds:
+        if _build_matches({"build_id": _s(b.get("id")), "architecture": _norm_arch(b.get("architecture")),
+                           "optimization": _norm_opt(b.get("optimization"))}, F):
+            allowed_builds.append(_s(b.get("id")))
+    allowed_builds = set(x for x in allowed_builds if x)
+
+    def _scope_ok(ent: Dict[str, Any]) -> bool:
+        if allowed_builds and _s(ent.get("build_id")) not in allowed_builds:
+            return False
+        entry_f = set(l.strip() for l in (F.get("entry") or []) if l)
+        if entry_f and _s(ent.get("function")) not in entry_f:
+            return False
+        return True
+
+    func_names = []
+    for nm in _known_names_in_order(index, cleaned):
+        if nm in index._funcs_by_name and nm not in func_names:
+            func_names.append(nm)
+    # If the query didn't name a function, allow F.entry as function scope.
+    if not func_names and F.get("entry"):
+        func_names = [x for x in F["entry"] if x in index._funcs_by_name]
+    function_filter = set(func_names) if func_names else None
+
+    def _f_ok(ent: Dict[str, Any]) -> bool:
+        if not _scope_ok(ent):
+            return False
+        if function_filter is not None and _s(ent.get("function")) not in function_filter:
+            return False
+        return True
+
+    tokens = [m.group(1).lower() for m in re.finditer(r"(?<![A-Za-z0-9_])([vs]\d+)(?![A-Za-z0-9_])", query, re.I)]
+    value_tokens = [t for t in tokens if t.startswith("v")]
+    state_tokens = [t for t in tokens if t.startswith("s")]
+    access_mode = any(k in low for k in ("原始访问", "访问", "读写", "access", "reads", "writes"))
+    summary_mode = any(k in low for k in ("逻辑摘要", "摘要", "summary"))
+    use_mode = any(k in low for k in ("使用", "uses", "used by", "输入槽", "流入"))
+    source_mode = any(k in low for k in ("来源", "来自", "上游", "定义", "source", "origin", "upstream", "defines"))
+    downstream_mode = any(k in low for k in ("下游", "流向", "消费者", "downstream", "consumers"))
+    space = "stack" if any(k in low for k in ("栈槽", "stack")) else (
+        "register" if any(k in low for k in ("寄存器", "register")) else None)
+
+    entities = index.entity_by_id
+    rels = index.relations
+    rel_out: Dict[str, List[Dict[str, Any]]] = {}
+    rel_in: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rels:
+        rel_out.setdefault(_s(r.get("source")), []).append(r)
+        rel_in.setdefault(_s(r.get("target")), []).append(r)
+    vg_rels = {t for t in ("DEFINES", "USES", "FLOWS_TO", "READS", "WRITES", "VERSION_OF",
+                           "CONTENT", "STATE_IN", "STATE_OUT")}
+
+    def _strength(ent: Dict[str, Any]) -> str:
+        if _s(ent.get("status")) == "unknown":
+            return "unknown"
+        return "conditional" if (ent.get("guards") or (ent.get("qualifiers") or {}).get("guards")) else "proved"
+
+    def _ent_result(ent: Dict[str, Any], directness: float) -> None:
+        eid = _s(ent.get("id"))
+        kind = _s(ent.get("kind"))
+        loc = index.entity_location(ent)
+        st = _strength(ent)
+        if kind == "value_version":
+            segs = ent.get("segments") or []
+            behavior = "值版本 %s = %s（%d 位，%s）；来源 %s" % (
+                ent.get("token"), ent.get("value"), int(ent.get("width") or 0),
+                ent.get("value_kind") or "value",
+                _s(ent.get("value_kind")) + ("，段来源 " + "、".join(
+                    "%s..%s←%s" % (sg.get("start"), sg.get("end"), sg.get("source")) for sg in segs[:8])
+                    if segs else ""))
+            extra = {"token": ent.get("token"), "value": ent.get("value"), "value_kind": ent.get("value_kind"),
+                     "segments": segs, "width": ent.get("width"), "function": ent.get("function"),
+                     "build_id": ent.get("build_id"), "operation_id": ent.get("defined_by_operation")}
+            tags = ["value_version", "value_graph"] + ["syntactic_fact"]
+        elif kind == "state_version":
+            behavior = "状态版本 %s#%s（%s，位置 %s）：%s" % (
+                ent.get("location_key"), ent.get("version"), ent.get("state_kind"),
+                ent.get("location_id"), ("内容来自值版本 %s" % ent.get("content_token"))
+                if ent.get("content_token") else "内容未知")
+            extra = {"token": ent.get("token"), "state_kind": ent.get("state_kind"),
+                     "location_id": ent.get("location_id"), "content_token": ent.get("content_token"),
+                     "content_value_id": ent.get("content_value_id"), "function": ent.get("function"),
+                     "build_id": ent.get("build_id"), "operation_id": ent.get("defined_by_operation")}
+            tags = ["state_version", "value_graph", "syntactic_fact"]
+        elif kind == "storage_location":
+            behavior = "存储位置 %s（%s；%s 位）：%s" % (
+                ent.get("name"), ent.get("space"), ent.get("width"), ent.get("summary"))
+            extra = {"space": ent.get("space"), "register": ent.get("register"),
+                     "offset": ent.get("offset"), "size": ent.get("size"), "width": ent.get("width"),
+                     "function": ent.get("function"), "build_id": ent.get("build_id")}
+            tags = ["storage_location", "value_graph", "syntactic_fact"]
+        else:  # function summary
+            behavior = "%s：%s（%s）" % (ent.get("name"), ent.get("summary") or "", ent.get("status"))
+            extra = {"function": ent.get("name"), "build_id": ent.get("build_id"),
+                     "status": ent.get("status"), "result": ent.get("result")}
+            tags = ["function", "value_graph", "summary"]
+        gaps = []
+        if st == "unknown":
+            gaps.append("该值/状态含未建模或未初始化的位，不能当作已知常量或已证来源")
+        if ent.get("guards"):
+            gaps.append("仅在 guards 条件下成立：" + "；".join(str(g) for g in (ent.get("guards") or [])[:6]))
+        result = _make_result(
+            rid="res:vg:%s" % eid, kind=kind, entity_id=eid,
+            title=_s(ent.get("name")) or _s(ent.get("token")) or eid,
+            original_name=_s(ent.get("name")) or eid, location=loc,
+            behavior=behavior, strength=st,
+            strength_label=("已记录" if st == "proved" else STRENGTH_LABELS.get(st, st)),
+            evidence=[{"kind": "entity", "ref": eid, "label": behavior[:120], "location": loc}],
+            gaps=gaps, tags=tags, matched_by=["value_graph"], reason="vg-1 值/状态版本扩展记录。",
+            score=float(directness), **extra,
+        )
+        bmeta = []
+        bid = _s(ent.get("build_id"))
+        bobj = index.build_by_id.get(bid) or {}
+        if bid:
+            bmeta.append({"build_id": bid, "architecture": _norm_arch(ent.get("architecture") or bobj.get("architecture")),
+                          "optimization": _norm_opt(ent.get("optimization") or bobj.get("optimization"))})
+        meta = {"entries": [eid, _s(ent.get("function"))], "entity_kind": kind,
+                "entity_kinds": [kind], "languages": ["assembly"],
+                "conditions": list(ent.get("guards") or []),
+                "builds": bmeta, "paths": [p for p in [ent.get("path")] if p]}
+        resp.add(rid="res:vg:%s" % eid, result=result, tier=st, directness=directness,
+                 binding=1.0, complete=1.0, path_len=0.0, group=None, meta=meta)
+
+    def _op_result(op: Dict[str, Any], rels_hit: List[Dict[str, Any]], directness: float) -> None:
+        oid = _s(op.get("id"))
+        owner = entities.get(_s(op.get("entity_id"))) or {}
+        loc = index.op_location(op)
+        certs = [_s(r.get("certainty")) for r in rels_hit]
+        st = "unknown" if any(c == "unknown" for c in certs) else ("conditional" if any(c == "conditional" for c in certs) or any(r.get("condition") for r in rels_hit) else "proved")
+        bits = []
+        for r in rels_hit:
+            q = r.get("qualifiers") or {}
+            if r.get("type") in ("USES", "DEFINES"):
+                bits.append("%s %s%s" % (r.get("type"), _s(r.get("target")).split(":")[-1],
+                                         ("（输入槽 %s）" % q.get("input_slot")) if q.get("input_slot") is not None else ""))
+            elif r.get("type") in ("READS", "WRITES"):
+                bits.append("%s %s（%s 位%s）" % (r.get("type"), _s(r.get("target")).split(":")[-1],
+                                                  q.get("bits"), ("，空间 " + str(q.get("space"))) if q.get("space") else ""))
+        behavior = "%s：%s；关联 %s" % (
+            _s(owner.get("name")) or _s(op.get("function")) or "?", _s(op.get("label")) or "操作",
+            "、".join(bits) or "原始操作")
+        rel_ids = [_s(r.get("id")) for r in rels_hit if r.get("id")]
+        result = _make_result(
+            rid="res:vgop:%s" % oid, kind="operation", operation_id=oid,
+            entity_id=_s(op.get("entity_id")) or None, title=_s(owner.get("name")) or _s(op.get("function")) or oid,
+            original_name=_s(owner.get("name")) or _s(op.get("function")) or oid, location=loc,
+            behavior=behavior + "；地址/行：" + ("0x%x" % op.get("address") if isinstance(op.get("address"), int) else str(op.get("address") or "无")),
+            strength=st, strength_label=("已记录" if st == "proved" else STRENGTH_LABELS.get(st, st)),
+            evidence=[{"kind": "operation", "ref": oid, "label": behavior[:120], "location": loc}] + [
+                {"kind": "relation", "ref": rid, "label": "vg 关系"} for rid in rel_ids],
+            gaps=(["该操作涉及未建模或未知状态；不能当作已证值"] if st == "unknown" else []),
+            tags=["operation", "value_graph"] + [t for t in ("access", "use", "define") if any(_s(r.get("type")) in (("READS", "WRITES") if t == "access" else ("USES",) if t == "use" else ("DEFINES",)) for r in rels_hit)],
+            matched_by=["value_graph"], reason="按 vg-1 关系定位到原始操作。",
+            score=float(directness), function=_s(owner.get("name")) or _s(op.get("function")),
+            build_id=(_s(op.get("build_id")) or (oid.split(":")[2] if oid.startswith("op:asm:") and len(oid.split(":")) > 3 else None)),
+            relation_types=sorted({_s(r.get("type")) for r in rels_hit}),
+            relation_ids=rel_ids,
+        )
+        opb = _s(op.get("build_id")) or _s((rels_hit[0].get("scope") or {}).get("build_id"))
+        bobj = index.build_by_id.get(opb) or {}
+        bmeta = ([{"build_id": opb, "architecture": _norm_arch(bobj.get("architecture")),
+                   "optimization": _norm_opt(bobj.get("optimization"))}] if opb else [])
+        meta = {"entries": [oid, _s(owner.get("name")), _s(op.get("function"))], "entity_kind": "operation",
+                "entity_kinds": ["operation"], "languages": ["assembly"],
+                "conditions": sorted({c for r in rels_hit for c in (r.get("condition") or [])}),
+                "builds": bmeta, "paths": [p for p in [loc.get("path")] if p]}
+        resp.add(rid="res:vgop:%s" % oid, result=result, tier=st, directness=directness,
+                 binding=1.0, complete=1.0, path_len=0.0, group=None, meta=meta)
+
+    # Entity candidates in this scope.
+    v_ents = [e for e in index.entities if _s(e.get("kind")) == "value_version" and _f_ok(e)]
+    s_ents = [e for e in index.entities if _s(e.get("kind")) == "state_version" and _f_ok(e)]
+    l_ents = [e for e in index.entities if _s(e.get("kind")) == "storage_location" and _f_ok(e)]
+    f_ents = [e for e in index.func_entities if _s(e.get("build_id")) in allowed_builds
+              and (function_filter is None or _s(e.get("name")) in function_filter)
+              and (not F.get("entry") or _s(e.get("name")) in set(F["entry"]))]
+    if value_tokens:
+        v_ents = [e for e in v_ents if _s(e.get("token")).lower() in value_tokens]
+        s_ents = [e for e in s_ents if _s(e.get("content_token")).lower() in value_tokens]
+    if state_tokens:
+        s_ents = [e for e in s_ents if _s(e.get("token")).lower() in state_tokens]
+        v_ents = [e for e in v_ents if _s(e.get("token")).lower() in {_s(s.get("content_token")).lower() for s in s_ents}]
+
+    op_by_id = index.op_by_id
+    if summary_mode and not value_tokens and not state_tokens and not access_mode and not use_mode:
+        if not f_ents:
+            return ("未找到符合构建/函数范围的汇编函数（%s）。" % (query,),
+                    "值版本扩展只覆盖已记录函数；请检查构建约束或函数名，未找到不代表访问为零。")
+        for idx_e, ent in enumerate(f_ents):
+            _ent_result(ent, 100.0 - min(idx_e, 20) * 0.01)
+        explain = "值版本扩展：按构建/函数返回 %d 个函数的逻辑摘要；值版本与原始访问可继续查询。" % len(f_ents)
+        return explain, "摘要只说明当前 vg-1 记录范围；完整使用点请查询“值版本”“原始访问”或“使用了”。"
+
+    if access_mode or use_mode or source_mode or downstream_mode:
+        picked_entities = v_ents + s_ents + l_ents
+        if not picked_entities and not l_ents and (value_tokens or state_tokens):
+            return ("未在指定范围找到值/状态版本 %s。" % "、".join(tokens or ["?"]),
+                    "请确认构建与函数限定；同一 token 在不同函数/构建中编号独立。")
+        hit_rels: Dict[str, List[Dict[str, Any]]] = {}
+        target_ids = {_s(e.get("id")) for e in v_ents + s_ents}
+        loc_ids = {_s(e.get("id")) for e in l_ents if space is None or _s(e.get("space")) == space}
+        for r in rels:
+            rtype = _s(r.get("type"))
+            if rtype not in vg_rels:
+                continue
+            src, tgt = _s(r.get("source")), _s(r.get("target"))
+            if src not in op_by_id:
+                continue
+            if access_mode:
+                if rtype in ("READS", "WRITES") and tgt in loc_ids:
+                    hit_rels.setdefault(src, []).append(r)
+                continue
+            if rtype in ("USES", "DEFINES", "STATE_IN", "STATE_OUT"):
+                if tgt not in target_ids and tgt not in loc_ids:
+                    continue
+                if rtype == "STATE_IN" and not state_tokens and not value_tokens and not summary_mode and not use_mode:
+                    # only include state relations when target is selected state entity
+                    if tgt not in {_s(e.get("id")) for e in s_ents}:
+                        continue
+                hit_rels.setdefault(src, []).append(r)
+            elif rtype == "FLOWS_TO":
+                if src in target_ids or tgt in target_ids:
+                    # Represent flow as two operation/value rows via entities; collected below.
+                    hit_rels.setdefault("flow:" + src + ":" + tgt, []).append(r)
+        if access_mode:
+            for op_id, rr in hit_rels.items():
+                if op_id.startswith("flow:"):
+                    continue
+                op = op_by_id.get(op_id)
+                if op is not None:
+                    _op_result(op, rr, 90.0 - min(int(op.get("line") or 0), 5000) * 0.001)
+        elif use_mode or source_mode or downstream_mode:
+            if value_tokens or state_tokens:
+                for ent in v_ents + s_ents:
+                    _ent_result(ent, 96.0)
+            for op_id, rr in hit_rels.items():
+                if op_id.startswith("flow:"):
+                    continue
+                op = op_by_id.get(op_id)
+                if op is None:
+                    continue
+                if use_mode and not any(_s(r.get("type")) in ("USES",) for r in rr):
+                    continue
+                if source_mode and not any(_s(r.get("type")) in ("DEFINES", "STATE_IN") for r in rr):
+                    continue
+                if downstream_mode and not any(_s(r.get("type")) in ("USES", "STATE_OUT") for r in rr):
+                    continue
+                _op_result(op, rr, 92.0 - min(int(op.get("line") or 0), 5000) * 0.001)
+            # Add upstream/downstream value entities via FLOWS_TO.
+            if (source_mode or downstream_mode) and target_ids:
+                frontier = set(target_ids)
+                seen = set(target_ids)
+                for _step in range(6):
+                    nxt = set()
+                    for r in rels:
+                        if _s(r.get("type")) != "FLOWS_TO":
+                            continue
+                        src, tgt = _s(r.get("source")), _s(r.get("target"))
+                        if source_mode and tgt in frontier and src not in seen:
+                            nxt.add(src)
+                        if downstream_mode and src in frontier and tgt not in seen:
+                            nxt.add(tgt)
+                    for eid in sorted(nxt):
+                        ent = entities.get(eid)
+                        if ent is not None:
+                            _ent_result(ent, 88.0)
+                    seen |= nxt
+                    frontier = nxt
+                    if not frontier:
+                        break
+        if resp._items:
+            return ("值版本扩展：按关系定位到 %d 条结果（%s）。" % (len(resp._items), query),
+                    "原始访问/使用/定义按 vg-1 关系返回；空项仅表示未记录，条件见 guards/qualifiers。")
+        return ("值版本扩展已记录，但在给定范围内没有匹配的%s。" % (
+            "原始访问" if access_mode else "使用/定义/值流关系"),
+            "请指定函数或构建（如“ARM64 O0 sum”）；同一 token 在不同函数中独立编号。")
+
+    # Default graph query: function summaries (if requested) plus values/states/locations.
+    if summary_mode:
+        for i, ent in enumerate(f_ents[:8]):
+            _ent_result(ent, 99.0)
+    v_ents.sort(key=lambda e: (int(e.get("defined_by_line") or 0) if e.get("defined_by_line") else 0,
+                               _s(e.get("build_id")), _s(e.get("token"))))
+    for i, ent in enumerate(v_ents):
+        _ent_result(ent, 95.0 - min(i, 300) * 0.001)
+    for i, ent in enumerate(s_ents):
+        _ent_result(ent, 93.0 - min(i, 300) * 0.001)
+    if not value_tokens and not state_tokens:
+        for i, ent in enumerate(l_ents):
+            _ent_result(ent, 91.0 - min(i, 300) * 0.001)
+    if not resp._items:
+        return ("未在指定范围找到值版本记录（%s）。" % query,
+                "vg-1 已记录；请指定函数名或构建限定；未找到不等于没有访问。")
+    return ("值版本扩展：返回 %d 条值/状态/存储记录（构建与函数按过滤条件）；可按“原始访问”“使用了 vN”“来源”继续追踪。" % len(resp._items),
+            "值版本、状态版本与存储位置是新增可选节点；旧快照缺少该扩展时报告未记录，按零访问解释被禁止。")
 
 
 def _run_callers(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
@@ -7290,6 +7613,8 @@ def search_snapshot(snapshot: Any, query: Any, limit: int = DEFAULT_LIMIT, filte
             explain, note = _run_location(index, plan, resp)
         elif intent == "callers":
             explain, note = _run_callers(index, plan, resp)
+        elif intent == "value_versions":
+            explain, note = _run_value_versions(index, plan, resp)
         elif intent == "path":
             explain, note = _run_path(index, plan, resp)
         elif intent in ("field_writes", "field_reads", "strict_decrease"):
