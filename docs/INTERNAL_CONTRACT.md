@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.6`
+- 分析器版本：`ca-2026.12.7`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.6",
+  "analysis_version": "ca-2026.12.7",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -290,6 +290,10 @@
 - `entry_exit`：入口状态到正常返回出口状态的净变化。`scope.comparison_basis="entry_exit"`；独立谓词 `entry_exit_strict_decrease` / `entry_exit_non_increasing`，`scope` 含 `entry_value`、`exit_value`、`entry_read_line`、`write_line`、`condition`（如 `入口值 > 0`、`d > 0`）与 `entry_exit_kind="normal_return"`。仅当函数无分支/异常、该字段首事件为 epoch=0 的入口读、末次字段写是该 F02 写、且写后无未知调用时发布；写后另有写入、入口先写、分支、写后未知调用均不发布。仅支持单一已知字段、普通整数、单一路径正常返回。
 - T32 见证：入口 10、回调可能改为 1、d=2、写回 8——历史下降 2、入口→出口净下降 2；写回前若为 1 则本次写入上升 7，故事实上不发布 `pre_store_value` 严格下降。
 - `codeatlas.temporal` API：`canonical_basis`、`claim_basis`、`claims_by_basis(snapshot, function=, field_entity=, basis=)`、`pre_write_claims`、`entry_exit_claims`、`temporal_metadata`。返回分组按 canonical basis；filter basis 接受设计别名 `pre_write`。旧 claim 无 `comparison_basis` 时仅 `strict_decrease`/`non_increasing` 视为 `pre_store_value`。批量读取入口出口时不会把它混入 `strict_decrease` 集合。
+- **版本与字段轨迹（temporal 审计修复）**：`snapshot.field_traces` 为 `{function_entity_id: [event]}`；事件含 `seq, kind("read"|"write"|"unknown"), caller, line, col, epoch, location, object_id, owner_type, field, read_seq, read_version, value, source_op`；write 另含 `old_value, new_value, pre_write_version, post_write_version` 与（若为 F02）`f02, pattern, comparison_basis, coverage, intervening_unknown, intervening_write, version_match, possible_alias_before, old_expr, new_expr`。`source_op` 精确指向对应 read/write operation ID。
+- **F02 版本校验**：`claim.scope` 增加 `location, object_id, read_seq, read_version, pre_write_version, post_write_version, version_match, possible_alias_before, source_op`；`entry_exit_*` claim 另含 `entry_read_version, entry_read_seq, final_read_version, pre_write_version, post_write_version, location, object_id, source_op`。仅当公式实际采用的字段 Val 版本等于写回前当前版本（同一对象身份）且无未知调用屏障，才发布 `pre_store_value/closed`；显式同字段写、复合赋值或别名写导致版本失配时，`strict_decrease`/`non_increasing` 降为 `captured_read/partial` 并记录 `intervening_write=true`，独立 `entry_exit` 仍可成立。写入键使用对象身份（`u=t` 共享相同 `object_id`；调用参数保留调用方对象身份），显示名才使用语法变量名；不同对象形参同类型视为可能别名，只阻断受影响的退出净变化，不给无条件结论。
+- **搜索绑定**：普通写操作结果只接收 `subject==operation_id`、entry/path 相容、精确 `predicate`、canonical `pre_store_value`（legacy 无 tag F02 等价 pre_store；`pre_write` 别名兼容）的结论；`entry_exit_*` 单独分类，绝不进入 strict_decrease/non_increase/lower_bound 集合，也不计入写前严格下降。字段/函数级聚合结论不得按字段名/ID/函数名/行号移植到某个写操作；规则兜底（f02 元数据）同样检查 basis、blocked 和精确 operation。`哪里写入 fuel` 中普通后续写入不继承另一写入的零下界/非增说明。
+- **T32 验收**：`acceptance_v03._t32` 缓存构建 20 个固定单字段程序（clean/hook/unused/fresh/hook_both/write_before/write_after/negative_after/set1/set8/set9/set1_unused/set1_fresh/aug/alias_mid/alias_after/inline_after/possible_alias/same_line/other_function），逐个核对 claims 的 subject/entry/predicate/coverage/basis、`field_traces` 版本与 source_op 绑定、搜索正例/负例与字段写入下界；并跑三种故意破坏对照（串换 subject、入口出口谓词改挂写前、删除覆盖写依赖及 version mismatch），全部必须被拒。分析版本 `ca-2026.12.7`。
 - 验收：扩展矩阵 T27–T40 当前 T27、T28、T32 通过（**3 通过 / 0 部分 / 0 失败 / 11 未运行**）；T32 检查 captured/unused/fresh/clean/extra_write/entry-write+分支六种构造、别名兼容与见证数值。`test_t32.py` 4 项为回归保护。
 
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）

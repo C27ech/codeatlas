@@ -171,6 +171,8 @@ class SnapshotBuilder:
         self.field_writes: Dict[str, set] = defaultdict(set)
         self.field_clues: Dict[str, List[str]] = defaultdict(list)
         self.f02_writes: List[Dict[str, Any]] = []
+        self.raw_field_traces: Dict[str, List[Dict[str, Any]]] = {}
+        self.field_traces: Dict[str, List[Dict[str, Any]]] = {}
         self.builds: List[Dict[str, Any]] = []
         self.build_info: Dict[str, Dict[str, Any]] = {}
         self.asm_fn_by_build_name: Dict[Tuple[str, str], str] = {}
@@ -1180,6 +1182,12 @@ class SnapshotBuilder:
                             clue = f"{rec.get('callee_name') or rec.get('callee_expr')}（{rec.get('caller')}）"
                             if clue not in self.field_clues[origin]:
                                 self.field_clues[origin].append(clue)
+            # Serialize per-function field event traces for version validation and T32 acceptance.
+            for entry, res in results.items():
+                trace = res.get("field_trace")
+                fn_id = self.fn_id_by_path_name.get((path, entry))
+                if fn_id and isinstance(trace, list) and trace:
+                    self.raw_field_traces[fn_id] = json.loads(json.dumps(trace, ensure_ascii=False))
             # unknowns and claims from the general summary of each function
             for name, res in results.items():
                 self._make_source_unknowns_and_claims(program, name, res, file_id)
@@ -1620,22 +1628,39 @@ class SnapshotBuilder:
                           "observables": ["writes"]}
             strict = list(f02.get("strict_decrease_when", []))
             noninc = list(f02.get("non_increasing_when", []))
-            intervening = bool(f02.get("intervening_unknown"))
+            intervening_unknown = bool(f02.get("intervening_unknown"))
+            intervening_write = bool(f02.get("intervening_write"))
+            intervening = bool(intervening_unknown or intervening_write)
             f02_unknowns = list(f02.get("unknowns") or []) if intervening else []
             f02_coverage = "partial" if intervening else "closed"
             display_name = op["display"] if "display" in op else op["location"]["key"]
-            basis_scope = {"comparison_basis": f02.get("comparison_basis", "pre_store_value")}
+            basis_scope = {"comparison_basis": f02.get("comparison_basis", "pre_store_value"),
+                           "location": f02.get("location"),
+                           "object_id": f02.get("object_id"),
+                           "read_seq": f02.get("read_seq"),
+                           "read_version": f02.get("read_version"),
+                           "pre_write_version": f02.get("pre_write_version"),
+                           "post_write_version": f02.get("post_write_version"),
+                           "version_match": f02.get("version_match"),
+                           "possible_alias_before": f02.get("possible_alias_before", False),
+                           "source_op": {"line": f02.get("source_line"),
+                                         "col": f02.get("source_col")}}
             if basis_scope["comparison_basis"] == "pre_store_value":
                 # Design name (工程框架/10 §4.2) vs. actual wire contract: readers
                 # accepting either name map pre_write -> pre_store_value.
                 basis_scope["comparison_basis_design"] = "pre_write"
+            blocked_why = []
+            if intervening_unknown:
+                blocked_why.append("未展开调用")
+            if intervening_write:
+                blocked_why.append("同字段显式/可能别名写入覆盖")
             # strict decrease
             if intervening:
-                strict_summary = (f"写回 {display_name}：读取旧值与写回之间存在未展开调用，可能已修改同字段；"
+                strict_summary = (f"写回 {display_name}：读取旧值与写回之间存在{'与'.join(blocked_why)}；"
                                   f"只能相对读取时捕获的值成立——当 {' 且 '.join(strict)} 时，写入值严格小于该读取值；"
-                                  "不能断言相对写回前当前值下降（下界 0）。")
+                                  "不能断言相对写回前当前值下降（读取版本未必等于写回前当前版本；下界 0）。")
             else:
-                strict_summary = f"写回 {display_name}：当 {' 且 '.join(strict)} 时，新值严格小于旧值（下界 0）。"
+                strict_summary = f"写回 {display_name}：当 {' 且 '.join(strict)} 时，新值严格小于旧值（下界 0）；读取版本经核对仍等于写回前版本。"
             self.add_claim(
                 op["id"], "strict_decrease", " 且 ".join(strict), strict_summary,
                 strength="conditional", quantifier="all", coverage=f02_coverage,
@@ -1649,9 +1674,9 @@ class SnapshotBuilder:
             )
             # non-increase
             if intervening:
-                noninc_summary = (f"写回 {display_name}：读取旧值与写回之间存在未展开调用，可能已修改同字段；"
+                noninc_summary = (f"写回 {display_name}：读取旧值与写回之间存在{'与'.join(blocked_why)}；"
                                   f"只能相对读取时捕获的值成立——当 {' 且 '.join(noninc)} 时，写入值不大于该读取值；"
-                                  "不能断言相对写回前当前值不增。")
+                                  "不能断言相对写回前当前值不增（读取版本未必等于写回前当前版本）。")
             else:
                 noninc_summary = f"写回 {display_name}：当 {' 且 '.join(noninc)} 时，新值不大于旧值。"
             self.add_claim(
@@ -1723,6 +1748,14 @@ class SnapshotBuilder:
                     "write_line": ee.get("write_line"),
                     "entry_exit_assumptions": ee.get("assumptions") or [],
                     "entry_exit_kind": "normal_return",
+                    "location": ee.get("location"),
+                    "object_id": ee.get("object_id"),
+                    "entry_read_version": ee.get("entry_read_version"),
+                    "entry_read_seq": ee.get("entry_read_seq"),
+                    "final_read_version": ee.get("final_read_version"),
+                    "pre_write_version": ee.get("pre_write_version"),
+                    "post_write_version": ee.get("post_write_version"),
+                    "source_op": {"line": ee.get("source_line"), "col": ee.get("source_col")},
                 }
                 ee_strict = list(ee.get("entry_exit_strict_conditions") or [])
                 ee_noninc = list(ee.get("entry_exit_noninc_conditions") or [])
@@ -1789,6 +1822,19 @@ class SnapshotBuilder:
 
     # ---------------- finalisation ----------------
     def _finalize(self) -> Dict[str, Any]:
+        # Link field-trace events to their stable source operation ids.
+        op_index: Dict[Tuple[Any, ...], str] = {}
+        for op in self.operations:
+            if op.get("kind") in ("read", "write"):
+                op_index[(op.get("function"), op.get("line"), op.get("col"), op.get("kind"))] = op["id"]
+        for fn_id, trace in self.raw_field_traces.items():
+            linked: List[Dict[str, Any]] = []
+            for ev in trace:
+                item = dict(ev)
+                item["source_op"] = op_index.get((item.get("caller"), item.get("line"),
+                                                  item.get("col"), item.get("kind")))
+                linked.append(item)
+            self.field_traces[fn_id] = linked
         # Fill evidence links from claims to their subjects/operations.
         for op in self.operations:
             ids = list(self.claim_ids_by_subject.get(op["id"], []))
@@ -1909,6 +1955,7 @@ class SnapshotBuilder:
                 "schema": "vg-1", "status": "not_recorded",
                 "reason": "本快照没有汇编构建，未生成值/状态版本图（未记录不等于零访问）",
             }),
+            "field_traces": getattr(self, "field_traces", {}),
             "temporal_bases": {
                 "schema": "temporal-bases-1", "status": "recorded",
                 "canonical": ["captured_read", "pre_store_value", "entry_exit"],

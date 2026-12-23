@@ -1659,6 +1659,11 @@ class _Index:
             classes.add("non_increase")
         elif pred == "clamp_lower_bound":
             classes.add("lower_bound")
+        elif pred in ("entry_exit_strict_decrease", "entry_exit_non_increasing"):
+            # Net entry->exit conclusions are never pre-store write-direction
+            # evidence; keep them out of strict_decrease/non_increase classes.
+            classes.add("entry_exit")
+            classes.add("entry_exit_strict" if pred.endswith("strict_decrease") else "entry_exit_noninc")
         elif pred == "proof_gap":
             classes.add("gap")
             strong_gap = True
@@ -4310,28 +4315,60 @@ def _f02_info(op: Dict[str, Any]) -> Dict[str, Any]:
     return f02 if isinstance(f02, dict) else {}
 
 
+def _claim_canonical_basis(ci: Dict[str, Any]) -> Optional[str]:
+    """Canonical comparison basis from a claim_info (legacy untagged F02 = pre-store)."""
+    raw = ci.get("raw") if isinstance(ci.get("raw"), dict) else {}
+    scope = raw.get("scope") if isinstance(raw.get("scope"), dict) else {}
+    basis = _s(raw.get("comparison_basis") or scope.get("comparison_basis"))
+    if basis == "pre_write":
+        return "pre_store_value"
+    if basis in ("captured_read", "pre_store_value", "entry_exit"):
+        return basis
+    pred = _s(ci.get("predicate"))
+    if pred in ("entry_exit_strict_decrease", "entry_exit_non_increasing"):
+        return "entry_exit"
+    if pred in ("strict_decrease", "non_increasing"):
+        return "pre_store_value"   # legacy snapshots had no basis tag
+    return None
+
+
+def _claim_exact_for_op(ci: Dict[str, Any], index: "_Index", op: Dict[str, Any]) -> bool:
+    """Exact operation/entry/path binding — never borrow a field/function sibling claim."""
+    oid = _s(op.get("id"))
+    if _s(ci.get("subject")) != oid:
+        return False
+    scope = ci.get("scope") if isinstance(ci.get("scope"), dict) else {}
+    op_scope = index.op_scope(op)
+    c_entry = _s(ci.get("entry")) or _s(scope.get("entry"))
+    o_entry = _s(op_scope.get("entry")) or _s(op.get("function"))
+    if c_entry and o_entry and c_entry != o_entry:
+        return False
+    c_path = _s(scope.get("path") or ci.get("path"))
+    o_path = _s(op.get("path"))
+    if c_path and o_path and c_path != o_path:
+        return False
+    return True
+
+
 def _strict_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     oid = _s(op.get("id"))
     owner = _s(op.get("entity_id"))
     fid = _s(field.get("id")) if field else ""
     fname = _s(field.get("name")) if field else ""
     fqual = _field_original_name(field) if field else ""
+    op_scope = index.op_scope(op)
+    op_entry = _s(op_scope.get("entry")) or _s(op.get("function"))
     infos: List[Dict[str, Any]] = []
     conflicts: List[Dict[str, Any]] = []
     for ci in index.all_claim_infos():
-        if "strict_decrease" not in ci["classes"]:
+        if _s(ci.get("predicate")) != "strict_decrease":
             continue
-        subj = ci["subject"]
-        match = False
-        if subj == oid:
-            match = True
-        elif subj == owner and owner:
-            refs = ci["field_refs"]
-            match = (not refs) or (fid and fid in refs) or (fname and fname in refs) or (fqual and fqual in refs) or (
-                fid and any(_s(r).endswith("." + fname) for r in refs))
-        elif fid and fid in ci["field_refs"]:
-            match = True
-        if not match:
+        if not _claim_exact_for_op(ci, index, op):
+            continue
+        # Pre-store write-direction must bind to this op and carry the
+        # pre-store basis (legacy untagged F02 claims count as pre_store);
+        # captured-read / entry-exit evidence must never satisfy it.
+        if _claim_canonical_basis(ci) != "pre_store_value":
             continue
         if ci["strength"] == "conflict" or "conflict" in ci["classes"]:
             conflicts.append(ci)
@@ -4339,14 +4376,19 @@ def _strict_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, 
             infos.append(ci)
     f02 = _f02_info(op)
     strict_when = [_s(x) for x in _as_list(f02.get("strict_decrease_when")) if _norm_space(x)]
+    f02_basis = _s(f02.get("comparison_basis") or "pre_store_value")
+    if f02_basis == "pre_write":
+        f02_basis = "pre_store_value"
+    f02_blocked = bool(f02.get("intervening_unknown") or f02.get("intervening_write"))
     synthetic = None
-    if not infos and not conflicts and strict_when:
+    if not infos and not conflicts and strict_when and f02_basis == "pre_store_value" and not f02_blocked:
         synthetic = {
             "id": None, "subject": oid, "predicate": "strict_decrease",
             "predicate_label": "严格下降", "classes": {"strict_decrease"}, "strength": "conditional",
             "value": " 且 ".join(strict_when), "summary": "当 " + " 且 ".join(strict_when) + " 时写回值严格小于旧值",
-            "conditions": strict_when, "unknowns": [], "field_refs": [fid] if fid else [], "entry": None,
-            "scope": {}, "evidence": [{"kind": "rule", "ref": "F02", "label": "严格下降条件（f02 元数据）"}],
+            "conditions": strict_when, "unknowns": [], "field_refs": [fid] if fid else [], "entry": op_entry,
+            "scope": {"entry": op_entry, "comparison_basis": "pre_store_value"},
+            "evidence": [{"kind": "rule", "ref": "F02", "label": "严格下降条件（f02 元数据）"}],
             "raw": None, "synthetic": "f02",
         }
         infos = [synthetic]
@@ -4401,20 +4443,15 @@ def _strict_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, 
 
 def _lower_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     oid = _s(op.get("id"))
-    owner = _s(op.get("entity_id"))
-    fid = _s(field.get("id")) if field else ""
+    op_scope = index.op_scope(op)
+    op_entry = _s(op_scope.get("entry")) or _s(op.get("function"))
     infos: List[Dict[str, Any]] = []
     for ci in index.all_claim_infos():
-        if "lower_bound" not in ci["classes"] or ci["strength"] == "conflict":
+        if _s(ci.get("predicate")) != "clamp_lower_bound" or ci["strength"] == "conflict":
             continue
-        subj = ci["subject"]
-        match = False
-        if subj == oid or subj == owner or (fid and fid in ci["field_refs"]):
-            match = True
-        elif field and any(r in (field.get("name"), _field_original_name(field)) for r in ci["field_refs"]):
-            match = True
-        if match:
-            infos.append(ci)
+        if not _claim_exact_for_op(ci, index, op):
+            continue
+        infos.append(ci)
     f02 = _f02_info(op)
     synthetic = None
     if not infos and (_s(f02.get("pattern")).casefold() == "clamp_decrement" or "lower_bound" in f02):
@@ -4423,7 +4460,8 @@ def _lower_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, A
             "classes": {"lower_bound"}, "strength": "proved",
             "value": "max(%s, 旧值 - %s)" % (_s(f02.get("lower_bound", 0)), _s(f02.get("decrement", "d"))),
             "summary": "写入表达式为下界为零的钳位扣减（max(0, 旧值 - d)）",
-            "conditions": [], "unknowns": [], "field_refs": [fid] if fid else [], "entry": None, "scope": {},
+            "conditions": [], "unknowns": [], "field_refs": [], "entry": op_entry,
+            "scope": {"entry": op_entry},
             "evidence": [{"kind": "rule", "ref": "F02", "label": "下界扣减（f02 元数据）"}], "raw": None, "synthetic": "f02",
         }
         infos = [synthetic]
@@ -4450,23 +4488,29 @@ def _lower_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, A
 
 def _noninc_info(index: "_Index", op: Dict[str, Any], field: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     oid = _s(op.get("id"))
-    owner = _s(op.get("entity_id"))
-    fid = _s(field.get("id")) if field else ""
+    op_scope = index.op_scope(op)
+    op_entry = _s(op_scope.get("entry")) or _s(op.get("function"))
     infos: List[Dict[str, Any]] = []
     for ci in index.all_claim_infos():
-        if "non_increase" not in ci["classes"] or ci["strength"] == "conflict":
+        if _s(ci.get("predicate")) != "non_increasing" or ci["strength"] == "conflict":
             continue
-        if ci["subject"] in (oid, owner) or (fid and fid in ci["field_refs"]):
-            infos.append(ci)
+        if not _claim_exact_for_op(ci, index, op):
+            continue
+        if _claim_canonical_basis(ci) != "pre_store_value":
+            continue
+        infos.append(ci)
     f02 = _f02_info(op)
     noninc_when = [_s(x) for x in _as_list(f02.get("non_increasing_when")) if _norm_space(x)]
-    if not infos and noninc_when:
+    f02_basis = _s(f02.get("comparison_basis") or "pre_store_value")
+    f02_blocked = bool(f02.get("intervening_unknown") or f02.get("intervening_write"))
+    if not infos and noninc_when and f02_basis == "pre_store_value" and not f02_blocked:
         infos = [{
             "id": None, "subject": oid, "predicate": "non_increasing", "predicate_label": "非增",
             "classes": {"non_increase"}, "strength": "conditional" if noninc_when else "proved",
             "value": " 且 ".join(noninc_when), "summary": "当 " + " 且 ".join(noninc_when) + " 时写回值不大于旧值",
-            "conditions": noninc_when, "unknowns": [], "field_refs": [fid] if fid else [], "entry": None,
-            "scope": {}, "evidence": [{"kind": "rule", "ref": "F02", "label": "非增条件（f02 元数据）"}],
+            "conditions": noninc_when, "unknowns": [], "field_refs": [], "entry": op_entry,
+            "scope": {"entry": op_entry, "comparison_basis": "pre_store_value"},
+            "evidence": [{"kind": "rule", "ref": "F02", "label": "非增条件（f02 元数据）"}],
             "raw": None, "synthetic": "f02",
         }]
     best: Optional[str] = None

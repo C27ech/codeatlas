@@ -380,8 +380,9 @@ class _Analyzer:
             return int(val.meta[5])
         return None
 
-    def _new_field_version(self, base: Val, owner: str, field_name: str, display: str) -> Val:
-        return self._next_field_val(base, owner, field_name, display)
+    def _new_field_version(self, base: Val, owner: str, field_name: str, display: str,
+                           state: Optional[State] = None) -> Val:
+        return self._next_field_val(base, owner, field_name, display, state)
 
     def _lookup_field_kind(self, owner: str, field_name: str) -> Optional[str]:
         typ = self.program.types.get(owner)
@@ -657,8 +658,12 @@ class _Analyzer:
             state.heap[loc_key] = val
             # An explicit read observes the current (possibly externally mutated) value.
             state.stale_locs.discard(loc_key)
+            meta = getattr(val, "meta", ())
             self.session.field_events.append({
                 "kind": "read", "loc_key": loc_key, "display": display,
+                "object_id": str(base.value), "owner_type": owner, "field": field_name,
+                "read_seq": int(meta[3]) if len(meta) > 4 else None,
+                "read_version": int(meta[4]) if len(meta) > 4 else None,
                 "line": expr.span.start_line, "col": expr.span.start_col,
                 "caller": current_fn, "epoch": int(state.unknown_epoch), "value": val,
             })
@@ -1050,6 +1055,47 @@ class _Analyzer:
         else:
             state.env_types.pop(name, None)
 
+    @staticmethod
+    def _field_meta(val: Any) -> Optional[Tuple[Any, ...]]:
+        if getattr(val, "op", None) == "field" and getattr(val, "meta", None):
+            return tuple(val.meta)
+        return None
+
+    @staticmethod
+    def _meta_version(meta: Optional[Tuple[Any, ...]]) -> Optional[int]:
+        return int(meta[4]) if meta and len(meta) > 4 and isinstance(meta[4], int) else None
+
+    @staticmethod
+    def _meta_read_seq(meta: Optional[Tuple[Any, ...]]) -> Optional[int]:
+        return int(meta[3]) if meta and len(meta) > 3 and isinstance(meta[3], int) else None
+
+    def _possible_alias_write_after_read(self, compared: Val, object_id: str, owner: str,
+                                         field_name: str) -> bool:
+        """True if a prior write to the same owner/field went through another
+        object identity after the formula's read was captured.  We have no
+        general alias proof, so a different object parameter of the same type
+        is treated as a possible alias until proven distinct."""
+        meta = self._field_meta(compared)
+        if meta is None:
+            return False
+        read_seq = self._meta_read_seq(meta)
+        events = self.session.field_events
+        read_idx = None
+        for idx, ev in enumerate(events):
+            if (ev.get("kind") == "read" and ev.get("loc_key") == compared.value
+                    and ev.get("read_seq") == read_seq
+                    and ev.get("object_id") == object_id):
+                read_idx = idx
+                break
+        if read_idx is None:
+            return False
+        for ev in events[read_idx + 1:]:
+            if (ev.get("kind") == "write" and ev.get("owner_type") == owner
+                    and ev.get("field") == field_name
+                    and ev.get("object_id") not in (None, object_id)):
+                return True
+        return False
+
     def exec_assign(self, stmt: Stmt, state: State, stack: List[str], current_fn: str) -> State:
         target = stmt.target
         if target is None or stmt.value is None:
@@ -1067,8 +1113,12 @@ class _Analyzer:
             field_name = target.field or ""
             if self._lookup_field_kind(owner, field_name) is None:
                 raise EvalError(f"对象类型 {owner or '未知'} 没有已声明字段 {field_name}", stmt.span, "unknown_field")
+            # Object identity is carried by the OBJ value (t and an alias u=t
+            # share the same value), so writes through aliases hit the same
+            # field location; syntax variable names are display only.
+            obj_id = str(base_val.value) if base_val.value not in (None, "") else base_name
             display = f"{base_name}.{field_name}"
-            loc_key = f"{base_name}:{field_name}"
+            loc_key = f"{obj_id}:{field_name}"
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
                 old_val = self._field_val(base_val, owner, field_name, display, state)
@@ -1077,28 +1127,63 @@ class _Analyzer:
             basis_epoch = self._field_read_epoch(f02_old)
             intervening_unknown = (loc_key in state.stale_locs
                                    or (basis_epoch is not None and basis_epoch < int(state.unknown_epoch)))
-            # Record the write before setting a fresh version for later reads.
+            # Version validation: F02 may only derive pre_store_value when the
+            # formula's read is still the current pre-write value version.  An
+            # explicit overwrite (or possible alias overwrite) invalidates that
+            # equality while leaving the historical captured-read comparison.
+            compared_meta = self._field_meta(compared) if compared is not None else None
+            old_meta = self._field_meta(old_val)
+            version_mismatch = bool(compared is not None and compared_meta != old_meta)
+            possible_alias_before = self._possible_alias_write_after_read(
+                compared if compared is not None else old_val, obj_id, owner, field_name)
+            if possible_alias_before:
+                version_mismatch = True
+            intervening_write = bool(version_mismatch)
+            read_version = self._meta_version(compared_meta if compared is not None else old_meta)
+            pre_write_version = self._meta_version(old_meta)
+            # Create the post-write version before emitting the event so the
+            # event can record both pre- and post-write version identities.
+            new_field_val = self._new_field_version(base_val, owner, field_name, display, state)
+            post_write_version = self._meta_version(self._field_meta(new_field_val))
             write_record = {
                 "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "target_span": target.span.to_dict(),
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key,
-                "display": display, "owner_type": owner, "field": field_name,
+                "object_id": obj_id, "display": display, "owner_type": owner, "field": field_name,
                 "field_entity": _field_entity(self.program, owner, field_name),
                 "old_value": str(old_val), "new_value": str(rhs),
+                "read_version": read_version, "pre_write_version": pre_write_version,
+                "post_write_version": post_write_version,
                 "guards": _guard_strings(state.guards), "effect": True,
             }
-            f02 = self.detect_f02(f02_old, rhs, state, stmt.span, intervening_unknown=intervening_unknown)
+            f02 = self.detect_f02(f02_old, rhs, state, stmt.span,
+                                  intervening_unknown=intervening_unknown,
+                                  intervening_write=intervening_write)
             if f02:
+                f02.update({
+                    "location": loc_key, "object_id": obj_id, "owner_type": owner,
+                    "field": field_name, "source_line": stmt.span.start_line,
+                    "source_col": stmt.span.start_col,
+                    "read_version": read_version, "pre_write_version": pre_write_version,
+                    "post_write_version": post_write_version,
+                    "read_seq": self._meta_read_seq(compared_meta if compared is not None else old_meta),
+                    "version_match": not version_mismatch,
+                    "possible_alias_before": possible_alias_before,
+                })
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
             self.session.field_events.append({
                 "kind": "write", "loc_key": loc_key, "display": display,
+                "object_id": obj_id, "owner_type": owner, "field": field_name,
                 "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "caller": current_fn, "epoch": int(state.unknown_epoch),
+                "read_version": read_version, "pre_write_version": pre_write_version,
+                "post_write_version": post_write_version,
+                "read_seq": self._meta_read_seq(compared_meta if compared is not None else old_meta),
                 "f02": f02, "f02_old": f02_old, "old_value": old_val, "rhs": rhs,
             })
             self.session.writes.append(write_record)
-            state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            state.heap[loc_key] = new_field_val
             state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的赋值目标", target.span, "unsupported_assign")
@@ -1126,11 +1211,13 @@ class _Analyzer:
             field_name = target.field or ""
             if self._lookup_field_kind(owner, field_name) is None:
                 raise EvalError(f"对象类型 {owner or '未知'} 没有已声明字段 {field_name}", stmt.span, "unknown_field")
+            obj_id = str(base_val.value) if base_val.value not in (None, "") else base_name
             display = f"{base_name}.{field_name}"
-            loc_key = f"{base_name}:{field_name}"
+            loc_key = f"{obj_id}:{field_name}"
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
                 old_val = self._field_val(base_val, owner, field_name, display, state)
+            old_meta = self._field_meta(old_val)
             basis_epoch = self._field_read_epoch(old_val)
             intervening_unknown = (loc_key in state.stale_locs
                                    or (basis_epoch is not None and basis_epoch < int(state.unknown_epoch)))
@@ -1141,35 +1228,61 @@ class _Analyzer:
                 "field_entity": _field_entity(self.program, owner, field_name),
                 "value": str(old_val), "guards": _guard_strings(state.guards), "value_kind": old_val.kind,
             })
+            self.session.field_events.append({
+                "kind": "read", "loc_key": loc_key, "display": display,
+                "object_id": obj_id, "owner_type": owner, "field": field_name,
+                "read_seq": self._meta_read_seq(old_meta),
+                "read_version": self._meta_version(old_meta),
+                "line": target.span.start_line, "col": target.span.start_col,
+                "caller": current_fn, "epoch": int(state.unknown_epoch), "value": old_val,
+            })
             new = self.arithmetic(op, old_val, rhs, stmt.span)
+            new_field_val = self._new_field_version(base_val, owner, field_name, display, state)
+            pre_version = self._meta_version(old_meta)
+            post_version = self._meta_version(self._field_meta(new_field_val))
             write_record = {
                 "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "target_span": target.span.to_dict(),
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key,
-                "display": display, "owner_type": owner, "field": field_name,
+                "object_id": obj_id, "display": display, "owner_type": owner, "field": field_name,
                 "field_entity": _field_entity(self.program, owner, field_name),
                 "old_value": str(old_val), "new_value": str(new),
+                "read_version": pre_version, "pre_write_version": pre_version,
+                "post_write_version": post_version,
                 "guards": _guard_strings(state.guards), "effect": True,
             }
-            f02 = self.detect_f02(old_val, new, state, stmt.span, intervening_unknown=intervening_unknown)
+            f02 = self.detect_f02(old_val, new, state, stmt.span,
+                                  intervening_unknown=intervening_unknown)
             if f02:
+                f02.update({"location": loc_key, "object_id": obj_id, "owner_type": owner,
+                            "field": field_name, "source_line": stmt.span.start_line,
+                            "source_col": stmt.span.start_col,
+                            "read_version": pre_version, "pre_write_version": pre_version,
+                            "post_write_version": post_version,
+                            "read_seq": self._meta_read_seq(old_meta),
+                            "version_match": True, "possible_alias_before": False})
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
             self.session.field_events.append({
                 "kind": "write", "loc_key": loc_key, "display": display,
+                "object_id": obj_id, "owner_type": owner, "field": field_name,
                 "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "caller": current_fn, "epoch": int(state.unknown_epoch),
+                "read_version": pre_version, "pre_write_version": pre_version,
+                "post_write_version": post_version,
+                "read_seq": self._meta_read_seq(old_meta),
                 "f02": f02, "f02_old": old_val, "old_value": old_val, "rhs": new,
             })
             self.session.writes.append(write_record)
-            state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            state.heap[loc_key] = new_field_val
             state.stale_locs.discard(loc_key)
             return state
         raise EvalError(target.reason or "不支持的复合赋值目标", target.span)
 
     # ---------- F02: clamped decrement ----------
     def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span,
-                   intervening_unknown: bool = False) -> Optional[Dict[str, Any]]:
+                   intervening_unknown: bool = False,
+                   intervening_write: bool = False) -> Optional[Dict[str, Any]]:
         if self.domain != "int":
             # Wrap-around unsigned subtraction cannot establish decrease from a max() shape alone.
             return None
@@ -1197,7 +1310,8 @@ class _Analyzer:
         dec_name = dec.value if (dec.op == "param" and isinstance(dec.value, str)) else None
         dec_nonneg = (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value >= 0) or (
             dec_name is not None and self.nonnegative_assumed(dec_name))
-        basis_prefix = "读取时旧值" if intervening_unknown else "旧值"
+        blocked = bool(intervening_unknown or intervening_write)
+        basis_prefix = "读取时旧值" if blocked else "旧值"
         noninc = [f"{basis_prefix} ≥ 0"]
         if not dec_nonneg:
             noninc.append(f"{dec_text} ≥ 0")
@@ -1213,15 +1327,20 @@ class _Analyzer:
             "proof_scope": "数学整数域，扣减前无回绕",
             "source_span": span.to_dict(), "line": span.start_line,
             "intervening_unknown": bool(intervening_unknown),
-            "comparison_basis": "captured_read" if intervening_unknown else "pre_store_value",
+            "intervening_write": bool(intervening_write),
+            "comparison_basis": "captured_read" if blocked else "pre_store_value",
+            "coverage": "partial" if blocked else "closed",
         }
-        if intervening_unknown:
+        if blocked:
             f02["coverage"] = "partial"
-            f02["unknowns"] = [
-                "读取旧值之后、写回之前存在未展开调用，可能已修改同一字段；下降结论仅相对于所捕获的读取值（basis=captured_read），不相对写回前的当前值",
-                "不能把该读取值当作写回前的当前旧值；需证明调用无写入或重新读取后才可断言相对当前值下降",
-            ]
-            f02["proof_scope"] = "数学整数域，扣减前无回绕；仅相对读取时捕获的旧值，写回前当前值可能已被未展开调用改变"
+            unknowns: List[str] = []
+            if intervening_unknown:
+                unknowns.append("读取旧值之后、写回之前存在未展开调用，可能已修改同一字段；下降结论仅相对于所捕获的读取值（basis=captured_read），不相对写回前的当前值")
+            if intervening_write:
+                unknowns.append("读取旧值之后、写回之前该字段存在显式或可能别名写入覆盖；所捕获读取不等于写回前当前版本，只能相对历史读取值比较")
+            unknowns.append("不能把所捕获读取当作写回前当前旧值；需证明写回前版本仍等于该读取，或按新值重算后才可断言相对当前值下降")
+            f02["unknowns"] = unknowns
+            f02["proof_scope"] = ("数学整数域，扣减前无回绕；仅相对读取时捕获的旧值，写回前当前值可能已被显式写入或未展开调用改变")
         return f02
 
     def _poly_signature(self, val: Val, fn: FunctionModel) -> Optional[Dict[str, int]]:
@@ -1305,6 +1424,23 @@ class _Analyzer:
             # exit; entry-exit direction is then not closed.
             if any(e.get("kind") == "unknown" for e in events[last_widx + 1:]):
                 continue
+            target_obj = first.get("object_id") or str(loc).split(":", 1)[0]
+            ev_owner = first.get("owner_type") or ""
+            ev_field = first.get("field") or (str(loc).split(":", 1)[1] if ":" in str(loc) else "")
+            # A different object identity of the same owner type is only a
+            # *possible* alias (we have no distinctness proof).  A write to
+            # the same field through it after the final direct write means the
+            # exit value is no longer known; an alias write before the entry
+            # read means the first read is not an entry-state value.
+            def _alias_write(seq: Sequence[Dict[str, Any]]) -> bool:
+                for e in seq:
+                    if (e.get("kind") == "write" and e.get("owner_type") == ev_owner
+                            and e.get("field") == ev_field
+                            and (e.get("object_id") or target_obj) != target_obj):
+                        return True
+                return False
+            if _alias_write(events[:first_idx]) or _alias_write(events[last_widx + 1:]):
+                continue
             entry_val = first.get("value")
             exit_val = last_write.get("rhs")
 
@@ -1322,10 +1458,20 @@ class _Analyzer:
                 "entry_read_col": int(first.get("col") or 1),
                 "decrement": f02.get("decrement"),
                 "coverage": "closed",
+                "location": loc,
+                "object_id": target_obj,
+                "entry_read_version": first.get("read_version"),
+                "entry_read_seq": first.get("read_seq"),
+                "final_read_version": last_write.get("read_version"),
+                "pre_write_version": last_write.get("pre_write_version"),
+                "post_write_version": last_write.get("post_write_version"),
+                "source_line": last_write.get("line"),
+                "source_col": last_write.get("col"),
                 "assumptions": [
                     "正常返回路径（不计异常/不返回）",
                     "首事件为入口读，末次字段写为本写回；写回后无未知调用",
                     "首读前无对该字段的写入",
+                    "无同字段的可能别名写入发生在入口读前或末次写后",
                 ],
                 "rule": "F02",
             }
@@ -1333,6 +1479,49 @@ class _Analyzer:
                 out.append({"predicate": "entry_exit_strict_decrease", "conditions": strict, **common})
             if noninc:
                 out.append({"predicate": "entry_exit_non_increasing", "conditions": noninc, **common})
+        return out
+
+    def _serialize_field_trace(self) -> List[Dict[str, Any]]:
+        """Public, JSON-safe chronological field event trace with version identities."""
+        out: List[Dict[str, Any]] = []
+        for seq, ev in enumerate(self.session.field_events):
+            kind = ev.get("kind")
+            item: Dict[str, Any] = {"seq": seq, "kind": kind, "caller": ev.get("caller"),
+                                    "line": ev.get("line"), "col": ev.get("col"),
+                                    "epoch": ev.get("epoch")}
+            if kind in ("read", "write"):
+                item.update({
+                    "location": ev.get("loc_key"), "display": ev.get("display"),
+                    "object_id": ev.get("object_id"), "owner_type": ev.get("owner_type"),
+                    "field": ev.get("field"), "read_seq": ev.get("read_seq"),
+                    "read_version": ev.get("read_version"),
+                })
+            if kind == "read":
+                item["value"] = str(ev.get("value"))
+                item["value_kind"] = getattr(ev.get("value"), "kind", None)
+            elif kind == "write":
+                item["value"] = str(ev.get("rhs"))
+                item["old_value"] = str(ev.get("old_value"))
+                item["new_value"] = str(ev.get("rhs"))
+                item["pre_write_version"] = ev.get("pre_write_version")
+                item["post_write_version"] = ev.get("post_write_version")
+                f02 = ev.get("f02")
+                if isinstance(f02, dict):
+                    item.update({
+                        "f02": True, "pattern": f02.get("pattern"),
+                        "comparison_basis": f02.get("comparison_basis"),
+                        "coverage": f02.get("coverage"),
+                        "intervening_unknown": bool(f02.get("intervening_unknown")),
+                        "intervening_write": bool(f02.get("intervening_write")),
+                        "version_match": f02.get("version_match"),
+                        "possible_alias_before": f02.get("possible_alias_before", False),
+                        "old_expr": f02.get("old_expr"), "new_expr": f02.get("new_expr"),
+                    })
+                else:
+                    item["f02"] = False
+            elif kind == "unknown":
+                item["callee"] = ev.get("callee")
+            out.append(item)
         return out
 
     # ---------- finalisation ----------
@@ -1383,6 +1572,7 @@ class _Analyzer:
             "behavior_tags": tags, "metrics": metrics,
             "is_entry_candidate": True,
             "temporal_bases": self._temporal_bases(fn, error),
+            "field_trace": self._serialize_field_trace(),
             "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
         }
         return result_obj
@@ -1460,7 +1650,8 @@ class _Analyzer:
         f02_writes = [w for w in writes if w.get("f02")]
         if f02_writes:
             add("clamp_decrement")
-            if any(not w["f02"].get("intervening_unknown") for w in f02_writes):
+            if any(not (w["f02"].get("intervening_unknown") or w["f02"].get("intervening_write"))
+                   for w in f02_writes):
                 add("strict_decrease")
                 add("conditional_strict_decrease")
             else:
@@ -1504,8 +1695,13 @@ class _Analyzer:
             w = f02_writes[0]
             f02 = w["f02"]
             parts.append(f"写回 {w['display']}：{f02['new_expr']}（下界为零的钳位扣减）。")
-            if f02.get("intervening_unknown"):
-                parts.append(f"读取旧值与写回之间存在未展开调用，可能已修改同字段；只能相对读取时旧值成立：当 {' 且 '.join(f02['strict_decrease_when'])} 时，写入值严格小于所捕获的读取值；不能断言相对写回前当前值下降。正常返回表达式为 {result_str}。")
+            if f02.get("intervening_unknown") or f02.get("intervening_write"):
+                why = []
+                if f02.get("intervening_unknown"):
+                    why.append("未展开调用")
+                if f02.get("intervening_write"):
+                    why.append("同字段显式/可能别名覆盖")
+                parts.append(f"读取旧值与写回之间存在{'与'.join(why)}，可能已改变字段；只能相对读取时旧值成立：当 {' 且 '.join(f02['strict_decrease_when'])} 时，写入值严格小于所捕获的读取值；不能断言相对写回前当前值下降。正常返回表达式为 {result_str}。")
             else:
                 parts.append(f"当 {' 且 '.join(f02['strict_decrease_when'])} 时严格下降；正常返回表达式为 {result_str}。")
         elif result_str is not None:

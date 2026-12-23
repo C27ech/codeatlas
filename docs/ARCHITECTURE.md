@@ -186,7 +186,7 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 **验证资产**：
 
-- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）、vg-1 值版本（`test_value_versions.py`，7 用例）、多归属/路径上下文（`test_ownership.py`，9 用例）与 vg-1 独立复测回归（`test_vg_review_fixes.py`，6 用例）、T32 比较基准（`test_t32.py`，4 用例）与多归属审计回归/负对照（`test_ownership_audit.py`，17 用例）。当前共 **346 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
+- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）、vg-1 值版本（`test_value_versions.py`，7 用例）、多归属/路径上下文（`test_ownership.py`，9 用例）与 vg-1 独立复测回归（`test_vg_review_fixes.py`，6 用例）、T32 比较基准（`test_t32.py`，4 用例）、多归属审计回归/负对照（`test_ownership_audit.py`，17 用例）与 temporal 审计回归（`test_temporal_audit.py`，7 用例）。当前共 **353 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
 - `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **26 通过 / 0 部分 / 0 未通过**（T10 已由 vg-1 值/状态版本图通过）。
 - `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28、T32 通过，T29–T31、T33–T40 明确 `not_run`**（3 通过 / 0 部分 / 0 失败 / 11 未运行）；另计算 T01 多归属补充 `T01-M1..M5`（**5 通过 / 0 部分 / 0 失败**，M2 的 Web 多路径导航已实机复核），`/api/acceptance` 以 `extended` 与 `ownership_acceptance` 字段分别返回，不混入 T01–T26 计数。
 - `experiments/observations.py` 保持原 65,536 输入全量对照结论（值相同/进位不同/日志不同/三项全开）。
@@ -200,7 +200,7 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **独立汇编与输入**：自动发现 `.s/.asm` 并送入汇编前端；没有 listing 时不造地址，用文件/函数/行/序号作键，adapter 按行与条件连接真实转移/调用上下文。
 - **验收自身**：T16 传播异常不再被吞；T19 校验真实文件行界、实体/操作/结论存在性、真实两倍集合与真实调用边，title 伪造或 9999 行不再通过。
 - **v0.3 第一批值/状态版本（vg-1）**：`asm_frontend` 追踪入口函数自身路径上的寄存器与私有定长栈槽，`assembly_adapter` 发布 `value_version`/`state_version`/`storage_location` 与 `DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT`；`valuegraph.py` 与检索新增值版本/原始访问/使用/来源/下游查询；T10（重开快照后寄存器与栈槽顺序重用、正反查）通过；T27（ARM64 O0 `sum` 栈槽 153 写、154/155 读、加法两个输入槽）与 T28（全写后 `movk` 保留高位 / `mov w` 清零高位 / 未初始化高位保持 unknown）通过；旧快照缺少 `value_versions` 返回未记录；合成 `wide_unknown` 与 T10 反例均有测试。
-- **T32 比较基准（`temporal_bases` / `temporal.py`）**：`temporal.claims_by_basis` 与 `pre_write_claims`/`entry_exit_claims` 读取三基准；`test_t32.py` 验证 captured/unused/fresh/clean/extra-write/entry-write 与分支负对照。T32 仅支持同一声明字段、普通整数、单一路径正常返回；未知调用在写回之后、分支合流、循环、多字段/别名不发布 `entry_exit` 结论。入口出口谓词独立，不用 `captured_read` 满足默认 `pre_write` 严格下降；`pre_write` 是设计别名，线上字段仍为 `pre_store_value`。
+- **T32 比较基准（版本校验 + 精确绑定）**：`temporal.claims_by_basis` 与 `pre_write_claims`/`entry_exit_claims` 读取三基准。字段事件记录对象身份（`u=t` 与内联参数共享基值）、`read_version`/`pre_write_version`/`post_write_version`/`source_op` 并序列化为 `snapshot.field_traces`；F02 仅当被减数读取版本仍等于写回前版本且无未知调用屏障时发布 closed/`pre_store_value`。显式/别名覆盖后保留历史 `captured_read`（partial）与独立 `entry_exit`；entry_exit 要求首读为入口版本、末次 F02 写后无未知调用且无可能别名写入（两形参可能同址时不给无条件净变化；不降级整个函数）。搜索以 `_claim_exact_for_op` + 精确 predicate + canonical basis（legacy untagged F02 视为 pre_store；`pre_write`→pre_store）过滤 strict/noninc/lower，禁止按字段/函数/行号/谓词子串移植。`test_t32.py` + `test_temporal_audit.py` 验证 20 种程序、`field_traces` 版本/源操作、搜索绑定和三种故意破坏负对照。
 
 **v0.3 多归属与路径上下文（`ca-ownership-1`，T01-M）**
 
@@ -212,7 +212,7 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 - **多归属仅覆盖清单声明**：不从目录、调用或同名自动推断职责；模型/人工新用途尚无独立编辑/撤销 UI 与持久化审计流；Web 导航已接入展开/折叠/面包屑/高亮/跨快照状态恢复，但不提供拖拽编辑归属或在线撰写说明。归属路径不是调用路径，不新增调用点；撤销以清单重建与浏览器实测验证；跨视图共享证据单列，不与同视图共享混算。
 - **vg-1 的边界**：值/状态版本只覆盖入口函数自身符号路径的寄存器与私有定长栈槽；内联被调函数由各自入口另行记录；不含任意指针/堆对象/别名、重叠字节重组、对象生命周期复用、并发/原子/易变/设备访问、循环合流、异常出口与入口出口净变化。T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证；**T29–T34 明确未运行**。
-- **T27–T40 是独立扩展目标**：当前 T27/T28/T32 通过；T29–T31、T33–T40 在 `acceptance_v03` 中为 `not_run`，不计入通过数。T32 的入口出口基准仅限单一路径、入口首读、F02 末写且写后无未知调用；多路径/分支/别名场景留给 T29–T31 与 T33。T35–T39 的跨语言共同阅读 / 显式整数假设 / 新传播场景尚未实现；T40 的真实读者/模型成本实验未开展。
+- **T27–T40 是独立扩展目标**：当前 T27/T28/T32 通过；T29–T31、T33–T40 在 `acceptance_v03` 中为 `not_run`，不计入通过数。T32 能阻断显式/别名覆盖后的错误 pre_store/entry_exit 结论，但尚无通用对象实例、别名分支求值、字节重叠、生命期或多实例模型（T29–T31 未实现）；分支/循环/多字段/事件留给 T33–T34。T35–T39 跨语言共同阅读/显式假设/新传播场景未实现；T40 真实评测未开展。
 - **语义覆盖仍不通用**：自分析 809 个函数仍全部 `unknown`；结构图只证明语法位置，不证明动态绑定、返回值或副作用。无注解的 9 个两倍函数仍不会被证明（弃答而非误报），尚无“假设参数为内置整数”模式。
 - **跨文件范围**：只精确处理显式 `from … import …`（含相对导入/别名）顶层函数；不处理 `import a; a.fn()`、星号/重导出、实例方法/动态分派、全局可变状态与循环导入。
 - **汇编范围**：支持样本相关子集与移位/扩展，但 `ror`、寄存器变量移位、预/后变址、FP/SIMD/原子/复杂内存等仍降级；独立文本无真实地址，无法代替反汇编器或目标执行。
