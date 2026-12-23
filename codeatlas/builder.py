@@ -1822,17 +1822,45 @@ class SnapshotBuilder:
 
     # ---------------- finalisation ----------------
     def _finalize(self) -> Dict[str, Any]:
-        # Link field-trace events to their stable source operation ids.
+        # Link field-trace events to their stable source operation ids.  Keys
+        # include source path, static operation location and (for field events)
+        # the actual object-field location so same-named functions/fields in
+        # different files or inlined call contexts never overwrite each other.
         op_index: Dict[Tuple[Any, ...], str] = {}
+        call_index: Dict[Tuple[Any, ...], str] = {}
         for op in self.operations:
-            if op.get("kind") in ("read", "write"):
-                op_index[(op.get("function"), op.get("line"), op.get("col"), op.get("kind"))] = op["id"]
+            kind = op.get("kind")
+            path = op.get("path")
+            fn = op.get("function")
+            line, col = op.get("line"), op.get("col")
+            loc = (op.get("location") or {}).get("key") if isinstance(op.get("location"), dict) else None
+            if kind in ("read", "write"):
+                op_index[(path, fn, line, col, kind, loc)] = op["id"]
+                # Fallback without location for legacy snapshots/traces.
+                op_index.setdefault((path, fn, line, col, kind, None), op["id"])
+            elif kind == "call":
+                call_index[(path, fn, line, col)] = op["id"]
         for fn_id, trace in self.raw_field_traces.items():
             linked: List[Dict[str, Any]] = []
             for ev in trace:
                 item = dict(ev)
-                item["source_op"] = op_index.get((item.get("caller"), item.get("line"),
-                                                  item.get("col"), item.get("kind")))
+                kind = item.get("kind")
+                path = item.get("path")
+                line, col = item.get("line"), item.get("col")
+                caller = item.get("caller")
+                if kind in ("read", "write"):
+                    loc = item.get("location")
+                    src = op_index.get((path, caller, line, col, kind, loc))
+                    if src is None:
+                        src = op_index.get((path, caller, line, col, kind, None))
+                    if src is None and path is None:
+                        # Legacy traces pre-date path fields; only accept a unique match.
+                        cands = [oid for (pp, cc, ll, ccol, kk, _l), oid in op_index.items()
+                                 if cc == caller and ll == line and ccol == col and kk == kind and _l in (loc, None)]
+                        src = cands[0] if len(set(cands)) == 1 else None
+                    item["source_op"] = src
+                elif kind == "unknown":
+                    item["source_op"] = call_index.get((path, caller, line, col))
                 linked.append(item)
             self.field_traces[fn_id] = linked
         # Fill evidence links from claims to their subjects/operations.

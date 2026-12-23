@@ -422,11 +422,53 @@ def _t32_case_errors(name: str, case: Dict[str, Any]) -> List[str]:
     def no_net() -> bool:
         return not any(c.get("subject") == target and c.get("predicate", "").startswith("entry_exit_")
                        and c.get("coverage") == "closed" for c in (claims.get("entry_exit") or []))
+    # Full event/operation provenance and chronology: every read/write/unknown
+    # trace event must link to its own real operation (path/function/line/col/
+    # kind/location), in chronological order, with the target's captured read
+    # present before the write.  Deleted/redirected/reversed events are rejected.
+    ops_by_id = {o.get("id"): o for o in snap.get("operations") or [] if isinstance(o, dict)}
+    expected_unknown = {"hook": 1, "unused": 1, "fresh": 1, "hook_both": 2}.get(name, 0)
+    unknown_seen = 0
+    for i, ev in enumerate(case["trace"]):
+        if ev.get("seq") != i:
+            errs.append("%s: 轨迹序号不连续（%s != %d）" % (name, ev.get("seq"), i))
+        src = ev.get("source_op")
+        op = ops_by_id.get(src) if src else None
+        kind = ev.get("kind")
+        if op is None:
+            errs.append("%s: 轨迹事件 #%d（%s）缺少真实 source_op" % (name, i, kind))
+            continue
+        want_kind = "call" if kind == "unknown" else kind
+        if kind == "unknown":
+            unknown_seen += 1
+        if op.get("kind") != want_kind:
+            errs.append("%s: 轨迹事件 #%d kind=%s 却链接到 %s 操作" % (name, i, kind, op.get("kind")))
+        if ev.get("path") is not None and ev.get("path") != op.get("path"):
+            errs.append("%s: 轨迹事件 #%d 的 path 与 source_op 不符" % (name, i))
+        if ev.get("caller") != op.get("function"):
+            errs.append("%s: 轨迹事件 #%d 的 caller 与 source_op 函数不符" % (name, i))
+        if (ev.get("line"), ev.get("col")) != (op.get("line"), op.get("col")):
+            errs.append("%s: 轨迹事件 #%d 的位置与 source_op 不符" % (name, i))
+        if kind in ("read", "write"):
+            if ev.get("location") != ((op.get("location") or {}).get("key")):
+                errs.append("%s: 轨迹事件 #%d 的位置键与 source_op 不符" % (name, i))
+    if unknown_seen != expected_unknown:
+        errs.append("%s: 未知调用事件数=%d，期望 %d" % (name, unknown_seen, expected_unknown))
+    reads_seen = [e for e in case["trace"] if e.get("kind") == "read"]
+    need(bool(reads_seen), "%s: 字段轨迹缺少读取事件" % name)
     t_ev = [e for e in case["trace"] if e.get("kind") == "write"
             and e.get("line") == case["target_line"] and e.get("col") == case["target_col"]
             and e.get("caller") == "charge"]
     need(len(t_ev) == 1, "%s: target 字段轨迹事件缺少/重复" % name)
     tev = t_ev[0] if t_ev else {}
+    tidx = case["trace"].index(tev) if tev else -1
+    if tev:
+        matched_reads = [i for i, e in enumerate(case["trace"])
+                         if e.get("kind") == "read" and e.get("read_seq") == tev.get("read_seq")
+                         and e.get("location") == tev.get("location")
+                         and e.get("caller") == tev.get("caller")]
+        need(bool(matched_reads) and any(i < tidx for i in matched_reads),
+             "%s: target 捕获读取不存在或排在写入之后" % name)
     need(tev.get("source_op") == target, "%s: 字段轨迹 source_op 未精确绑定 target write" % name)
     need(tev.get("comparison_basis") == ("captured_read" if (not pre_closed() and cap_partial()) else "pre_store_value"),
          "%s: 轨迹 F02 basis 与 claims 不一致" % name)
@@ -628,9 +670,160 @@ def _t32(ctx: Any) -> Dict[str, Any]:
         return _item("T32", title, "存储与别名", "fail", f"T32 检查异常：{type(error).__name__}: {error}", "")
 
 
+def _t29(ctx: Any) -> Dict[str, Any]:
+    """T29 (partial): object identity through aliases; conditional alias branches pending."""
+    title = "同址/分离/部分重叠别名下写后重读"
+    try:
+        from .pipeline import build_snapshot
+        header = ("from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\n\n"
+                  "def observe(p: Tank, q: Tank) -> int:\n")
+        bodies = {
+            "known_alias": "    q = p\n    p.fuel = 1\n    q.fuel = 2\n    return p.fuel\n",
+            "unknown_alias": "    p.fuel = 1\n    q.fuel = 2\n    return p.fuel\n",
+            "two_reads": "    old = p.fuel\n    again = p.fuel\n    p.fuel = max(0, old - 2)\n    return p.fuel\n",
+        }
+        snaps: Dict[str, Dict[str, Any]] = {}
+        for name, body in bodies.items():
+            with tempfile.TemporaryDirectory(prefix="codeatlas-t29-") as tmp:
+                base = Path(tmp)
+                (base / "case.py").write_text(header + body, encoding="utf-8")
+                snaps[name] = build_snapshot(base, mode="full")
+        errors: List[str] = []
+        details: Dict[str, Any] = {}
+        for name, snap in snaps.items():
+            fn = next((e for e in snap.get("entities") or []
+                       if e.get("kind") == "function" and e.get("name") == "observe"), None)
+            trace = ((snap.get("field_traces") or {}).get(fn["id"]) if fn else []) or []
+            writes = [e for e in trace if e.get("kind") == "write" and e.get("caller") == "observe"]
+            reads = [e for e in trace if e.get("kind") == "read" and e.get("caller") == "observe"]
+            details[name] = {"writes": [e.get("location") for e in writes],
+                             "values": [e.get("value") for e in writes],
+                             "result": fn.get("result") if fn else None,
+                             "read_versions": [e.get("read_version") for e in reads]}
+            if name == "known_alias":
+                if not (len(writes) == 2 and len({e.get("location") for e in writes}) == 1
+                        and all(e.get("location") == "p:fuel" for e in writes)
+                        and [e.get("value") for e in writes] == ["1", "2"]
+                        and any(e.get("kind") == "read" for e in trace)):
+                    errors.append("known_alias 未把 q=p 后的两次写入归到同一 p:fuel 位置/顺序")
+            elif name == "unknown_alias":
+                locs = {e.get("location") for e in writes}
+                if locs != {"p:fuel", "q:fuel"}:
+                    errors.append("unknown_alias 未按可能独立的 p/q 形参保留两条写入")
+            elif name == "two_reads":
+                # Two read events without an intervening write create separate read
+                # results but remain compatible with the same pre-store state.
+                if len(reads) < 2 or any(e.get("intervening_write") for e in writes):
+                    errors.append("two_reads 未区分读取结果与存储写入")
+        # Conditional same-location=2 / disjoint=1 branches keyed by an alias
+        # condition are not emitted yet; mark the item partial truthfully.
+        ok_base = not errors
+        detail = (
+            f"对象身份/别名写入轨迹={details}；已知别名 q=p 的两次写入落在同一 p:fuel 并保留顺序；"
+            "两次无写读取仍对应同一存储状态（P1 读取结果/存储状态已分离）。"
+            "未完成：两形参可能同址时按别名条件同时给出 2 和 1、已证分离时给 1、每个结果反查到实际提供内容的写入；"
+            "未将该三组约束接入 T32 三基准。因此本项为部分通过。"
+        )
+        evidence = "固定合成 Tank.observe 输入；对象身份沿用 4583e12 审计后的 object_id；条件别名分支尚待通用别名模型。"
+        status = "partial" if ok_base else "fail"
+        return _item("T29", title, "存储与别名", status, detail, evidence)
+    except Exception as error:
+        return _item("T29", title, "存储与别名", "fail", f"T29 检查异常：{type(error).__name__}: {error}", "")
+
+
+def _t30(ctx: Any) -> Dict[str, Any]:
+    """T30: little-endian byte-overlap on both assembly frontends (513 = 0x201)."""
+    title = "非对齐小端字节重叠写读 513"
+    try:
+        from .pipeline import build_snapshot
+        from . import valuegraph
+        results: Dict[str, Any] = {}
+        errors: List[str] = []
+        for arch in ("arm64", "x86_64"):
+            programs: Dict[str, List[str]] = {}
+            gold: Dict[str, Optional[int]] = {}
+            for name, a, b, q in (("unit0", 1, 2, 0), ("unit1", 1, 2, 1), ("unit5", 1, 2, 5),
+                                  ("unit8", 1, 2, 8), ("pattern5", 0x1234, 0x5678, 5)):
+                mem = bytearray(16)
+                mem[4:8] = int(a).to_bytes(4, "little")
+                mem[q:q + 4] = int(b).to_bytes(4, "little")
+                gold[name] = int.from_bytes(mem[4:8], "little")
+                if arch == "arm64":
+                    programs[name] = ["sub sp, sp, #16", "mov w2, #%d" % a,
+                                      "str w2, [sp, #4]", "mov w3, #%d" % b,
+                                      "stur w3, [sp, #%d]" % q, "ldr w0, [sp, #4]",
+                                      "add sp, sp, #16", "ret"]
+                else:
+                    programs[name] = ["subq $16, %rsp", "movl $%d, 4(%%rsp)" % a,
+                                      "movl $%d, %d(%%rsp)" % (b, q), "movl 4(%rsp), %eax",
+                                      "addq $16, %rsp", "retq"]
+            programs["empty"] = (["sub sp, sp, #16", "ldr w0, [sp, #4]",
+                                  "add sp, sp, #16", "ret"] if arch == "arm64" else
+                                 ["subq $16, %rsp", "movl 4(%rsp), %eax", "addq $16, %rsp", "retq"])
+            gold["empty"] = None
+            code = ".text\n" + "".join(
+                ".globl _%s\n_%s:\n" % (name, name) + "".join("    " + op + "\n" for op in ops)
+                for name, ops in programs.items())
+            with tempfile.TemporaryDirectory(prefix="codeatlas-t30-") as tmp:
+                base = Path(tmp)
+                (base / "check.s").write_text(code, encoding="utf-8")
+                (base / "codeatlas.config.json").write_text(json.dumps({
+                    "sources": [], "assembly_files": [{"id": "abi", "path": "check.s",
+                                                       "architecture": arch, "optimization": "O0"}]}),
+                    encoding="utf-8")
+                snap = build_snapshot(base, mode="full")
+            rows: Dict[str, Any] = {}
+            for name, expected in gold.items():
+                ent = next((e for e in snap.get("entities") or [] if e.get("id") == "asm:abi:" + name), None)
+                if ent is None:
+                    errors.append("%s/%s 未生成函数实体" % (arch, name))
+                    continue
+                summary = str(ent.get("summary") or "")
+                if expected is None:
+                    if not (ent.get("status") == "unknown" and "未初始化" in summary):
+                        errors.append("%s/empty 真正未初始化应保持 unknown 并标注未初始化" % arch)
+                else:
+                    got = str(ent.get("result") or "")
+                    try:
+                        got_int = int(got, 0)
+                    except ValueError:
+                        got_int = None
+                    if ent.get("status") != "modeled" or got_int != expected:
+                        errors.append("%s/%s 期望 %d，实际 %s/%s" % (arch, name, expected, ent.get("status"), got))
+                    if name == "unit5":
+                        # Overlap is not "uninitialized": all four bytes were written.
+                        if "未初始化" in summary:
+                            errors.append("%s/unit5 部分重叠被误标为未初始化" % arch)
+                        g = valuegraph.function_value_graph(snap, build_id="abi", function="unit5")
+                        content_vals = [v for v in g.get("values") or [] if v.get("value") == "513"]
+                        if not content_vals:
+                            errors.append("%s/unit5 值图未记录重组结果 513" % arch)
+                        comp = [v for v in g.get("values") or [] if v.get("value_kind") == "memory_reconstruct"]
+                        if not comp:
+                            errors.append("%s/unit5 缺少字节重组值节点与来源段" % arch)
+                        else:
+                            segs = comp[0].get("segments") or []
+                            srcs = [x.get("source") for x in segs]
+                            if not (len(segs) == 4 and len(set(srcs)) == 2 and srcs[0] != srcs[1]
+                                    and srcs[1:] == [srcs[1]] * 3 and len(comp[0].get("derived_from") or []) == 2):
+                                errors.append("%s/unit5 字节来源应按地址为 p、q、q、q（实际 %s）" % (arch, srcs))
+                rows[name] = {"status": ent.get("status"), "result": ent.get("result"),
+                              "expected": expected, "summary": summary[:120]}
+            results[arch] = rows
+        ok = not errors
+        detail = (
+            f"两架构各 6 个固定栈程序（unit q=0/1/5/8、pattern q=5、empty 对照）：{results}；"
+            f"失败 {errors}。小端偏移 4 与 1/5/8 的 32 位写入按字节区间合成；写 1 后偏移5写2，重读偏移4得 "
+            f"{results.get('arm64', {}).get('unit5', {}).get('result')} / {results.get('x86_64', {}).get('unit5', {}).get('result')} (=513)。"
+        )
+        evidence = ("字节叠层存于汇编状态（mem_bytes），精确槽快路径保留；重叠后按小端字节重组并保留原始写事件；"
+                    "真正未初始化仍为 unknown/未初始化；仅允许非对齐普通小端访问，不泛化到并发/原子或其它字节序。")
+        return _item("T30", title, "存储与别名", "pass" if ok else "fail", detail, evidence)
+    except Exception as error:
+        return _item("T30", title, "存储与别名", "fail", f"T30 检查异常：{type(error).__name__}: {error}", "")
+
+
 _PLACEHOLDERS: List[Tuple[str, str, str, str]] = [
-    ("T29", "同址/分离/部分重叠别名下写后重读", "存储与别名", "尚未实现通用对象/别名模型；仅寄存器与私有定长栈槽版本已发布。"),
-    ("T30", "非对齐小端字节重叠写读 513", "存储与别名", "当前栈槽按定长槽记录；未建模字节级部分覆盖/重组。"),
     ("T31", "同地址复用、多实例与未知布局", "存储与别名", "未实现堆分配/对象生命期/布局模型。"),
     ("T33", "分支合流、循环回边与未解出口", "存储与别名", "未做状态合流/循环回边记录。"),
     ("T34", "私有/原子/易变/设备/故障访问事件", "存储与别名", "未建模并发、原子、设备或故障语义。"),
@@ -649,6 +842,8 @@ def compute_extended(app: Any, raw: Dict[str, Any], decorated: Dict[str, Any],
     items: List[Dict[str, Any]] = []
     for tid, title, group, fn in [("T27", "栈槽写回、两次读取与加法两个输入槽可正反追溯", "值版本与状态", _t27),
                                    ("T28", "宽寄存器部分写入的保留/清零/未知高位来源可区分并逆查定义", "值版本与状态", _t28),
+                                   ("T29", "同址/分离/部分重叠别名下写后重读", "存储与别名", _t29),
+                                   ("T30", "非对齐小端字节重叠写读 513", "存储与别名", _t30),
                                    ("T32", "回调干扰下 captured_read / pre_write / entry_exit 三基准", "存储与别名", _t32)]:
         try:
             it = fn(type("_C", (), {"app": app, "raw": raw, "decorated": decorated,

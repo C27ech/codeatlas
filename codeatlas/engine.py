@@ -318,6 +318,10 @@ class _Analyzer:
             return fn, (getattr(fn, "module_path", None) or self.program.path)
         return None, None
 
+    def _fn_path(self, fn_name: str) -> str:
+        fn, path = self._function(fn_name)
+        return path or self.program.path
+
     def nonnegative_assumed(self, name: str) -> bool:
         for text in self.session.assumptions:
             if re.search(rf"(^|[^A-Za-z0-9_]){re.escape(name)}\s*(?:>=|≥|>)\s*0(?:\b|$)", text):
@@ -666,6 +670,7 @@ class _Analyzer:
                 "read_version": int(meta[4]) if len(meta) > 4 else None,
                 "line": expr.span.start_line, "col": expr.span.start_col,
                 "caller": current_fn, "epoch": int(state.unknown_epoch), "value": val,
+                "path": self._fn_path(current_fn),
             })
             self.session.reads.append({
                 "span": expr.span.to_dict(), "line": expr.span.start_line, "col": expr.span.start_col,
@@ -766,6 +771,7 @@ class _Analyzer:
             "kind": "unknown", "loc_key": None, "display": None,
             "line": span.start_line, "col": span.start_col, "caller": current_fn,
             "epoch": int(state.unknown_epoch), "callee": callee_name,
+            "path": self._fn_path(current_fn),
         })
         return Val(NUM, "result", token)
 
@@ -871,7 +877,8 @@ class _Analyzer:
             self.add_assumption(note)
         local_env = {p.name: v for p, v in zip(fn.params, args)}
         local_types = {p.name: v.meta[0] for p, v in zip(fn.params, args) if v.kind == OBJ}
-        callee_state = State(local_env, local_types, state.heap, list(state.guards))
+        callee_state = State(local_env, local_types, state.heap, list(state.guards),
+                             set(state.stale_locs), int(state.unknown_epoch))
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -888,6 +895,19 @@ class _Analyzer:
                 raise EvalError(f"{name} 存在未返回值就结束的正常路径", fn.span, "missing_return")
         if not local_returns:
             raise EvalError(f"{name} 没有正常返回路径（仅异常或不可达）", fn.span, "no_normal_return")
+        # Propagate merged effect state (stale locations + unknown-call epoch) back
+        # into the caller. Heap is shared; local env bindings are not leaked.
+        ret_states = [r.get("state") for r in local_returns if isinstance(r.get("state"), State)]
+        if not ret_states and rest:
+            ret_states = list(rest)
+        if ret_states:
+            union_stale: set = set()
+            max_epoch = int(state.unknown_epoch)
+            for rst in ret_states:
+                union_stale |= set(rst.stale_locs)
+                max_epoch = max(max_epoch, int(rst.unknown_epoch))
+            state.stale_locs |= union_stale
+            state.unknown_epoch = max_epoch
         return self.merge_returns(local_returns)
 
     def merge_returns(self, returns: List[Dict[str, Any]]) -> Val:
@@ -1004,7 +1024,8 @@ class _Analyzer:
             return [self.exec_augassign(stmt, state, stack, current_fn)]
         if tag == "return":
             val = self.eval_expr(stmt.value, state, stack, current_fn) if stmt.value is not None else Val(VOID, "literal", None)
-            frame_returns.append({"value": val, "guards": tuple(state.guards), "span": stmt.span})
+            frame_returns.append({"value": val, "guards": tuple(state.guards), "span": stmt.span,
+                                  "state": state})
             return []
         if tag == "expr":
             if stmt.value is not None:
@@ -1096,6 +1117,32 @@ class _Analyzer:
                 return True
         return False
 
+    def _write_after_read(self, compared: Optional[Val], loc_key: str, owner: str,
+                          field_name: str) -> Optional[bool]:
+        """Whether an actual field write occurred after the formula's captured read.
+
+        Reads are value-result events, not storage changes: two independent reads
+        of an unchanged field must not look like an intervening write.  Returns
+        None when the read event cannot be located (caller falls back to metadata).
+        """
+        if compared is None:
+            return False
+        events = self.session.field_events
+        ridx = None
+        for i, ev in enumerate(events):
+            if (ev.get("kind") == "read" and ev.get("loc_key") == loc_key
+                    and ev.get("value") is compared):
+                ridx = i
+                break
+        if ridx is None:
+            return None
+        for ev in events[ridx + 1:]:
+            if ev.get("kind") == "write" and (
+                    ev.get("loc_key") == loc_key
+                    or (ev.get("owner_type") == owner and ev.get("field") == field_name)):
+                return True
+        return False
+
     def exec_assign(self, stmt: Stmt, state: State, stack: List[str], current_fn: str) -> State:
         target = stmt.target
         if target is None or stmt.value is None:
@@ -1133,7 +1180,12 @@ class _Analyzer:
             # equality while leaving the historical captured-read comparison.
             compared_meta = self._field_meta(compared) if compared is not None else None
             old_meta = self._field_meta(old_val)
-            version_mismatch = bool(compared is not None and compared_meta != old_meta)
+            write_after = self._write_after_read(
+                compared if compared is not None else old_val, loc_key, owner, field_name)
+            if write_after is None:
+                version_mismatch = bool(compared is not None and compared_meta != old_meta)
+            else:
+                version_mismatch = bool(write_after)
             possible_alias_before = self._possible_alias_write_after_read(
                 compared if compared is not None else old_val, obj_id, owner, field_name)
             if possible_alias_before:
@@ -1181,6 +1233,7 @@ class _Analyzer:
                 "post_write_version": post_write_version,
                 "read_seq": self._meta_read_seq(compared_meta if compared is not None else old_meta),
                 "f02": f02, "f02_old": f02_old, "old_value": old_val, "rhs": rhs,
+                "path": self._fn_path(current_fn),
             })
             self.session.writes.append(write_record)
             state.heap[loc_key] = new_field_val
@@ -1192,17 +1245,21 @@ class _Analyzer:
         target = stmt.target
         if target is None or stmt.value is None:
             raise EvalError("复合赋值缺少目标或值", stmt.span)
-        rhs = self.eval_expr(stmt.value, state, stack, current_fn)
         op = stmt.op or "+"
         if target.kind == "name":
             name = target.name or ""
             if name not in state.env:
                 raise EvalError(f"复合赋值前未绑定 {name}", stmt.span, "unbound_name")
             old = state.env[name]
+            rhs = self.eval_expr(stmt.value, state, stack, current_fn)
             new = self.arithmetic(op, old, rhs, stmt.span)
             self._assign_name(state, name, new)
             return state
         if target.kind == "field":
+            # Python evaluation order: resolve the target object and read its
+            # current value FIRST; then evaluate the RHS (which may mutate the
+            # same object); then fetch the post-RHS pre-write state; finally
+            # compute with the captured LHS value and write back.
             base_name = target.base or ""
             base_val = state.env.get(base_name)
             if base_val is None or base_val.kind != OBJ:
@@ -1218,9 +1275,7 @@ class _Analyzer:
             if old_val is None or old_val.op != "field":
                 old_val = self._field_val(base_val, owner, field_name, display, state)
             old_meta = self._field_meta(old_val)
-            basis_epoch = self._field_read_epoch(old_val)
-            intervening_unknown = (loc_key in state.stale_locs
-                                   or (basis_epoch is not None and basis_epoch < int(state.unknown_epoch)))
+            captured_epoch = int(state.unknown_epoch)
             self.session.reads.append({
                 "span": target.span.to_dict(), "line": target.span.start_line, "col": target.span.start_col,
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
@@ -1234,33 +1289,45 @@ class _Analyzer:
                 "read_seq": self._meta_read_seq(old_meta),
                 "read_version": self._meta_version(old_meta),
                 "line": target.span.start_line, "col": target.span.start_col,
-                "caller": current_fn, "epoch": int(state.unknown_epoch), "value": old_val,
+                "caller": current_fn, "epoch": captured_epoch, "value": old_val,
+                "path": self._fn_path(current_fn),
             })
+            # RHS may write the same object field (e.g. change(t)) or call an unknown helper.
+            rhs = self.eval_expr(stmt.value, state, stack, current_fn)
+            pre_val = state.heap.get(loc_key)
+            if pre_val is None or pre_val.op != "field":
+                pre_val = self._field_val(base_val, owner, field_name, display, state)
+            pre_meta = self._field_meta(pre_val)
             new = self.arithmetic(op, old_val, rhs, stmt.span)
             new_field_val = self._new_field_version(base_val, owner, field_name, display, state)
-            pre_version = self._meta_version(old_meta)
+            read_version = self._meta_version(old_meta)
+            pre_version = self._meta_version(pre_meta)
             post_version = self._meta_version(self._field_meta(new_field_val))
+            intervening_unknown = (loc_key in state.stale_locs
+                                   or (read_version is not None and int(state.unknown_epoch) > captured_epoch))
+            intervening_write = bool((old_meta or ()) != (pre_meta or ()))
             write_record = {
                 "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "target_span": target.span.to_dict(),
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key,
                 "object_id": obj_id, "display": display, "owner_type": owner, "field": field_name,
                 "field_entity": _field_entity(self.program, owner, field_name),
-                "old_value": str(old_val), "new_value": str(new),
-                "read_version": pre_version, "pre_write_version": pre_version,
+                "old_value": str(pre_val), "new_value": str(new),
+                "read_version": read_version, "pre_write_version": pre_version,
                 "post_write_version": post_version,
                 "guards": _guard_strings(state.guards), "effect": True,
             }
             f02 = self.detect_f02(old_val, new, state, stmt.span,
-                                  intervening_unknown=intervening_unknown)
+                                  intervening_unknown=intervening_unknown,
+                                  intervening_write=intervening_write)
             if f02:
                 f02.update({"location": loc_key, "object_id": obj_id, "owner_type": owner,
                             "field": field_name, "source_line": stmt.span.start_line,
                             "source_col": stmt.span.start_col,
-                            "read_version": pre_version, "pre_write_version": pre_version,
+                            "read_version": read_version, "pre_write_version": pre_version,
                             "post_write_version": post_version,
                             "read_seq": self._meta_read_seq(old_meta),
-                            "version_match": True, "possible_alias_before": False})
+                            "version_match": not intervening_write, "possible_alias_before": False})
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
             self.session.field_events.append({
@@ -1268,10 +1335,11 @@ class _Analyzer:
                 "object_id": obj_id, "owner_type": owner, "field": field_name,
                 "line": stmt.span.start_line, "col": stmt.span.start_col,
                 "caller": current_fn, "epoch": int(state.unknown_epoch),
-                "read_version": pre_version, "pre_write_version": pre_version,
+                "read_version": read_version, "pre_write_version": pre_version,
                 "post_write_version": post_version,
                 "read_seq": self._meta_read_seq(old_meta),
-                "f02": f02, "f02_old": old_val, "old_value": old_val, "rhs": new,
+                "f02": f02, "f02_old": old_val, "old_value": pre_val, "rhs": new,
+                "path": self._fn_path(current_fn),
             })
             self.session.writes.append(write_record)
             state.heap[loc_key] = new_field_val
@@ -1418,7 +1486,18 @@ class _Analyzer:
             f02 = last_write.get("f02")
             if not isinstance(f02, dict) or not f02.get("pattern"):
                 continue
-            if last_write.get("f02_old") is not first.get("value"):
+            f02_old = last_write.get("f02_old")
+            # The formula may use a later read result, provided that read observed
+            # the same entry storage state (no write/unknown between the reads).
+            ridx = None
+            for i in range(first_idx, last_widx):
+                ev0 = events[i]
+                if ev0.get("kind") == "read" and ev0.get("value") is f02_old:
+                    ridx = i
+                    break
+            if ridx is None:
+                continue
+            if any(events[i].get("kind") in ("write", "unknown") for i in range(first_idx + 1, ridx)):
                 continue
             # Any unknown call after the last write may change the field before
             # exit; entry-exit direction is then not closed.
@@ -1487,8 +1566,8 @@ class _Analyzer:
         for seq, ev in enumerate(self.session.field_events):
             kind = ev.get("kind")
             item: Dict[str, Any] = {"seq": seq, "kind": kind, "caller": ev.get("caller"),
-                                    "line": ev.get("line"), "col": ev.get("col"),
-                                    "epoch": ev.get("epoch")}
+                                    "path": ev.get("path"), "line": ev.get("line"),
+                                    "col": ev.get("col"), "epoch": ev.get("epoch")}
             if kind in ("read", "write"):
                 item.update({
                     "location": ev.get("loc_key"), "display": ev.get("display"),

@@ -1472,6 +1472,10 @@ class _State:
     # current content of each register / fixed stack slot.
     reg_versions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     mem_versions: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    # Byte-addressed stack memory overlay: offset -> {byte, known, store offset/size}.
+    # Exact fixed slots remain the fast path; overlapping/partial writes use this
+    # byte map to reconstruct little-endian values or explain missing bytes.
+    mem_bytes: Dict[int, Dict[str, Any]] = field(default_factory=dict)
 
 
 def _normalise_literal(c: Cond, truth: bool) -> Tuple[Cond, bool]:
@@ -2101,7 +2105,8 @@ class _Session:
                       mem=dict(st.mem), flags=st.flags, guards=st.guards,
                       call_stack=st.call_stack,
                       reg_versions={k: dict(v) for k, v in st.reg_versions.items()},
-                      mem_versions={k: dict(v) for k, v in st.mem_versions.items()})
+                      mem_versions={k: dict(v) for k, v in st.mem_versions.items()},
+                      mem_bytes={k: dict(v) for k, v in st.mem_bytes.items()})
 
     def _lazy_atom(self, st: _State, canon: str) -> Optional[Sym]:
         if st.func != self.entry or st.call_stack:
@@ -2339,6 +2344,8 @@ class _Session:
         off = addr.offset
         out: Optional[Value] = None
         hit_loc: Optional[str] = None
+        byte_content: Optional[str] = None
+        byte_state: Optional[str] = None
         # Prefer an exact slot; otherwise find a wider stored value covering it.
         if off in st.mem:
             s, v = st.mem[off]
@@ -2362,7 +2369,40 @@ class _Session:
                         out = _const((v.n >> shift) & ((1 << (size * 8)) - 1))
                         break
         if out is None:
-            out = Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
+            cells = [st.mem_bytes.get(off + i) for i in range(size)]
+            written = [c for c in cells if c is not None]
+            if written:
+                if all(c is not None and c.get("known") and isinstance(c.get("byte"), int) for c in cells):
+                    # Little-endian byte reconstruction from the covering writes.
+                    n = sum(int(c["byte"]) << (8 * i) for i, c in enumerate(cells))
+                    out = _const(n, size * 8)
+                    hit_loc = self._loc_stack(off, size)
+                    if self._tracking(st) and self._active is not None:
+                        segs = []
+                        src_tokens: List[str] = []
+                        for i, c in enumerate(cells):
+                            tok = c.get("content_token") or "unknown"
+                            if tok not in src_tokens:
+                                src_tokens.append(tok)
+                            segs.append({"start": 8 * i, "end": 8 * (i + 1),
+                                         "source": tok, "role": "memory_byte"})
+                        byte_content = self._make_value(
+                            out, "memory_reconstruct", size * 8, segs, st,
+                            op_info=self._active, derived_from=src_tokens,
+                            note="按字节区间重叠后的实际内容重组（小端；来源按字节偏移）")
+                        byte_state = self._make_state(hit_loc, byte_content, "composite", st,
+                                                      op_info=self._active,
+                                                      note="字节范围重组后的合成状态（含各字节内容来源）")
+                else:
+                    bad = []
+                    for i, c in enumerate(cells):
+                        if c is None:
+                            bad.append("字节%d 未写入" % (off + i))
+                        elif not c.get("known"):
+                            bad.append("字节%d（%s）" % (off + i, c.get("reason") or "来源未知"))
+                    out = Unknown("栈槽 [sp%+d] 部分字节重叠/符号写入后无法完整重组：%s；保留原始写入，不把已写字节当作未初始化" % (off, "、".join(bad[:6])))
+            else:
+                out = Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
         if self._tracking(st) and self._active is not None:
             if out is not None:
                 out = _truncate(out, size * 8)
@@ -2394,6 +2434,8 @@ class _Session:
                 if state_tok is None:
                     state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
                                                  note="未记录的栈槽状态；内容未知")
+            if byte_content is not None:
+                content_tok, state_tok = byte_content, byte_state
             self._mem_read_record(st, addr, size, content_tok, state_tok, hit_loc, out)
         if out is not None:
             out = _truncate(out, size * 8)
@@ -2415,9 +2457,31 @@ class _Session:
                 del st.mem[o]
                 st.mem_versions.pop(o, None)
         stored = _truncate(value, size * 8)
+        # Record actual little-endian bytes for every store.  A later partial
+        # overlap invalidates the exact slot but the byte overlay remains able
+        # to reconstruct a read range (or report exactly which bytes are
+        # missing/unknown instead of calling written memory uninitialised).
+        if isinstance(stored, Const):
+            n = int(stored.n) & ((1 << (size * 8)) - 1)
+            for i in range(size):
+                st.mem_bytes[off + i] = {"known": True, "byte": (n >> (8 * i)) & 0xFF,
+                                         "store_offset": off, "store_size": size}
+        else:
+            for i in range(size):
+                st.mem_bytes[off + i] = {"known": False,
+                                         "reason": "写入值 %s 不是常量，无法静态拆分字节" % fmt(stored),
+                                         "store_offset": off, "store_size": size}
         st.mem[off] = (size, stored)
         if self._tracking(st) and self._active is not None:
             self._mem_write_record(st, addr, size, stored, old_state, original_value=value)
+            # Remember the content-version token that owns each covered byte.
+            mv = st.mem_versions.get(off)
+            ctoken = (mv or {}).get("value")
+            if ctoken:
+                for i in range(size):
+                    cell = st.mem_bytes.get(off + i)
+                    if cell is not None:
+                        cell["content_token"] = ctoken
 
     def _arm_addr_of(self, st: _State, mem_tok: str) -> Tuple[str, int]:
         parsed = _arm_mem(mem_tok)

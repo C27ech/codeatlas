@@ -4761,11 +4761,17 @@ def _add_write_result(index: "_Index", resp: _Response, op: Dict[str, Any], fiel
 
 
 def _resolve_fields(index: "_Index", objects: Sequence[str]) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """Resolve field terms to ALL equally-strong field entities.
+
+    Same-named fields in different files/types are distinct entities.  The old
+    "single best" map silently dropped all but the first match; retain every
+    tied candidate so callers can list all writes or report ambiguity.
+    """
     resolved: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     conflicts: List[str] = []
     unmatched: List[str] = []
     for obj in objects:
-        best: Optional[Dict[str, Any]] = None
+        label_hits: List[Dict[str, Any]] = []
         for fid, label in index.labels_entities.items():
             ent = index.entity_by_id.get(fid)
             if ent is None or _s(ent.get("kind")).casefold() != "field":
@@ -4779,8 +4785,10 @@ def _resolve_fields(index: "_Index", objects: Sequence[str]) -> Tuple[List[Dict[
                     conflicts.append("%s（字段 %s 的候选名存在冲突，已冻结传播，不当作事实）" % (obj, _field_original_name(ent)))
                 continue
             q, ch = _label_matches_term(label, obj)
-            if q > 0 and (best is None or q > best["quality"]):
-                best = {"field": ent, "label": label, "quality": q, "channel": "alias", "term": obj}
+            if q > 0:
+                label_hits.append({"field": ent, "label": label, "quality": q,
+                                   "channel": "alias", "term": obj})
+        exact_hits: List[Dict[str, Any]] = []
         for field in index.field_entities:
             fname = _s(field.get("name"))
             qname = _s(field.get("qualified_name"))
@@ -4788,20 +4796,37 @@ def _resolve_fields(index: "_Index", objects: Sequence[str]) -> Tuple[List[Dict[
             if not fname:
                 continue
             if obj.casefold() in (fname.casefold(), qname.casefold(), foralt.casefold()):
-                if best is None or best["quality"] < 2:
-                    best = {"field": field, "label": None, "quality": 2, "channel": "original_name", "term": obj}
-        if best is None:
+                exact_hits.append({"field": field, "label": None, "quality": 2,
+                                   "channel": "original_name", "term": obj})
+        chosen: List[Dict[str, Any]] = []
+        if label_hits:
+            best_q = max(h["quality"] for h in label_hits)
+            top_labels = [h for h in label_hits if h["quality"] == best_q]
+            if best_q > 2:
+                chosen = top_labels
+            else:
+                chosen = list(top_labels)
+                seen = {_s(h["field"].get("id")) for h in chosen}
+                for h in exact_hits:
+                    if _s(h["field"].get("id")) not in seen:
+                        chosen.append(h)
+                        seen.add(_s(h["field"].get("id")))
+        else:
+            chosen = exact_hits
+        if not chosen:
             unmatched.append(obj)
             continue
-        fid = _s(best["field"].get("id"))
-        if fid in resolved:
-            old = resolved[fid]
-            if best["quality"] > old["quality"]:
-                old.update(best)
-            old["channels"] = _merge_unique(old.get("channels") or [], [best["channel"]])
-        else:
-            best["channels"] = [best["channel"]]
-            resolved[fid] = best
+        for best in chosen:
+            fid = _s(best["field"].get("id"))
+            if fid in resolved:
+                old = resolved[fid]
+                # Prefer a labeled/candidate quality over plain original-name hit.
+                if best["quality"] > old["quality"]:
+                    old.update(best)
+                old["channels"] = _merge_unique(old.get("channels") or [], [best["channel"]])
+            else:
+                best["channels"] = [best["channel"]]
+                resolved[fid] = best
     return list(resolved.values()), conflicts, unmatched
 
 
