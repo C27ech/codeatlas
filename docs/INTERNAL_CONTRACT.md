@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.4`
+- 分析器版本：`ca-2026.12.5`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.4",
+  "analysis_version": "ca-2026.12.5",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -270,6 +270,26 @@
 - 检索：`search_snapshot` 的 `ownership` 意图识别“直接上层 / 成员 / 功能路径 / 用途说明 / 功能上下文 / 共享组件”等线索；结果 `kind` 可为 `group`、`member`、`ownership_path`、`ownership_context`，并带 `edge_ids/path_key/node_ids/notes/evidence`。无归属线索的既有查询不进入该意图。
 - 验收：`/api/acceptance` 额外返回 `ownership_acceptance`，为 T01 补充 `T01-M1..M5`（4 通过 / 1 部分 / 0 失败）；不计入 26 项或 T27–T40 的计数。`T01-M2` partial 因 Web 树形导航的持久化展开/折叠与多路径高亮尚未接入前端；图/查询层已经支持两条路径独立保留。
 
+### 2.5 可选扩展：temporal_bases 比较基准与 T32 claims
+
+`snapshot.temporal_bases` 是记录比较基准约定的可选元数据（旧快照缺失时读取器按无 basis 的 F02 claim 视为 `pre_store_value`，不当作零结论）：
+
+```jsonc
+"temporal_bases": {
+  "schema": "temporal-bases-1", "status": "recorded",
+  "canonical": ["captured_read", "pre_store_value", "entry_exit"],
+  "aliases": {"pre_write": "pre_store_value"},
+  "note": "设计名 pre_write 与实际线上名 pre_store_value 的兼容映射"
+}
+```
+
+- `captured_read`：写回表达式中实际比较的历史读取值；读取后存在未展开调用时 F02 `strict_decrease`/`non_increasing` 仍可发布，但 `coverage="partial"`、`scope.comparison_basis="captured_read"`，不得满足默认 `pre_write` 严格下降。未使用重读不会把参与计算的旧读取换成新版本。
+- `pre_store_value`：写回前紧邻状态。无未知干扰（或重新读取的新值被实际用于计算且之后无干扰）时为 `closed`；有未知调用且仍用旧值时为 `partial`/`captured_read`。`scope.comparison_basis_design="pre_write"` 标注设计名；`codeatlas.temporal.canonical_basis("pre_write") == "pre_store_value"`，`claims_by_basis(..., basis="pre_write")` 与 `pre_write_claims` 接受该别名。默认“严格下降”查询只使用 `pre_store_value` 写向结论或显式入口出口谓词，不用 captured_read 填充。
+- `entry_exit`：入口状态到正常返回出口状态的净变化。`scope.comparison_basis="entry_exit"`；独立谓词 `entry_exit_strict_decrease` / `entry_exit_non_increasing`，`scope` 含 `entry_value`、`exit_value`、`entry_read_line`、`write_line`、`condition`（如 `入口值 > 0`、`d > 0`）与 `entry_exit_kind="normal_return"`。仅当函数无分支/异常、该字段首事件为 epoch=0 的入口读、末次字段写是该 F02 写、且写后无未知调用时发布；写后另有写入、入口先写、分支、写后未知调用均不发布。仅支持单一已知字段、普通整数、单一路径正常返回。
+- T32 见证：入口 10、回调可能改为 1、d=2、写回 8——历史下降 2、入口→出口净下降 2；写回前若为 1 则本次写入上升 7，故事实上不发布 `pre_store_value` 严格下降。
+- `codeatlas.temporal` API：`canonical_basis`、`claim_basis`、`claims_by_basis(snapshot, function=, field_entity=, basis=)`、`pre_write_claims`、`entry_exit_claims`、`temporal_metadata`。返回分组按 canonical basis；filter basis 接受设计别名 `pre_write`。旧 claim 无 `comparison_basis` 时仅 `strict_decrease`/`non_increasing` 视为 `pre_store_value`。批量读取入口出口时不会把它混入 `strict_decrease` 集合。
+- 验收：扩展矩阵 T27–T40 当前 T27、T28、T32 通过（**3 通过 / 0 部分 / 0 失败 / 11 未运行**）；T32 检查 captured/unused/fresh/clean/extra_write/entry-write+分支六种构造、别名兼容与见证数值。`test_t32.py` 4 项为回归保护。
+
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）
 
 `analyze_program(model, entry=None, bindings=None, collect_... )` 留给核心实现；外部只依赖其生成的 `AnalysisResult` 再经快照构建器转成上节形状。
@@ -444,7 +464,7 @@ class OpenAICompatibleProvider(Provider)
 - `GET /api/tasks?snapshot_id=` → `{tasks}`；`POST /api/tasks/plan` `{mode?: "health"|"all"}` → `{tasks, created}`，幂等（同快照+同 cache key 不重复创建）；`POST /api/tasks/{id}/run` → `{task, annotation?, validation, llm}`；`POST /api/tasks/run` `{max?: 3}` → `{tasks, results, llm}`；`POST /api/tasks/{id}/dismiss` → `{task}`。
 - `GET /api/settings/llm` → `{provider, model, available_providers, remote_configured, budget}`；`POST /api/settings/llm` `{provider, model?, budget?}` → 同形。远程不可用而选择 `openai` 时返回 422。
 - `GET /api/observations?snapshot_id=` → `{observations}`；`POST /api/observations` `{run_id?, build_id, entry, target_name?, inputs?, events?:[], note?}` → 写入演示/手工运行记录；`DELETE /api/observations/{id}` 删除自己添加的记录。
-- `GET /api/acceptance?snapshot_id=` → `{items:[{id:"T01", title, group, status:"pass"|"partial"|"fail", evidence, detail}], passed, partial, failed, total, extended}`。`items/passed/...` 只计 T01–T26；`extended` 为 v0.3 的 T27–T40 独立矩阵，状态取 `pass|partial|fail|not_run`，`not_run` 不计入通过数。可由验收模块基于实时快照/批注计算，并在响应头 `X-CodeAtlas-Acceptance` 写计数。
+- `GET /api/acceptance?snapshot_id=` → `{items:[{id:"T01", title, group, status:"pass"|"partial"|"fail", evidence, detail}], passed, partial, failed, total, extended}`。`items/passed/...` 只计 T01–T26；`extended` 为 v0.3 的 T27–T40 独立矩阵（当前 T27/T28/T32 pass），状态取 `pass|partial|fail|not_run`，`not_run` 不计入通过数。可由验收模块基于实时快照/批注计算，并在响应头 `X-CodeAtlas-Acceptance` 写计数。
 - `GET /api/activity?limit=30` → `{activity:[{id, at, kind, title, detail, snapshot_id}]}`。
 - 静态资源：`GET /` 返回 `web/dist/index.html`；`GET /assets/*` 返回构建产物；未知非 `/api/` 路径回退到 `index.html`；`/api/*` 未匹配返回 JSON 404。支持 `--port`，测试可传 `port=0` 由 `ThreadingHTTPServer` 选端口。
 

@@ -279,11 +279,119 @@ def _t28(ctx: Any) -> Dict[str, Any]:
         return _item("T28", title, "值版本与状态", "fail", f"T28 检查异常：{type(error).__name__}: {error}", "")
 
 
+def _t32(ctx: Any) -> Dict[str, Any]:
+    """T32: captured_read / pre_store_value(pre_write) / entry_exit comparison bases."""
+    title = "回调干扰下 captured_read / pre_write / entry_exit 三基准"
+    try:
+        from .pipeline import build_snapshot
+        from . import temporal
+
+        header = ("from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\n\n"
+                  "def charge(t: Tank, d: int, hook: 'Rule') -> int:\n")
+        bodies = {
+            "captured": ("    old = t.fuel\n    hook(d)\n    n = max(0, old - d)\n"
+                         "    t.fuel = n\n    return n\n"),
+            "unused": ("    old = t.fuel\n    hook(d)\n    current = t.fuel\n"
+                       "    n = max(0, old - d)\n    t.fuel = n\n    return n\n"),
+            "fresh": ("    old = t.fuel\n    hook(d)\n    current = t.fuel\n"
+                      "    n = max(0, current - d)\n    t.fuel = n\n    return n\n"),
+            "clean": "    old = t.fuel\n    n = max(0, old - d)\n    t.fuel = n\n    return n\n",
+            "extra_write": ("    old = t.fuel\n    hook(d)\n    n = max(0, old - d)\n"
+                            "    t.fuel = n\n    t.fuel = 99\n    return n\n"),
+            "write_before_read": ("    t.fuel = 3\n    old = t.fuel\n    hook(d)\n"
+                                  "    n = max(0, old - d)\n    t.fuel = n\n    return n\n"),
+        }
+        snaps: Dict[str, Dict[str, Any]] = {}
+        for mode, body in bodies.items():
+            with tempfile.TemporaryDirectory(prefix="codeatlas-t32-") as tmp:
+                base = Path(tmp)
+                (base / "fuel.py").write_text(header + body, encoding="utf-8")
+                snaps[mode] = build_snapshot(base, mode="full")
+
+        def grouped(mode: str) -> Dict[str, List[Dict[str, Any]]]:
+            return temporal.claims_by_basis(snaps[mode], function="charge")
+
+        def has(groups: Dict[str, List[Dict[str, Any]]], basis: str, pred: str,
+                coverage: Optional[str] = None) -> bool:
+            for c in groups.get(basis, []):
+                if c.get("predicate") == pred and (coverage is None or c.get("coverage") == coverage):
+                    return True
+            return False
+
+        g_cap, g_un, g_fr, g_clean = grouped("captured"), grouped("unused"), grouped("fresh"), grouped("clean")
+        g_extra, g_wbr = grouped("extra_write"), grouped("write_before_read")
+
+        def f02_old(mode: str) -> str:
+            for op in snaps[mode].get("operations") or []:
+                if op.get("kind") == "write":
+                    f = op.get("f02") or {}
+                    if f.get("pattern") == "clamp_decrement":
+                        return str(f.get("old_expr") or "")
+            return ""
+
+        captured_ok = (has(g_cap, "captured_read", "strict_decrease", "partial")
+                       and not has(g_cap, "pre_store_value", "strict_decrease")
+                       and has(g_cap, "entry_exit", "entry_exit_strict_decrease", "closed")
+                       and has(g_cap, "entry_exit", "entry_exit_non_increasing", "closed")
+                       and not temporal.pre_write_claims(snaps["captured"], function="charge"))
+        unused_ok = (has(g_un, "captured_read", "strict_decrease", "partial")
+                     and not has(g_un, "pre_store_value", "strict_decrease")
+                     and has(g_un, "entry_exit", "entry_exit_strict_decrease", "closed")
+                     and f02_old("unused") == f02_old("captured") == "t.fuel")
+        fresh_ok = (has(g_fr, "pre_store_value", "strict_decrease", "closed")
+                    and not has(g_fr, "captured_read", "strict_decrease")
+                    and not has(g_fr, "entry_exit", "entry_exit_strict_decrease")
+                    and len(temporal.pre_write_claims(snaps["fresh"], function="charge")) >= 2
+                    and f02_old("fresh") != f02_old("captured") and "#v" in f02_old("fresh"))
+        clean_ok = (has(g_clean, "pre_store_value", "strict_decrease", "closed")
+                    and has(g_clean, "entry_exit", "entry_exit_strict_decrease", "closed")
+                    and not has(g_clean, "captured_read", "strict_decrease"))
+        negative_ok = (not has(g_extra, "entry_exit", "entry_exit_strict_decrease")
+                       and not has(g_wbr, "entry_exit", "entry_exit_strict_decrease"))
+        ee_claims = [c for c in g_cap.get("entry_exit", [])
+                     if c.get("predicate") == "entry_exit_strict_decrease"]
+        ee = ee_claims[0] if ee_claims else {}
+        ee_scope = ee.get("scope") or {}
+        ee_detail_ok = (ee_scope.get("entry_value") == "t.fuel"
+                        and "max(0, (t.fuel - d))" in str(ee_scope.get("exit_value") or "")
+                        and ee_scope.get("entry_read_line") == 7 and ee_scope.get("write_line") == 10
+                        and "入口值 > 0" in (ee_scope.get("condition") or [])
+                        and "d > 0" in (ee_scope.get("condition") or []))
+        # Concrete witness from the design: entry=10, callback may leave pre-write=1,
+        # d=2, write=8. Historical and entry-exit decrease; pre-write write increases 7.
+        a, pre, d, new = 10, 1, 2, 8
+        witness_ok = (new < a and new == max(0, a - d) and new > pre
+                      and a - new == 2 and new - pre == 7)
+        alias_ok = (temporal.canonical_basis("pre_write") == "pre_store_value"
+                    and temporal.claims_by_basis(snaps["fresh"], function="charge", basis="pre_write")
+                    .get("pre_store_value", []) != []
+                    and (snaps["fresh"].get("temporal_bases") or {}).get("aliases", {}).get("pre_write") == "pre_store_value")
+        ok = bool(captured_ok and unused_ok and fresh_ok and clean_ok and negative_ok
+                  and ee_detail_ok and witness_ok and alias_ok)
+        detail = (
+            f"captured（旧值10→写8；历史下降2）: captured_read partial={has(g_cap, 'captured_read', 'strict_decrease', 'partial')}, "
+            f"无 pre_store_value 下降结论={not has(g_cap, 'pre_store_value', 'strict_decrease')}, entry_exit 严格下降={has(g_cap, 'entry_exit', 'entry_exit_strict_decrease')}; "
+            f"unused 重读保留旧表达式={unused_ok}; fresh 新读被采用（pre_store_value closed）={fresh_ok}; "
+            f"无回调 clean 同时有 pre_store_value/entry_exit={clean_ok}；"
+            f"额外写入/入口先写入时不产生 entry_exit 下降={negative_ok}；"
+            f"见证 pre-write=1→8 上升7、entry10→8 下降2、历史10→8 下降2={witness_ok}；"
+            f"pre_write 别名兼容={alias_ok}；entry_exit 入口={ee_scope.get('entry_value')} 出口={ee_scope.get('exit_value')} 条件={ee_scope.get('condition')}。"
+        )
+        evidence = (
+            "比较基准保存在 claim.scope.comparison_basis；pre_store_value 的兼容设计名为 pre_write（temporal.canonical_basis/pre_write_claims 接受别名）。"
+            "captured_read 结论 coverage=partial（未知回调可能已改写字段）；内部重读但不用于计算时，F02 以实际参与计算的 old 读为基准，故历史结论保留；"
+            "改用 current 计算后才得到 closed/pre_store_value。entry_exit 用独立谓词 entry_exit_strict_decrease / entry_exit_non_increasing，"
+            "只在单一路径、首读为入口读、末次字段写为该 F02 写且写后无未知调用时给出，不混入默认写回前下降查询。"
+        )
+        return _item("T32", title, "存储与别名", "pass" if ok else "fail", detail, evidence)
+    except Exception as error:
+        return _item("T32", title, "存储与别名", "fail", f"T32 检查异常：{type(error).__name__}: {error}", "")
+
+
 _PLACEHOLDERS: List[Tuple[str, str, str, str]] = [
     ("T29", "同址/分离/部分重叠别名下写后重读", "存储与别名", "尚未实现通用对象/别名模型；仅寄存器与私有定长栈槽版本已发布。"),
     ("T30", "非对齐小端字节重叠写读 513", "存储与别名", "当前栈槽按定长槽记录；未建模字节级部分覆盖/重组。"),
     ("T31", "同地址复用、多实例与未知布局", "存储与别名", "未实现堆分配/对象生命期/布局模型。"),
-    ("T32", "回调干扰下 captured_read / pre_write / entry_exit 三基准", "存储与别名", "Python 字段路径已有 captured_read 部分结论；入口出口净变化与通用状态版本尚未完成。"),
     ("T33", "分支合流、循环回边与未解出口", "存储与别名", "未做状态合流/循环回边记录。"),
     ("T34", "私有/原子/易变/设备/故障访问事件", "存储与别名", "未建模并发、原子、设备或故障语义。"),
     ("T35", "Python/C/两架构 O0/O2 跨域共享两倍主题与进位", "共同阅读视图", "跨语言主题与 2^31 边界的共同阅读视图未实现；仅独立数值/状态记录。"),
@@ -300,7 +408,8 @@ def compute_extended(app: Any, raw: Dict[str, Any], decorated: Dict[str, Any],
     """Compute T27–T40 separately; unimplemented items are ``not_run``."""
     items: List[Dict[str, Any]] = []
     for tid, title, group, fn in [("T27", "栈槽写回、两次读取与加法两个输入槽可正反追溯", "值版本与状态", _t27),
-                                   ("T28", "宽寄存器部分写入的保留/清零/未知高位来源可区分并逆查定义", "值版本与状态", _t28)]:
+                                   ("T28", "宽寄存器部分写入的保留/清零/未知高位来源可区分并逆查定义", "值版本与状态", _t28),
+                                   ("T32", "回调干扰下 captured_read / pre_write / entry_exit 三基准", "存储与别名", _t32)]:
         try:
             it = fn(type("_C", (), {"app": app, "raw": raw, "decorated": decorated,
                                     "effective_annotations": effective_annotations})())

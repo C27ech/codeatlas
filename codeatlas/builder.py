@@ -1512,6 +1512,10 @@ class SnapshotBuilder:
             f02_coverage = "partial" if intervening else "closed"
             display_name = op["display"] if "display" in op else op["location"]["key"]
             basis_scope = {"comparison_basis": f02.get("comparison_basis", "pre_store_value")}
+            if basis_scope["comparison_basis"] == "pre_store_value":
+                # Design name (工程框架/10 §4.2) vs. actual wire contract: readers
+                # accepting either name map pre_write -> pre_store_value.
+                basis_scope["comparison_basis_design"] = "pre_write"
             # strict decrease
             if intervening:
                 strict_summary = (f"写回 {display_name}：读取旧值与写回之间存在未展开调用，可能已修改同字段；"
@@ -1558,6 +1562,86 @@ class SnapshotBuilder:
                 counterexamples=[{"inputs": "旧值 = 0, d = 0", "difference": "下界成立，但数值未下降"}],
                 discriminator="clamp-lb",
             )
+        # T32 entry_exit claims: net change from entry state to selected normal
+        # exit state (distinct predicate/basis from captured_read/pre_store_value).
+        ee_by_key = {}
+        for ee in res.get("temporal_bases") or []:
+            if not isinstance(ee, dict):
+                continue
+            ek = (int(ee.get("write_line") or 0), int(ee.get("write_col") or 1))
+            slot = ee_by_key.setdefault(ek, {})
+            slot.update(ee)
+            if ee.get("predicate") == "entry_exit_strict_decrease":
+                slot["entry_exit_strict_conditions"] = list(ee.get("conditions") or [])
+            elif ee.get("predicate") == "entry_exit_non_increasing":
+                slot["entry_exit_noninc_conditions"] = list(ee.get("conditions") or [])
+        if ee_by_key:
+            for w in self.f02_writes:
+                if w["caller"] != name or w["caller_id"] != fn_id:
+                    continue
+                key = (int(w["record"].get("line") or 0), int(w["record"].get("col") or 1))
+                ee = ee_by_key.get(key)
+                if not ee:
+                    continue
+                op = self.op_by_id[w["op_id"]]
+                write_span = op["span"]
+                read_ev = None
+                for rd in res.get("reads", []):
+                    if (rd.get("loc_key") == w["record"].get("loc_key")
+                            and rd.get("line") == ee.get("entry_read_line")):
+                        read_ev = rd
+                        break
+                ee_ev = [_source_evidence(path, write_span,
+                                          f"写回 {op['location']['key'] if op.get('location') else ''}", fn_id)]
+                if read_ev:
+                    ee_ev.append(_source_evidence(path, read_ev["span"],
+                                                  f"入口读取 {read_ev['display']}", fn_id))
+                ee_ev.append(_rule_evidence("F02"))
+                ee_base = {
+                    "entry": name, "domain": domains,
+                    "field_entity": w.get("field_entity"), "lower_bound": 0,
+                    "decrement": ee.get("decrement"), "preconditions": assumptions,
+                    "observables": ["writes", "entry_exit"],
+                    "comparison_basis": "entry_exit",
+                    "comparison_basis_design": "entry_exit",
+                    "entry_value": ee.get("entry_value"),
+                    "exit_value": ee.get("exit_value"),
+                    "entry_read_line": ee.get("entry_read_line"),
+                    "write_line": ee.get("write_line"),
+                    "entry_exit_assumptions": ee.get("assumptions") or [],
+                    "entry_exit_kind": "normal_return",
+                }
+                ee_strict = list(ee.get("entry_exit_strict_conditions") or [])
+                ee_noninc = list(ee.get("entry_exit_noninc_conditions") or [])
+                if ee_strict:
+                    self.add_claim(
+                        op["id"], "entry_exit_strict_decrease", " 且 ".join(ee_strict),
+                        (f"入口到出口净变化：当 {' 且 '.join(ee_strict)} 时，正常返回出口值严格小于入口值"
+                         f"（入口 {ee.get('entry_value')} → 出口 {ee.get('exit_value')}）；"
+                         "即使中途未知调用可能改写字段，末次写回覆盖该字段且写回后无未知调用。"),
+                        strength="conditional", quantifier="all", coverage="closed",
+                        scope={**ee_base, "condition": ee_strict,
+                               "preconditions": assumptions + list(ee.get("assumptions") or [])},
+                        observables=["writes", "entry_exit"], basis="rule",
+                        evidence=ee_ev, assumptions=assumptions, unknowns=[],
+                        counterexamples=[{"inputs": "入口值 = 0, d > 0", "difference": "出口仍为 0，净变化未下降"},
+                                         {"inputs": "入口值 < 0, d = 0", "difference": "入口值就落入钳位区间，出口为 0 > 入口值"}],
+                        discriminator=f"entry-exit-strict-{ee.get('write_line')}-{ee.get('write_col')}",
+                    )
+                if ee_noninc:
+                    self.add_claim(
+                        op["id"], "entry_exit_non_increasing", " 且 ".join(ee_noninc),
+                        (f"入口到出口净变化：当 {' 且 '.join(ee_noninc)} 时，正常返回出口值不大于入口值"
+                         f"（入口 {ee.get('entry_value')} → 出口 {ee.get('exit_value')}）；"
+                         "该结论只比较入口与出口状态，不等于本次写入相对写回前状态的方向。"),
+                        strength="conditional", quantifier="all", coverage="closed",
+                        scope={**ee_base, "condition": ee_noninc,
+                               "preconditions": assumptions + list(ee.get("assumptions") or [])},
+                        observables=["writes", "entry_exit"], basis="rule",
+                        evidence=ee_ev, assumptions=assumptions, unknowns=[],
+                        counterexamples=[{"inputs": "入口值 < 0, d = 0", "difference": "出口为 0，严格大于入口值"}],
+                        discriminator=f"entry-exit-noninc-{ee.get('write_line')}-{ee.get('write_col')}",
+                    )
         # proof gaps
         for idx, gap in enumerate(proof_gaps):
             ev = [_source_evidence(path, res["span"], f"入口 {name}", fn_id), _rule_evidence("B06")]
@@ -1712,6 +1796,15 @@ class SnapshotBuilder:
                 "schema": "vg-1", "status": "not_recorded",
                 "reason": "本快照没有汇编构建，未生成值/状态版本图（未记录不等于零访问）",
             }),
+            "temporal_bases": {
+                "schema": "temporal-bases-1", "status": "recorded",
+                "canonical": ["captured_read", "pre_store_value", "entry_exit"],
+                "aliases": {"pre_write": "pre_store_value"},
+                "note": ("比较基准：captured_read=读取时捕获的历史值；pre_store_value=写回前紧邻状态"
+                         "（设计文档名 pre_write，读取接口兼容别名）；entry_exit=入口状态与正常返回出口状态。"
+                         "每条结论在 claim.scope.comparison_basis 标明基准；入口出口结论单独使用 "
+                         "entry_exit_strict_decrease / entry_exit_non_increasing，不混入默认写回前下降查询。"),
+            },
             "ownership": (owner_info if owner_info is not None else {
                 "schema": "ca-ownership-1", "status": "not_recorded", "views": [], "conflicts": [],
                 "note": "本快照未导入逻辑归属清单；未记录不等于节点没有上层或成员。",

@@ -100,3 +100,15 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **验收变异**：T10 增加 `VERSION_OF`/`CONTENT` 关系族要求；T27 增加逐项关系族（STATE_IN 154/155、STATE_OUT 153、CONTENT、VERSION_OF、DEFINES 154/155、FLOWS_TO、USES 156 两槽）；T28 增加 FLOWS_TO/CONTENT/DEFINES 关系族。删除任一关系族（评审的变异对照）现在均失败。`T28_ASM` 改为可汇编的 `movz w0,#0x5678; movk w0,#0x1234,lsl #16`；clang 汇编语法 4/4 通过。
 - **未使用重读保留历史基准**：`State.unknown_epoch` 按路径递增并由字段读取记录捕获 epoch；F02 从 `max(0, left-d)` 取实际比较的 `left` 作为基准，而非堆中“最新读取”。未使用重读后，旧值比较仍是 `partial + captured_read`；改用重读值比较才是 `closed + pre_store_value`。
 - 新增 `tests/test_vg_review_fixes.py` 6 项，自动化测试 **319 → 325 项**全部通过；原有 26 项验收保持 26/0/0，扩展 T27/T28 与 T01-M 结果不变。仍未解决的是原评审材料中标注的设计性/下游问题（真实效果评测、更多语言/内存/并发范围等），不是本轮已清零的数值/来源缺陷。
+
+## 8. 审计后续：T32 比较基准（captured_read / pre_write / entry_exit）
+
+阅读独立审计 `docs/review/vg1-6e74377/README.md` 与 `plan.md` 后，按建议顺序在 `873d397`（已完成多上层和 vg-1 数值/来源/定位修复，独立 vg_review 24/24）基础上完成 T32 的第一批范围。
+
+- **审计报告中的 P0/P1 现状**：新增 `tests/test_vg_review_fixes.py` 后，`vg_review.py --check` 在当前工作区为 24/24 通过 + 汇编语法 4/4；窄位宽、部分写入、LDP/pop 来源、栈偏移、状态来源/消费、token 歧义、T10/T27/T28 变异检测和未使用重读历史基准均已修复并保留回归（详见第 7 节）。审计方对 `6e74377` 的原始结果不回写，仍留在本地 `docs/review/`。
+- **T32 范围落地**：`engine.Session.field_events` 按序记录字段读/写/未知调用；`temporal_bases` 元数据申明 `captured_read`、`pre_store_value`（设计别名 `pre_write`）、`entry_exit`。新增 `codeatlas/temporal.py`，`claims_by_basis` / `pre_write_claims` / `entry_exit_claims` / `canonical_basis` 接受设计别名并提供兼容读取；旧无 basis 的 F02 写向 claim 只推断为 `pre_store_value`。
+- **三基准分离与见证**：历史 `captured_read`（有未知回调时 `partial`）、写回前 `pre_store_value`（无干扰或重读新值实际参与计算且之后无干扰时 `closed`）、入口出口 `entry_exit` 分别发布。受控 `Tank.charge`：入口 10、回调可改为 1、d=2、写 8——历史/入口出口均下降 2，但相对写回前 1→8 上升 7；captured 模式不发布 `pre_store_value` 严格下降。
+- **入口出口限制**：当前仅支持单一已知字段、普通整数、单一路径正常返回；要求无分支/异常、首事件为入口读、末次字段写为该 F02 写、写后无未知调用。额外写、入口先写、分支、写后未知调用不发布 `entry_exit` 结论（负对照）；结论用独立谓词 `entry_exit_strict_decrease` / `entry_exit_non_increasing`，不混入默认 `strict_decrease`/“谁降低了字段”的 pre-write 结论。
+- **未使用重读历史**：读取 `current = t.fuel` 但公式仍用旧 `old` 时保留 `captured_read` 结论与原 `old_expr`；测试同时验证旧表达式不变，而 `fresh` 改用 `current` 时 `old_expr` 含新版本号并得到 `closed/pre_store_value`。
+- **验收与测试**：T32 移出占位并加入扩展矩阵，当前 **3 通过（T27/T28/T32）/ 0 部分 / 0 失败 / 11 未运行**；核心 T01–T26 保持 26/0/0；T01-M 保持 4/1/0。新增 `tests/test_t32.py` 4 项，自动化测试 **325 → 329 项**全部通过；分析版本 `ca-2026.12.5`。文档/契约更新；`docs/review/` 仍为本地未提交材料。
+- **仍未完成（按审计计划）**：T29–T31（对象/别名/字节重叠/生命周期与布局，之后把 T32 扩展到可能别名场景）、T33–T34（合流/循环/事件）、T35–T37（跨语言共同阅读与显式假设）、T38–T39（传播与调度联动）、T40（真人/真实模型成本试验）、T32 的多字段/分支/循环/写后干扰扩展，以及工作台最小值阅读路径的界面实现。

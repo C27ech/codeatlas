@@ -5,11 +5,11 @@
 CodeAtlas 不运行被分析的程序，默认不调用模型。它把源码、JSON IR、独立汇编清单与交叉编译制品放进同一张带版本、带类型、带证据的关系图：从一个词、一种行为或一个位置出发，给出**实际调用点 / 读写处、成立条件、证据来源、未解缺口**，并允许按需补充**带范围约束的候选业务名**。模型只能提交候选，不能改写数学事实；人工确认只表示显示偏好，不冒充已证。
 
 > 面向「接手一段陌生代码」的场景：先看它凭什么这么说，再决定要不要相信。
-> 当前实现见[架构说明](docs/ARCHITECTURE.md)和[评审修复记录](docs/REVIEW_FIXES.md)。[工程框架 v0.3](工程框架/README.md) 已落地两批：①[统一逻辑层与内存抽象](工程框架/10-统一逻辑层与内存抽象.md)的寄存器/私有定长栈槽值版本、状态版本、原始访问与值流（T10、T27、T28）；②[多直接上层与路径上下文](工程框架/03-关系图与证据.md)的逻辑归属 DAG、共同证据去重、路径说明隔离与层级环冲突（T01-M 4 通过 / 1 部分）。其余 T29–T40 的缺口见[交付顺序](工程框架/11-评审回归与交付顺序.md)与 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
+> 当前实现见[架构说明](docs/ARCHITECTURE.md)和[评审修复记录](docs/REVIEW_FIXES.md)。[工程框架 v0.3](工程框架/README.md) 已落地三批：①[统一逻辑层与内存抽象](工程框架/10-统一逻辑层与内存抽象.md)的寄存器/私有定长栈槽值版本、状态版本、原始访问与值流（T10、T27、T28）；②[多直接上层与路径上下文](工程框架/03-关系图与证据.md)的逻辑归属 DAG、共同证据去重、路径说明隔离与层级环冲突（T01-M 4 通过 / 1 部分）；③ 多时间点比较基准（captured_read / pre_store_value(pre_write) / entry_exit，T32）。其余 T29–T31、T33–T40 的缺口见[交付顺序](工程框架/11-评审回归与交付顺序.md)与 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 
 ![CodeAtlas 总览](docs/screenshots/home.png)
 
-**离线可用** · Python 3.9+ / 标准库 + `pycparser` · 前端构建产物已提交 · 26 项实时验收 **26 通过 / 0 部分 / 0 未通过** · v0.3 扩展 T27–T28 通过（T29–T40 未运行） · T01 多归属补充 **4 通过 / 1 部分 / 0 失败** · 默认模型请求数 **0**
+**离线可用** · Python 3.9+ / 标准库 + `pycparser` · 前端构建产物已提交 · 26 项实时验收 **26 通过 / 0 部分 / 0 未通过** · v0.3 扩展 T27/T28/T32 通过（T29–T31、T33–T40 未运行） · T01 多归属补充 **4 通过 / 1 部分 / 0 失败** · 默认模型请求数 **0**
 
 ---
 
@@ -127,6 +127,7 @@ python3 -m codeatlas acceptance --verbose
 - 路径敏感符号求值、按入口特化的跨函数内联；递归→保留一次不透明调用（`$rN` + partial）；条件合流保留每个分支的条件和效果。
 - **B01–B10 风格严格化简**：常量折叠（按域取模）、单位元、`y−y=0` / `0×y=0` 但保留求值动作、同值相加转乘二、多项式规范形等价判定、条件表达式常量折叠、分支数值等价时只投影值并保留分支调用/写入、规则步骤与证据记录；未证明时保留原操作。
 - **F02 钳位扣减**：识别 `max(0, old − d)` 写回，产出带条件与反例的 `strict_decrease` / `non_increasing` / `clamp_lower_bound` 结论；区分“非增”和“严格下降”，不把单次轨迹当全局。若读取旧值与写回之间存在未知调用，可能已修改同字段：F02 降为 `partial`，`comparison_basis=captured_read`，只声明相对**读取时捕获值**成立并列出“不能断言相对写回前当前值下降”的未知项，不再发布 closed 的严格下降。
+- **T32 三种比较基准**：`codeatlas/temporal.py` 与 claims 的 `scope.comparison_basis` 区分：`captured_read`（历史读取值）、`pre_store_value`（写回前紧邻值；设计文档名 `pre_write`，`temporal.canonical_basis`/`pre_write_claims` 兼容接受）、`entry_exit`（入口值 → 正常返回出口值）。受控样例：入口 10、回调可能改成 1、d=2、写入 8——历史 10→8 下降 2、入口 10→8 净下降 2，但本次写入相对写回前 1→8 上升 7；因此 `captured_read` 结论为 `partial`，默认写回前严格下降查询不会命中它。`entry_exit` 使用独立谓词 `entry_exit_strict_decrease`/`entry_exit_non_increasing`，只在单一路径、首事件为入口读、末次字段写为 F02 写且写后无未知调用时给出；额外写、入口先写、分支或写后未知调用不给入口出口结论。未使用重读（用旧 `old` 计算）保留 `captured_read`，改用重读值才得 closed/`pre_store_value`。快照新增可选 `temporal_bases` 元数据（schema `temporal-bases-1`、canonical、aliases）。
 - **读取版本**：每次环境读取产生新版本；`read_around_unknown` 两次读取在未知调用前后被保留为 `state.field_18` 与 `state.field_18#v2`，返回式不被错误折叠成 `0`；`State.stale_locs` 会标记被未知调用可能改写、尚未重读的字段位置。
 - **运算前提与显示**：局部/导入的 `max/min/abs` 同名定义遮蔽内建规则；`<`、`>` 等比较在显示与查询中保留方向，不把相同展示串当成等价证明。
 - **证明缺口**：`examples/probe.c` 的 u32 模恒等不被现有系数规则合并；保留条件并记录 `proof_gap`（unknown），既不说相等也不说不等。
@@ -204,11 +205,12 @@ python3 scripts/export_acceptance.py          # 用临时数据库重新生成 d
 - **T16/T19 的验收漏检已加固**：传播函数抛异常、返回不存在行号/虚假实体/仅伪造 title 的负对照现在都会失败；真实快照下 T16/T19 仍通过。
 - **vg-1 独立复测回归**：独立 `vg_review.py`（本地评审材料）24/24 项通过、4/4 汇编语法对照通过；修复了窄位宽访存、AL/AX 部分写入与未知高位、LDP/pop 值来源、x86 有符号栈偏移、状态版本来源查询、token 歧义不静默选择、T10/T27/T28 关系族变异检测及未使用重读后的历史比较基准。T10/T27/T28 仍通过。
 - **T01 多重归属补充（单独记录，不计入 26 项）**：4 通过 / 1 部分 / 0 失败（`T01-M1` 导入顺序无关、两个直接上层、两条路径、一份定义、归属边不增调用；`T01-M2` 两条路径的查询/实体独立保留但 Web 树导航状态尚未接入，部分通过；`T01-M3` 共同证据只计一次、登录专属说明不跨路径/不进入全局摘要；`T01-M4` 撤销登录归属后保留同步路径/共同证据/定义/调用，仅登录专属说明失效；`T01-M5` 严格层级环标记 conflict 并排除，调用递归仍允许）。
-- **v0.3 扩展验收（T27–T40 单列，不计入 26 项）**：T27（ARM64 O0 `sum` 的 153 写、154/155 读与加法两个输入槽）通过；T28（`mov x0,x1` 后 `movk` 保留高位 vs `mov w` 清零高位 vs 未初始化高位保持 unknown，含定义逆查）通过；**2 通过 / 0 部分 / 0 失败 / 12 未运行**（T29–T40 未实现或未实测，明确标为未运行而非通过）。
+- **T32 比较基准通过**：受控 `Tank.charge` 六种构造（captured / unused-reread / fresh / clean / extra_write / entry_write+分支）验证三基准分离、`pre_write` 别名兼容及入口出口负对照；自动化测试 `test_t32.py` 覆盖，扩展验收矩阵变为 **3 通过 / 0 部分 / 0 失败 / 11 未运行**（T27、T28、T32 通过；T29–T31、T33–T40 未运行）。
+- **v0.3 扩展验收（T27–T40 单列，不计入 26 项）**：T27（ARM64 O0 `sum` 的 153 写、154/155 读与加法两个输入槽）通过；T28（`mov x0,x1` 后 `movk` 保留高位 vs `mov w` 清零高位 vs 未初始化高位保持 unknown，含定义逆查）通过；T32（captured_read / pre_store_value(pre_write) / entry_exit 三基准及未使用重读、fresh 重算、额外写、入口先写负对照）通过；**3 通过 / 0 部分 / 0 失败 / 11 未运行**（T29–T31、T33–T40 未实现或未实测，明确标为未运行而非通过）。
 - 模型相关条目使用确定性脚本模型/离线校验器验证；**没有真实 LLM 准确率或成本数据**。固定栈解释器结果是 8 位有限模型穷举，不外推为通用虚拟机结论。
 - 原有 `tests/test_core.py` 与 `tests/test_observations.py` 继续通过，旧 `semantic_core` 原型保持兼容。
 
-自动化测试共 **325 项**，当前全部通过（`python3 -B -m unittest discover -s tests -q`）：`test_codeatlas.py`（语义引擎/快照/结构/图，30）、`test_api.py`（HTTP 全流程，13）、`test_asm.py`（汇编地址、移位/扩展与降级等，47）、`test_search.py`（检索意图/排序/边界，73）、`test_enrichment.py`（传播/补义/校验/注入，62）、`test_python_structure.py`（语法结构索引与候选解析，23）、`test_acceptance_review.py`（验收负对照，10）、`test_review_fixes.py`（上一轮独立评审回归，18）、`test_value_versions.py`（vg-1 值/状态版本、T10、T27、T28 与旧快照兼容，7）、`test_ownership.py`（多重归属 DAG、路径说明隔离、撤销、环冲突、T01-M，9）、`test_vg_review_fixes.py`（窄位宽/部分写入/栈槽来源/状态溯源/验收变异/历史基准回归，6），加原有 `test_core.py`/`test_observations.py` 回归基线。
+自动化测试共 **329 项**，当前全部通过（`python3 -B -m unittest discover -s tests -q`）：`test_codeatlas.py`（语义引擎/快照/结构/图，30）、`test_api.py`（HTTP 全流程，13）、`test_asm.py`（汇编地址、移位/扩展与降级等，47）、`test_search.py`（检索意图/排序/边界，73）、`test_enrichment.py`（传播/补义/校验/注入，62）、`test_python_structure.py`（语法结构索引与候选解析，23）、`test_acceptance_review.py`（验收负对照，10）、`test_review_fixes.py`（上一轮独立评审回归，18）、`test_value_versions.py`（vg-1 值/状态版本、T10、T27、T28 与旧快照兼容，7）、`test_ownership.py`（多重归属 DAG、路径说明隔离、撤销、环冲突、T01-M，9）、`test_vg_review_fixes.py`（窄位宽/部分写入/栈槽来源/状态溯源/验收变异/历史基准回归，6）、`test_t32.py`（三比较基准、别名兼容、负对照与 T32 验收，4），加原有 `test_core.py`/`test_observations.py` 回归基线。
 
 ### 6.1 独立评审复测（固定 `f89bda4` 被测输入）
 
@@ -284,7 +286,8 @@ codeatlas/
   store.py               SQLite 快照/批注/任务/观察/审计
   server.py              HTTP API、静态站点与 AppState
   acceptance.py          T01–T26 实时验收（含 T10 值版本图与 T27–T40 扩展挂接）
-  acceptance_v03.py      T27–T40 扩展验收（T27/T28 已实现，其余 not_run）与 T01-M 多重归属补充
+  temporal.py             T32 比较基准读取：captured_read / pre_store_value(pre_write) / entry_exit
+  acceptance_v03.py      T27–T40 扩展验收（T27/T28/T32 已实现，其余 not_run）与 T01-M 多重归属补充
   __main__.py            CLI（serve / demo / build / analyze / search / acceptance）
 codeatlas.config.json    示例工作区配置
 web/                     React + TypeScript + Vite 中文工作台（dist 已提交）
@@ -313,7 +316,7 @@ experiments/             8 位有限模型穷举实验
 - **值/状态版本当前只覆盖有限范围**：vg-1 处理入口函数自身符号路径上的寄存器、私有定长栈槽、位段来源与调用结果；内联被调函数由其各自入口记录，不做跨调用全局版本编号。仅按 `guards` 记录已执行路径；不含任意指针别名、堆对象、重叠字节重组、生命周期复用、并发/原子/易变/设备访问、循环合流或入口出口净变化（T29–T34 未运行，T11 仍只验属主身份）。
 - **多归属只覆盖显式清单**：`ownership` 只编译 `ownership_files` 声明的逻辑组、成员、父子分组与路径说明，不从目录/调用/同名自动推断职责；模型/人工新用途应通过清单或后续编辑层写入，不能靠相似度扩散。撤销在验收中通过移除归属后的清单重建或查询排除关系 ID 验证，尚无独立的归属编辑/撤销 UI 与持久化审计流；前端树形导航的持久化展开/折叠/面包屑与多路径高亮尚未接入（T01-M2 部分通过）。归属路径边不是调用边、不新增调用点；严格层级环只针对逻辑分组关系，`CALLS/MAY_CALL/REFERS_TO` 环仍允许。未记录归属的快照返回 `not_recorded`，不等同于“没有上层”。
 - **结构覆盖不等于语义覆盖**：自分析中 809 个函数仍为语义 unknown；新增的函数/方法/嵌套实体与调用边是语法层候选（`verified=false`），不是已证返回值/副作用/动态绑定。独立评审的“去注解后 0/9 两倍函数”仍保持弃答，尚无假设整数模式；数学结论继续依赖声明的类型前提。
-- **T27–T40 是独立扩展目标**：本轮仅 T27、T28 通过；T29–T40 在验收中明确为 `not_run`，不计入通过数。T40 的真实读者/模型成本实验尚未开展；本轮测试通过不等于完成 v0.3 全部目标。
+- **T27–T40 是独立扩展目标**：当前 T27、T28、T32 通过；T29–T31、T33–T40 在验收中明确为 `not_run`，不计入通过数。T32 仅覆盖同一声明字段、普通整数、单一路径、正常返回的入口出口比较；分支合流、循环、多字段、别名/多实例和未知写回后的出口净变化不在覆盖范围内（不产生 `entry_exit` 结论）。T40 的真实读者/模型成本实验尚未开展；本轮测试通过不等于完成 v0.3 全部目标。
 - **跨文件范围有限**：只有显式 `from … import …` 顶层函数（含别名/相对导入）进入精确内联；不处理 `import a; a.fn()`、星号/重导出、属性方法、可变全局、继承/动态分派。源码哈希与制品哈希已强制核对，清单失配时隔离映射而不是恢复对应。
 - **汇编范围有限**：只覆盖样本及同类编译器输出所需的 ARM64/x86-64 子集；移位/扩展按 32/64 位宽建模，`ror`、寄存器变量移位、预/后变址、FP/SIMD、原子、变参、全局数据访问、栈上传参、循环/递归等未建模或显式降级。无 listing 的独立汇编只有文件/行/序号位置，没有真实机器地址。
 - **LLM 是可选辅助，不是事实来源。** 默认零请求；`scripted` 仅用于确定性验收；仓库未进行真实模型效果/成本评估，也未集成真实轨迹采集器或生产级虚拟机恢复。`evaluation.md` 的六组对照与降低时间/成本目标仍是待做实验，本轮没有相关收益结论。

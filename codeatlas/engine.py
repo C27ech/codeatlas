@@ -203,6 +203,10 @@ class Session:
     rules_used: List[str] = field(default_factory=list)
     assumptions: List[str] = field(default_factory=list)
     proof_gaps: List[Dict[str, Any]] = field(default_factory=list)
+    # Chronological field reads/writes/unknown interferences for temporal bases
+    # (captured_read / pre_store_value / entry_exit). Internal Val refs are
+    # consumed while building claims and are not serialized.
+    field_events: List[Dict[str, Any]] = field(default_factory=list)
     counters: Dict[str, int] = field(default_factory=dict)
     read_seq: int = 0
     exec_count: int = 0
@@ -653,6 +657,11 @@ class _Analyzer:
             state.heap[loc_key] = val
             # An explicit read observes the current (possibly externally mutated) value.
             state.stale_locs.discard(loc_key)
+            self.session.field_events.append({
+                "kind": "read", "loc_key": loc_key, "display": display,
+                "line": expr.span.start_line, "col": expr.span.start_col,
+                "caller": current_fn, "epoch": int(state.unknown_epoch), "value": val,
+            })
             self.session.reads.append({
                 "span": expr.span.to_dict(), "line": expr.span.start_line, "col": expr.span.start_col,
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
@@ -748,6 +757,11 @@ class _Analyzer:
         # read into heap are no longer proven to be the current pre-store value.
         state.stale_locs.update(state.heap.keys())
         state.unknown_epoch = int(getattr(state, "unknown_epoch", 0)) + 1
+        self.session.field_events.append({
+            "kind": "unknown", "loc_key": None, "display": None,
+            "line": span.start_line, "col": span.start_col, "caller": current_fn,
+            "epoch": int(state.unknown_epoch), "callee": callee_name,
+        })
         return Val(NUM, "result", token)
 
     def invoke_target(self, target: Val, args: List[Val], callee_expr: str, state: State,
@@ -1077,6 +1091,12 @@ class _Analyzer:
             if f02:
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
+            self.session.field_events.append({
+                "kind": "write", "loc_key": loc_key, "display": display,
+                "line": stmt.span.start_line, "col": stmt.span.start_col,
+                "caller": current_fn, "epoch": int(state.unknown_epoch),
+                "f02": f02, "f02_old": f02_old, "old_value": old_val, "rhs": rhs,
+            })
             self.session.writes.append(write_record)
             state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
             state.stale_locs.discard(loc_key)
@@ -1135,6 +1155,12 @@ class _Analyzer:
             if f02:
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
+            self.session.field_events.append({
+                "kind": "write", "loc_key": loc_key, "display": display,
+                "line": stmt.span.start_line, "col": stmt.span.start_col,
+                "caller": current_fn, "epoch": int(state.unknown_epoch),
+                "f02": f02, "f02_old": old_val, "old_value": old_val, "rhs": new,
+            })
             self.session.writes.append(write_record)
             state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
             state.stale_locs.discard(loc_key)
@@ -1236,6 +1262,79 @@ class _Analyzer:
             out["1"] = 0
         return out
 
+    # ---------- temporal comparison bases (T32) ----------
+    def _temporal_bases(self, fn: FunctionModel, error: Optional[EvalError]) -> List[Dict[str, Any]]:
+        """Derive entry-exit claims for a straight-line field update.
+
+        First T32 scope is deliberately narrow and conservative:
+        - a single normal path (no explored branches/exceptions),
+        - the first event on the field is a read at the function entry epoch,
+        - the final field write is an F02 clamp-decrement using that entry read,
+        - no unknown/opaque call occurs after the final write,
+        - no later write to the same field occurs.
+        Under those conditions entry value -> exit value is exact on the normal
+        return path even if an unknown callback ran in between, because the
+        final write overwrites the field. Captured-read and pre-store claims
+        stay separate claims with distinct predicates/scopes.
+        """
+        if error is not None or self.session.branches or self.session.exceptions:
+            return []
+        events = list(self.session.field_events)
+        if not events:
+            return []
+        by_loc: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
+        for idx, ev in enumerate(events):
+            loc = ev.get("loc_key")
+            if loc:
+                by_loc.setdefault(str(loc), []).append((idx, ev))
+        out: List[Dict[str, Any]] = []
+        for loc, evs in by_loc.items():
+            first_idx, first = evs[0]
+            if first.get("kind") != "read" or int(first.get("epoch") or 0) != 0:
+                continue
+            writes = [(i, e) for i, e in evs if e.get("kind") == "write"]
+            if not writes:
+                continue
+            last_widx, last_write = max(writes, key=lambda pair: pair[0])
+            f02 = last_write.get("f02")
+            if not isinstance(f02, dict) or not f02.get("pattern"):
+                continue
+            if last_write.get("f02_old") is not first.get("value"):
+                continue
+            # Any unknown call after the last write may change the field before
+            # exit; entry-exit direction is then not closed.
+            if any(e.get("kind") == "unknown" for e in events[last_widx + 1:]):
+                continue
+            entry_val = first.get("value")
+            exit_val = last_write.get("rhs")
+
+            def _entry_conditions(items: Sequence[str]) -> List[str]:
+                return [str(x).replace("读取时旧值", "入口值").replace("旧值", "入口值") for x in items]
+
+            strict = _entry_conditions(f02.get("strict_decrease_when") or [])
+            noninc = _entry_conditions(f02.get("non_increasing_when") or [])
+            common = {
+                "comparison_basis": "entry_exit", "loc_key": loc,
+                "entry_value": str(entry_val), "exit_value": str(exit_val),
+                "entry_read_line": int(first.get("line") or 0),
+                "write_line": int(last_write.get("line") or 0),
+                "write_col": int(last_write.get("col") or 1),
+                "entry_read_col": int(first.get("col") or 1),
+                "decrement": f02.get("decrement"),
+                "coverage": "closed",
+                "assumptions": [
+                    "正常返回路径（不计异常/不返回）",
+                    "首事件为入口读，末次字段写为本写回；写回后无未知调用",
+                    "首读前无对该字段的写入",
+                ],
+                "rule": "F02",
+            }
+            if strict:
+                out.append({"predicate": "entry_exit_strict_decrease", "conditions": strict, **common})
+            if noninc:
+                out.append({"predicate": "entry_exit_non_increasing", "conditions": noninc, **common})
+        return out
+
     # ---------- finalisation ----------
     def _finish(self, fn: FunctionModel, result_val: Optional[Val], error: Optional[EvalError]) -> Dict[str, Any]:
         session = self.session
@@ -1283,6 +1382,7 @@ class _Analyzer:
             "proof_gaps": session.proof_gaps, "poly_signature": poly_sig,
             "behavior_tags": tags, "metrics": metrics,
             "is_entry_candidate": True,
+            "temporal_bases": self._temporal_bases(fn, error),
             "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
         }
         return result_obj

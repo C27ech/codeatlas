@@ -335,7 +335,7 @@ def make_health_snapshot(seq=3, include_apply=True):
     return {
         "schema_version": 1, "id": "snap_test_0001", "seq": seq, "label": "测试快照",
         "status": "published", "is_current": True, "rules_version": "rules-v0.3",
-        "analysis_version": "ca-2026.12.4", "workspace": {"name": "测试工作区"},
+        "analysis_version": "ca-2026.12.5", "workspace": {"name": "测试工作区"},
         "files": files, "builds": [], "entities": entities, "relations": rels,
         "operations": ops, "claims": claims,
         "structure": {"families": [family], "similar_pairs": [], "hubs": {"functions": [], "fields": []}},
@@ -396,7 +396,7 @@ def make_generic_snapshot(seq=1):
     ]
     return {
         "schema_version": 1, "id": "snap_generic_0001", "seq": seq, "status": "published",
-        "rules_version": "rules-v0.3", "analysis_version": "ca-2026.12.4",
+        "rules_version": "rules-v0.3", "analysis_version": "ca-2026.12.5",
         "files": files, "builds": [], "entities": entities, "relations": rels,
         "operations": ops, "claims": claims,
         "structure": {"families": [], "similar_pairs": [], "hubs": {"functions": [], "fields": []}},
