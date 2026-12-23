@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeatlas-workbench"
+version = "1.0.0"
+description = "CodeAtlas — 跨语言静态代码搜索、证据关系图与语义传播工作台"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "C27ech"}]
+dependencies = ["pycparser==2.23"]
+
+[project.scripts]
+codeatlas = "codeatlas.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["codeatlas*"]

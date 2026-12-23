@@ -1,0 +1,1162 @@
+"""Build a versioned semantic snapshot from parsed source programs and assembly analyses.
+
+The builder is deterministic and side-effect free: it never calls a model, never
+runs the analysed program, and never rewrites inputs. All facts carry stable IDs,
+source/byte offsets or assembly addresses, evidence and explicit limits.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+from collections import Counter, defaultdict, deque
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from . import ANALYSIS_VERSION, RULES_VERSION, SCHEMA_VERSION
+from .engine import analyze_entry, AnalysisInputError
+
+TAG_LABELS = {
+    "returns_zero": "正常返回为零",
+    "returns_constant": "返回常量",
+    "returns_input": "返回输入本身",
+    "returns_double": "结果等于输入两倍",
+    "conditional_result": "结果保留输入条件",
+    "has_external_call": "存在外部/未展开调用",
+    "has_conditional_external_call": "条件外部调用",
+    "has_unconditional_external_call": "无条件外部调用",
+    "has_calls": "包含调用",
+    "has_reads": "读取字段",
+    "has_writes": "写回字段",
+    "clamp_decrement": "下界为零的扣减",
+    "strict_decrease": "存在条件严格下降",
+    "conditional_strict_decrease": "条件严格下降（非每次）",
+    "pure_candidate": "纯计算候选",
+    "recursive": "递归调用",
+    "unknown": "未解/未建模",
+    "proof_gap": "存在待证模恒等",
+    "has_exception_path": "存在异常出口",
+    "conditional_target": "条件选择目标",
+    "tail_transfer": "尾转移",
+    "assembly": "汇编语义",
+    "expr:add": "含加法运算", "expr:sub": "含减法运算", "expr:mul": "含乘法运算",
+    "expr:max": "使用 max 钳位", "expr:min": "使用 min 钳位", "expr:conditional": "表达式保留条件",
+    "expr:opaque": "含未展开求值结果", "expr:constant": "返回常量表达式", "expr:input": "返回输入本身",
+    "expr:unknown": "返回值未解", "unknown_target": "未闭合调用目标",
+    "branch": "含条件分支", "no_branch": "无分支", "calls": "含调用", "leaf": "叶节点",
+    "memory": "读写字段", "effectful": "含外部效果", "domain:int": "数值域 int",
+    "domain:u32": "数值域 u32", "assembly": "汇编语义",
+}
+
+RULE_LABELS = {
+    "B01": "常量折叠",
+    "B02": "单位元消去",
+    "B03": "同值相减/乘零只消去值依赖，保留求值动作",
+    "B06": "整数多项式规范形比较",
+    "B08": "常量条件折叠",
+    "B09": "等值分支只投影数值，保留各分支效果",
+    "F02": "同位置、无回绕、非负前提下的钳位扣减下降判据",
+}
+
+STRENGTH_LABELS = {
+    "proved": "已证", "conditional": "条件成立", "observed": "已观察",
+    "candidate": "候选", "unknown": "未知", "conflict": "冲突",
+}
+
+
+def _sha(text: str, n: int = 16) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:n]
+
+
+def _short(text: Any, limit: int = 90) -> str:
+    s = str(text)
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def _span_dict(span: Any) -> Dict[str, Any]:
+    if span is None:
+        return {"start_line": 1, "start_col": 1, "end_line": 1, "end_col": 1,
+                "start_offset": 0, "end_offset": 0}
+    if isinstance(span, dict):
+        return dict(span)
+    return span.to_dict()
+
+
+def _line_of(span: Any) -> int:
+    return int(_span_dict(span).get("start_line", 1) or 1)
+
+
+def _source_evidence(path: str, span: Any, label: str, entity_id: Optional[str] = None,
+                     kind: str = "source") -> Dict[str, Any]:
+    sp = _span_dict(span)
+    if sp.get("address_hex"):
+        ref = f"{path}@{sp['address_hex']}"
+    else:
+        start = sp.get("start_line", 1)
+        end = sp.get("end_line", start)
+        ref = f"{path}:{start}-{end}" if end != start else f"{path}:{start}"
+    return {"kind": kind, "ref": ref, "label": label, "span": sp, "entity_id": entity_id}
+
+
+def _rule_evidence(rule: str) -> Dict[str, Any]:
+    return {"kind": "rule", "ref": rule, "label": RULE_LABELS.get(rule, rule),
+            "span": None, "entity_id": None}
+
+
+def _guard_list(guards: Any) -> List[str]:
+    if guards is None:
+        return []
+    if isinstance(guards, list):
+        return [str(g) for g in guards]
+    return [str(guards)]
+
+
+def _clamp_projection(text: str, limit: int = 90) -> str:
+    return _short(text, limit)
+
+
+def _function_call_targets(result: Dict[str, Any]) -> Tuple[Dict[str, List[str]], List[str]]:
+    """Own-body call target names and paths for a summary/difference description."""
+    own = [c for c in result.get("calls", []) if c.get("caller") == result.get("name")]
+    targets: Dict[str, List[str]] = defaultdict(list)
+    for c in own:
+        targets[c["callee_name"]].append("->" + " / ".join(c["callee_name"] for _ in [0]))
+    return targets, sorted({c["callee_name"] for c in own})
+
+
+class SnapshotBuilder:
+    def __init__(self, inputs: Any, *, snapshot_id: str, seq: int, label: str,
+                 parent_id: Optional[str], created_at: str, published_at: str,
+                 mode: str = "full", started_at: Optional[str] = None,
+                 duration_ms: int = 0):
+        self.inputs = inputs
+        self.snapshot_id = snapshot_id
+        self.seq = seq
+        self.label = label
+        self.parent_id = parent_id
+        self.created_at = created_at
+        self.published_at = published_at
+        self.mode = mode
+        self.started_at = started_at or created_at
+        self.duration_ms = duration_ms
+        self.cache = inputs.analysis_cache
+        self.use_cache = getattr(inputs, "use_cache", False)
+        self.reused_functions = int(getattr(inputs, "asm_reused", 0))
+        self.analyzed_functions = int(getattr(inputs, "asm_analyzed", 0))
+        self.cache_hits = int(getattr(inputs, "asm_cache_hits", 0))
+
+        self.entities: List[Dict[str, Any]] = []
+        self.entity_by_id: Dict[str, Dict[str, Any]] = {}
+        self.relations: List[Dict[str, Any]] = []
+        self.relation_keys: set = set()
+        self.relation_ids: set = set()
+        self.operations: List[Dict[str, Any]] = []
+        self.op_by_id: Dict[str, Dict[str, Any]] = {}
+        self.claims: List[Dict[str, Any]] = []
+        self.claim_by_id: Dict[str, Dict[str, Any]] = {}
+        self.claim_ids_by_subject: Dict[str, List[str]] = defaultdict(list)
+        self.unknown_entities: Dict[str, str] = {}
+
+        self.fn_id_by_path_name: Dict[Tuple[str, str], str] = {}
+        self.path_file_id: Dict[str, str] = {}
+        self.files_by_path: Dict[str, Dict[str, Any]] = {}
+        self.op_counts: Dict[Tuple[str, int, int, str], int] = defaultdict(int)
+
+        self.source_results: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self.source_programs: Dict[str, Any] = {}
+        self.call_edges: List[Dict[str, Any]] = []
+        self.field_reads: Dict[str, set] = defaultdict(set)
+        self.field_writes: Dict[str, set] = defaultdict(set)
+        self.field_clues: Dict[str, List[str]] = defaultdict(list)
+        self.f02_writes: List[Dict[str, Any]] = []
+        self.builds: List[Dict[str, Any]] = []
+        self.build_info: Dict[str, Dict[str, Any]] = {}
+        self.asm_fn_by_build_name: Dict[Tuple[str, str], str] = {}
+        self.diagnostics: List[Dict[str, Any]] = list(getattr(inputs, "diagnostics", []))
+        self.assembly_entities: Dict[str, List[Dict[str, Any]]] = {}
+        self.function_summaries: Dict[str, Dict[str, Any]] = {}
+
+    # ---------------- primitive registration ----------------
+    def add_entity(self, entity: Dict[str, Any]) -> str:
+        eid = entity["id"]
+        if eid not in self.entity_by_id:
+            self.entity_by_id[eid] = entity
+            self.entities.append(entity)
+        return eid
+
+    def add_relation(self, type_: str, source: str, target: str, *, label: str = "",
+                     certainty: str = "proved", span: Any = None,
+                     condition: Optional[Sequence[str]] = None,
+                     scope: Optional[Dict[str, Any]] = None,
+                     qualifiers: Optional[Dict[str, Any]] = None,
+                     evidence_ids: Optional[Sequence[str]] = None) -> Optional[str]:
+        scope = scope or {}
+        cond = list(condition or [])
+        q = qualifiers or {}
+        # Two labels for the same relation instance (same type, endpoints, scope
+        # and guard) are one graph edge; keep the first and avoid duplicate edges
+        # such as "回调至 twice" vs "转移至 twice" for the same instruction.
+        key = (type_, source, target, json.dumps(scope, sort_keys=True, ensure_ascii=False),
+               tuple(cond))
+        if key in self.relation_keys:
+            return None
+        self.relation_keys.add(key)
+        rid = f"rel:{type_.lower()}:{_sha('|'.join([type_, source, target, json.dumps(scope, sort_keys=True, ensure_ascii=False), '&'.join(cond)]))}"
+        # ID must be unique even if two relation kinds collide on hash; deterministic variants.
+        suffix = 1
+        base = rid
+        while rid in self.relation_ids:
+            suffix += 1
+            rid = f"{base}-{suffix}"
+        self.relation_ids.add(rid)
+        rel = {
+            "id": rid, "type": type_, "source": source, "target": target, "label": label,
+            "certainty": certainty, "span": _span_dict(span) if span is not None else None,
+            "condition": cond, "scope": scope, "qualifiers": q,
+            "evidence_ids": list(evidence_ids or []),
+        }
+        self.relations.append(rel)
+        return rid
+
+    def next_op_id(self, path: str, line: int, col: int, kind: str, prefix: str = "") -> str:
+        key = (path, line, col, kind)
+        self.op_counts[key] += 1
+        n = self.op_counts[key]
+        pid = f"op:{prefix}{path}:L{line}:C{col}:{kind}:{n}"
+        if pid in self.op_by_id:
+            n += 1
+            self.op_counts[key] = n
+            pid = f"op:{prefix}{path}:L{line}:C{col}:{kind}:{n}"
+        return pid
+
+    def add_claim(self, subject: str, predicate: str, value: str, summary: str, *,
+                  strength: str = "proved", quantifier: str = "all", coverage: str = "closed",
+                  scope: Optional[Dict[str, Any]] = None, observables: Optional[List[str]] = None,
+                  basis: str = "rule", evidence: Optional[List[Dict[str, Any]]] = None,
+                  assumptions: Optional[List[str]] = None,
+                  unknowns: Optional[List[str]] = None,
+                  counterexamples: Optional[List[Dict[str, Any]]] = None,
+                  discriminator: str = "", subject_type: str = "function",
+                  lifecycle: str = "active", derived_from: Optional[List[str]] = None) -> str:
+        scope = scope or {}
+        evidence = evidence or []
+        cid = "claim:" + _sha("|".join([
+            subject, predicate, str(scope.get("entry", "")), discriminator,
+            value or "", "&".join(scope.get("condition", []) if isinstance(scope.get("condition"), list) else []),
+        ]))
+        suffix = 1
+        while cid in self.claim_by_id:
+            suffix += 1
+            cid = "claim:" + _sha("|".join([subject, predicate, str(scope.get("entry", "")),
+                                            discriminator, value or "", str(suffix)]))
+        claim = {
+            "id": cid, "subject": subject, "subject_type": subject_type,
+            "predicate": predicate,
+            "predicate_label": {
+                "normal_return": "正常返回值", "external_effect": "外部/未展开调用",
+                "strict_decrease": "条件严格下降", "non_increasing": "条件非增",
+                "clamp_lower_bound": "下界为零的钳位", "proof_gap": "证明缺口",
+                "analysis_unknown": "分析未完成", "assembly_transfer": "实际转移",
+                "value_equivalence": "数值等价", "assembly_call": "汇编调用",
+            }.get(predicate, predicate),
+            "value": value, "summary": summary, "strength": strength,
+            "strength_label": STRENGTH_LABELS.get(strength, strength),
+            "quantifier": quantifier, "coverage": coverage, "scope": scope,
+            "observables": observables or ["normal_return"], "basis": basis,
+            "evidence": evidence, "assumptions": assumptions or [],
+            "unknowns": unknowns or [], "counterexamples": counterexamples or [],
+            "lifecycle": lifecycle, "derived_from": derived_from or [],
+        }
+        self.claim_by_id[cid] = claim
+        self.claims.append(claim)
+        self.claim_ids_by_subject[subject].append(cid)
+        return cid
+
+    # ---------------- files / directories ----------------
+    def _build_directories_and_files(self) -> None:
+        file_records = sorted(self.inputs.file_records.values(), key=lambda f: f["path"])
+        dirs: set = {"."}
+        for rec in file_records:
+            parts = rec["path"].split("/")
+            for i in range(1, len(parts)):
+                dirs.add("/".join(parts[:i]))
+            self.files_by_path[rec["path"]] = rec
+            self.path_file_id[rec["path"]] = rec["id"]
+            self.entity_by_id[rec["id"]] = {
+                "id": rec["id"], "kind": "file", "name": rec["path"],
+                "qualified_name": rec["path"], "path": rec["path"], "file_id": rec["id"],
+                "language": rec["language"], "span": {
+                    "start_line": 1, "start_col": 1, "end_line": max(1, rec["lines"]),
+                    "end_col": 1, "start_offset": 0, "end_offset": 0,
+                },
+                "summary": f"{rec['language']} 文件 · {rec['lines']} 行 · {rec['role']}",
+                "behavior_tags": [], "structure_tags": [],
+            }
+            self.entities.append(self.entity_by_id[rec["id"]])
+        for d in sorted(dirs, key=lambda x: (x.count("/"), x)):
+            did = f"dir:{d}"
+            name = "工作区根目录" if d == "." else d.rsplit("/", 1)[-1]
+            ent = {
+                "id": did, "kind": "directory", "name": name, "qualified_name": d,
+                "path": d, "file_id": None, "language": None,
+                "span": {"start_line": 1, "start_col": 1, "end_line": 1, "end_col": 1,
+                         "start_offset": 0, "end_offset": 0},
+                "summary": "目录", "behavior_tags": [], "structure_tags": [],
+            }
+            if did not in self.entity_by_id:
+                self.entity_by_id[did] = ent
+                self.entities.append(ent)
+        for rec in file_records:
+            path = rec["path"]
+            parent = path.rsplit("/", 1)[0] if "/" in path else "."
+            self.add_relation("CONTAINS", f"dir:{parent}", rec["id"], label="包含文件",
+                              certainty="proved", scope={}, qualifiers={"kind": "directory-file"})
+        for d in sorted(dirs):
+            if d == ".":
+                continue
+            parent = d.rsplit("/", 1)[0] if "/" in d else "."
+            self.add_relation("CONTAINS", f"dir:{parent}", f"dir:{d}", label="包含目录",
+                              certainty="proved", scope={}, qualifiers={"kind": "directory-directory"})
+
+    # ---------------- source analysis ----------------
+    def _referenced_functions(self, program: Any, fn: Any) -> set:
+        raw = json.dumps(fn.to_dict(), ensure_ascii=False)
+        found = {name for name in program.functions if re.search(r'"name": "' + re.escape(name) + r'"', raw)}
+        # Also catch function identifiers used as raw names.
+        for name in program.functions:
+            if name != fn.name and re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', raw):
+                found.add(name)
+        return found
+
+    def _analysis_key(self, program: Any, entry: str) -> str:
+        closure = {entry}
+        stack = [entry]
+        while stack:
+            name = stack.pop()
+            for ref in self._referenced_functions(program, program.functions[name]) - closure:
+                closure.add(ref)
+                stack.append(ref)
+        payload = {
+            "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
+            "path": program.path, "domain": program.domain, "entry": entry,
+            "assumptions": program.assumptions,
+            "functions": {n: program.functions[n].to_dict() for n in sorted(closure)},
+            "all_function_names": sorted(program.functions),
+            "types": {n: {"name": t.name, "span": t.span.to_dict(),
+                          "fields": [[f.name, f.type_name, f.kind, f.span.to_dict()] for f in t.fields]}
+                      for n, t in sorted(program.types.items())},
+        }
+        return "fn:" + hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def _analyze_sources(self) -> None:
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            path = program.path
+            self.source_programs[path] = program
+            results: Dict[str, Dict[str, Any]] = {}
+            for name in program.functions:
+                key = self._analysis_key(program, name)
+                cached = self.cache.get(key) if self.use_cache else None
+                if cached is not None:
+                    result = json.loads(json.dumps(cached, ensure_ascii=False))
+                    self.reused_functions += 1
+                    self.cache_hits += 1
+                else:
+                    result = analyze_entry(program, name)
+                    self.cache[key] = json.loads(json.dumps(result, ensure_ascii=False))
+                    self.analyzed_functions += 1
+                results[name] = result
+            self.source_results[path] = results
+
+    def _signature(self, fn: Any) -> str:
+        return fn.signature()
+
+    def _create_source_entities(self) -> None:
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            path = program.path
+            file_id = self.path_file_id[path]
+            results = self.source_results.get(path, {})
+            # types and fields
+            for tname, typ in sorted(program.types.items()):
+                tid = f"type:{path}:{tname}"
+                field_ids = [f"field:{path}:{tname}.{f.name}" for f in typ.fields]
+                tent = {
+                    "id": tid, "kind": "type", "name": tname,
+                    "qualified_name": f"{path}::{tname}", "path": path, "file_id": file_id,
+                    "language": program.language, "span": typ.span.to_dict(),
+                    "summary": f"对象类型 {tname}，声明字段 {len(typ.fields)} 个",
+                    "fields": field_ids, "behavior_tags": [], "structure_tags": [],
+                }
+                self.add_entity(tent)
+                self.add_relation("DECLARES", file_id, tid, label=f"声明类型 {tname}",
+                                  certainty="proved", span=typ.span, scope={})
+                for f, fid in zip(typ.fields, field_ids):
+                    fent = {
+                        "id": fid, "kind": "field", "name": f.name,
+                        "qualified_name": f"{tname}.{f.name}", "owner_type": tname,
+                        "owner_id": tid, "path": path, "file_id": file_id,
+                        "language": program.language, "domain": program.domain,
+                        "type": f.type_name or f.kind, "field_kind": f.kind,
+                        "span": f.span.to_dict(),
+                        "summary": f"{tname} 的字段 {f.name}（{f.type_name or f.kind}）；字段身份按属主与布局限定",
+                        "behavior_tags": [], "structure_tags": [],
+                    }
+                    self.add_entity(fent)
+                    self.add_relation("DECLARES", tid, fid, label=f"声明字段 {f.name}",
+                                      certainty="proved", span=f.span, scope={},
+                                      qualifiers={"owner_type": tname})
+            # functions
+            for name, fn in program.functions.items():
+                if name not in results:
+                    continue
+                res = results[name]
+                fid = f"fn:{path}:{name}"
+                self.fn_id_by_path_name[(path, name)] = fid
+                entity = {
+                    "id": fid, "kind": "function", "name": name,
+                    "qualified_name": f"{path}::{name}", "path": path, "file_id": file_id,
+                    "language": program.language, "domain": program.domain,
+                    "span": res["span"], "signature": res["signature"],
+                    "params": [{"name": p["name"], "kind": p["kind"], "type": p.get("type") or p["kind"]}
+                               for p in res["params"]],
+                    "return_kind": res["return_kind"], "status": res["status"],
+                    "result": res["result"], "normal_return": res["result"] if res["status"] != "unknown" else None,
+                    "summary": res["summary"],
+                    "behavior_tags": list(res["behavior_tags"]),
+                    "structure_tags": self._structure_tags(res),
+                    "metrics": res["metrics"], "poly_signature": res.get("poly_signature"),
+                    "call_count": 0, "caller_count": 0, "is_entry_candidate": True,
+                    "build_id": None, "architecture": None, "optimization": None,
+                    "entry_address": None, "entry_hex": None,
+                    "claim_ids": [],
+                }
+                self.add_entity(entity)
+                self.function_summaries[fid] = res
+                self.add_relation("DECLARES", file_id, fid, label=f"声明函数 {name}",
+                                  certainty="proved", span=res["span"], scope={},
+                                  qualifiers={"language": program.language})
+            for name, fn in program.functions.items():
+                if name in results and results[name]["status"] == "unknown" and results[name].get("reason"):
+                    self.diagnostics.append({
+                        "severity": "warning", "code": "analysis-unknown",
+                        "path": path, "line": _line_of(fn.span),
+                        "message": f"{name}: {results[name]['reason']}",
+                    })
+
+    def _structure_tags(self, res: Dict[str, Any]) -> List[str]:
+        tags: List[str] = []
+        if res.get("branches"):
+            tags.append("branch")
+        else:
+            tags.append("no_branch")
+        if res.get("calls"):
+            tags.append("calls")
+        else:
+            tags.append("leaf")
+        if res.get("reads") or res.get("writes"):
+            tags.append("memory")
+        if res.get("effects"):
+            tags.append("effectful")
+        return tags
+
+    # ---------------- source operations ----------------
+    def _build_source_operations(self) -> None:
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            path = program.path
+            file_id = self.path_file_id[path]
+            results = self.source_results.get(path, {})
+            if not results:
+                continue
+            # accumulate all call records across entries
+            call_groups: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+            for entry, res in results.items():
+                for rec in res.get("calls", []):
+                    call_groups[rec["op_key"]].append((entry, rec))
+            for op_key in sorted(call_groups, key=lambda k: (
+                    call_groups[k][0][1]["caller"], call_groups[k][0][1]["line"],
+                    call_groups[k][0][1]["col"], call_groups[k][0][1]["callee_expr"])):
+                self._make_call_op(program, call_groups[op_key], file_id)
+            # reads and writes
+            read_groups: Dict[Tuple[Any, ...], List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+            write_groups: Dict[Tuple[Any, ...], List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+            for entry, res in results.items():
+                for rec in res.get("reads", []):
+                    key = (rec["caller"], rec["line"], rec["col"], rec["loc_key"])
+                    read_groups[key].append((entry, rec))
+                for rec in res.get("writes", []):
+                    key = (rec["caller"], rec["line"], rec["col"], rec["loc_key"])
+                    write_groups[key].append((entry, rec))
+            for key in sorted(write_groups, key=lambda k: (k[1], k[2], k[0])):
+                self._make_field_op(program, "write", write_groups[key], file_id)
+            for key in sorted(read_groups, key=lambda k: (k[1], k[2], k[0])):
+                self._make_field_op(program, "read", read_groups[key], file_id)
+            # branches
+            branch_groups: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
+            for entry, res in results.items():
+                for rec in res.get("branches", []):
+                    branch_groups[rec["op_key"]].append((entry, rec))
+            for op_key in sorted(branch_groups, key=lambda k: (
+                    branch_groups[k][0][1]["caller"], branch_groups[k][0][1]["line"],
+                    branch_groups[k][0][1]["col"])):
+                self._make_branch_op(program, branch_groups[op_key], file_id)
+            # Independent interface clues for fields (e.g. health_bar reads field_18).
+            for entry, res in results.items():
+                for rec in res.get("calls", []):
+                    if rec.get("call_kind") in ("external", "unknown") or rec.get("callee_name") not in program.functions:
+                        for origin in rec.get("arg_origins", []) or []:
+                            if not origin:
+                                continue
+                            clue = f"{rec.get('callee_name') or rec.get('callee_expr')}（{rec.get('caller')}）"
+                            if clue not in self.field_clues[origin]:
+                                self.field_clues[origin].append(clue)
+            # unknowns and claims from the general summary of each function
+            for name, res in results.items():
+                self._make_source_unknowns_and_claims(program, name, res, file_id)
+
+    def _call_target_id(self, path: str, target_name: str) -> Optional[str]:
+        return self.fn_id_by_path_name.get((path, target_name))
+
+    def _make_call_op(self, program: Any, records: List[Tuple[str, Dict[str, Any]]],
+                      file_id: str) -> None:
+        path = program.path
+        entries = [e for e, _ in records]
+        recs = [r for _, r in records]
+        first = recs[0]
+        caller = first["caller"]
+        if caller not in program.functions:
+            return
+        caller_id = self.fn_id_by_path_name[(path, caller)]
+        span = first["span"]
+        line, col = first["line"], first["col"]
+        op_id = self.next_op_id(path, line, col, "call")
+        callee_expr = first["callee_expr"]
+        args = first.get("args", [])
+        label = f"调用 {callee_expr}({', '.join(args)})"
+
+        resolved = [(e, r) for e, r in records if r.get("resolved")]
+        unresolved = [(e, r) for e, r in records if not r.get("resolved")]
+        recursive = [(e, r) for e, r in unresolved
+                     if r.get("call_kind") == "recursive" and r.get("callee_name") in program.functions]
+        ordinary_unresolved = [(e, r) for e, r in unresolved
+                               if not (r.get("call_kind") == "recursive" and r.get("callee_name") in program.functions)]
+        all_resolved = resolved + recursive
+
+        # target candidates, grouped by (target name, condition, entries)
+        target_map: Dict[Tuple[str, Tuple[str, ...]], Dict[str, Any]] = {}
+        for e, r in all_resolved:
+            tname = r["callee_name"]
+            tid = self._call_target_id(path, tname)
+            if tid is None:
+                continue
+            g = tuple(r.get("guards", []))
+            key = (tname, g)
+            item = target_map.get(key)
+            if item is None:
+                is_rec = r.get("call_kind") == "recursive"
+                item = {
+                    "entity_id": tid, "name": tname, "condition": list(g),
+                    "certainty": "conditional" if (g or is_rec) else "proved",
+                    "entries": [], "call_kinds": [], "recursive": is_rec,
+                }
+                target_map[key] = item
+            if e not in item["entries"]:
+                item["entries"].append(e)
+            if r.get("call_kind") not in item["call_kinds"]:
+                item["call_kinds"].append(r.get("call_kind"))
+        targets = list(target_map.values())
+        for t in targets:
+            t["entries"] = sorted(t["entries"])
+        # deterministic target order
+        targets.sort(key=lambda t: (t["name"], tuple(t["condition"])))
+
+        has_open = bool(ordinary_unresolved)
+        if has_open:
+            closure = "open"
+        elif targets and any(t["condition"] for t in targets):
+            closure = "conditional"
+        elif not targets:
+            closure = "open"
+        else:
+            closure = "closed"
+
+        primary = next(((e, r) for e, r in records if e == caller and r.get("resolved")), None)
+        if primary is None:
+            primary = next(((e, r) for e, r in records if e == caller), records[0])
+        kind_map = {"external": "unknown", "recursive": "unknown", "direct": "direct",
+                    "callback": "callback", "indirect": "indirect", "tail_call": "tail_call"}
+        primary_kind = kind_map.get(primary[1].get("call_kind"), "unknown")
+        if targets and not has_open and len({t["entity_id"] for t in targets}) == 1 and not any(t["condition"] for t in targets):
+            callee_entity = targets[0]["entity_id"]
+        elif targets and not has_open and len(targets) == 1 and targets[0]["recursive"]:
+            callee_entity = targets[0]["entity_id"]
+        else:
+            callee_entity = None
+
+        reasons = []
+        for _, r in ordinary_unresolved:
+            rs = r.get("reason") or "调用目标未闭合"
+            if rs not in reasons:
+                reasons.append(rs)
+        if ordinary_unresolved:
+            detail = "；".join(reasons) + "。保留实际调用点，未把候选当作唯一目标。"
+        elif recursive:
+            detail = "递归调用；保留一次外部求值，不假设其终止或返回值。"
+        else:
+            parts = []
+            for t in targets:
+                if t["condition"]:
+                    parts.append(f"{' 且 '.join(t['condition'])} → {t['name']}")
+                else:
+                    parts.append(f"→ {t['name']}")
+            detail = "解析到的本地目标：" + "；".join(parts) if parts else "本地调用"
+            if any(t["recursive"] for t in targets):
+                detail += "（含递归调用）"
+
+        result_text = primary[1].get("result") or ""
+        effect = bool(has_open or recursive or any(r.get("effect") for r in recs))
+        param_map: Dict[str, str] = {}
+        if len(targets) == 1 and targets[0]["condition"] == []:
+            tfn = program.functions.get(targets[0]["name"])
+            if tfn and len(tfn.params) == len(args):
+                param_map = {p.name: a for p, a in zip(tfn.params, args)}
+        elif not targets and first.get("callee_name") in program.functions:
+            pass
+        op = {
+            "id": op_id, "kind": "call", "entity_id": caller_id, "function": caller,
+            "path": path, "file_id": file_id, "language": program.language,
+            "span": span, "line": line, "col": col, "label": label, "detail": detail,
+            "condition": list(first.get("guards", [])), "strength": "conditional" if (first.get("guards") or has_open) else "proved",
+            "evidence_ids": [],
+            "callee_name": first.get("callee_name") or callee_expr, "callee_entity": callee_entity,
+            "targets": targets, "target_closure": closure, "call_kind": primary_kind,
+            "result": result_text, "effect": effect, "args": list(args),
+            "arg_origins": list(primary[1].get("arg_origins", []) or []),
+            "param_map": param_map,
+            "binding_scope": {"entries": sorted({e for e, _ in records if _.get("resolved")}),
+                              "context": "per-entry" if len({e for e, _ in records}) > 1 else "entry"},
+            "address": None, "address_hex": None, "build_id": None,
+            "location": None, "field_entity": None, "value": None,
+            "old_value": None, "new_value": None, "role_labels": [],
+            "op_key": first["op_key"],
+        }
+        self.op_by_id[op_id] = op
+        self.operations.append(op)
+
+        # Relational edges for each entry/condition; scope prevents cross-entry path stitching.
+        seen_edges: set = set()
+        for e, r in all_resolved:
+            tname = r["callee_name"]
+            tid = self._call_target_id(path, tname)
+            if tid is None:
+                continue
+            g = tuple(r.get("guards", []))
+            ck = r.get("call_kind")
+            edge_key = (tname, e, g, ck)
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+            is_rec = ck == "recursive"
+            certainty = "conditional" if (g or is_rec) else "proved"
+            self.add_relation(
+                "CALLS", op_id, tid, label=f"{'回调转至' if ck == 'callback' else '递归调用' if is_rec else '调用'} {tname}",
+                certainty=certainty, span=span, condition=list(g),
+                scope={"entry": e, "build_id": None},
+                qualifiers={"call_kind": ck, "caller": caller, "chain": r.get("chain", []),
+                            "recursive": is_rec, "op_key": first["op_key"]},
+                evidence_ids=[],
+            )
+            self.call_edges.append({
+                "caller": caller_id, "target": tid, "entry": e, "guards": list(g),
+                "call_kind": ck, "op_id": op_id, "line": line,
+            })
+        if ordinary_unresolved:
+            uid = f"unknown:{op_id}"
+            names = []
+            for _, r in ordinary_unresolved:
+                if r.get("callee_name") not in names:
+                    names.append(r.get("callee_name"))
+            name = names[0] if names else callee_expr
+            unk = {
+                "id": uid, "kind": "unknown_target", "name": name,
+                "qualified_name": f"{callee_expr} · 未闭合调用目标",
+                "path": path, "file_id": file_id, "language": program.language,
+                "span": span, "summary": f"未展开调用：{first.get('reason') or '目标与效果未提供'}",
+                "behavior_tags": ["unknown_target"], "structure_tags": [],
+                "for_operation": op_id, "caller": caller,
+            }
+            self.add_entity(unk)
+            self.unknown_entities[op_id] = uid
+            seen_unknown: set = set()
+            for e, r in ordinary_unresolved:
+                g = tuple(r.get("guards", []))
+                k = (e, g)
+                if k in seen_unknown:
+                    continue
+                seen_unknown.add(k)
+                self.add_relation(
+                    "MAY_CALL", op_id, uid, label=f"可能调用 {r.get('callee_name') or callee_expr}",
+                    certainty="unknown", span=span, condition=list(g),
+                    scope={"entry": e, "build_id": None},
+                    qualifiers={"call_kind": r.get("call_kind"), "reason": r.get("reason"),
+                                "callee": r.get("callee_name"), "caller": caller, "open": True},
+                    evidence_ids=[],
+                )
+
+    def _make_field_op(self, program: Any, kind: str,
+                       records: List[Tuple[str, Dict[str, Any]]], file_id: str) -> None:
+        path = program.path
+        recs = [r for _, r in records]
+        primary = next((r for e, r in records if e == r["caller"]), recs[0])
+        caller = primary["caller"]
+        if caller not in program.functions:
+            return
+        caller_id = self.fn_id_by_path_name[(path, caller)]
+        display = primary["display"]
+        loc_key = primary["loc_key"]
+        field_entity = primary.get("field_entity")
+        if field_entity and field_entity not in self.entity_by_id:
+            field_entity = None
+        line, col = primary["line"], primary["col"]
+        op_id = self.next_op_id(path, line, col, kind)
+        guards = list(primary.get("guards", []))
+        f02 = None
+        for e, r in records:
+            if r.get("f02"):
+                f02 = r["f02"]
+                # Prefer the record from the caller's own entry when it carries F02.
+                if e == caller:
+                    break
+        if kind == "read":
+            label = f"读取 {display}"
+            detail = f"读取字段当前值 {primary.get('value', display)}；每次读取生成独立值版本，不默认复用环境状态。"
+            value = primary.get("value", str(display))
+            old_value = None
+            new_value = None
+            if guards:
+                detail += f" 到达条件：{' 且 '.join(guards)}。"
+        else:
+            new_value = primary.get("new_value", "")
+            old_value = primary.get("old_value", "")
+            label = f"写回 {display} = {_short(new_value, 64)}"
+            detail = f"旧值 {old_value}；新值 {new_value}。写入目标为 {display}（同一对象字段与版本）。"
+            if guards:
+                detail += f" 到达条件：{' 且 '.join(guards)}。"
+            if f02:
+                detail += (f" F02 模式：下界为零的钳位扣减；严格下降当 {' 且 '.join(f02.get('strict_decrease_when', []))}；"
+                           f"非增当 {' 且 '.join(f02.get('non_increasing_when', []))}。")
+            value = new_value
+        op = {
+            "id": op_id, "kind": kind, "entity_id": caller_id, "function": caller,
+            "path": path, "file_id": file_id, "language": program.language,
+            "span": primary["span"], "line": line, "col": col, "label": label, "detail": detail,
+            "condition": guards, "strength": "conditional" if guards else "proved", "evidence_ids": [],
+            "callee_name": None, "callee_entity": None, "targets": [], "target_closure": "closed",
+            "call_kind": None, "result": None, "effect": True, "args": [], "param_map": {},
+            "binding_scope": None, "address": None, "address_hex": None, "build_id": None,
+            "location": {"key": loc_key, "entity_id": field_entity},
+            "field_entity": field_entity, "display": display, "value": value,
+            "old_value": old_value, "new_value": new_value, "role_labels": [],
+            "arg_origins": [],
+        }
+        if f02:
+            op["f02"] = f02
+        self.op_by_id[op_id] = op
+        self.operations.append(op)
+        if kind == "read":
+            self.field_reads[field_entity or loc_key].add(op_id)
+        else:
+            self.field_writes[field_entity or loc_key].add(op_id)
+        if f02 and kind == "write":
+            self.f02_writes.append({"op_id": op_id, "caller": caller, "caller_id": caller_id,
+                                    "record": primary, "f02": f02,
+                                    "field_entity": field_entity})
+        if field_entity:
+            seen: set = set()
+            for e, r in records:
+                g = tuple(r.get("guards", []))
+                key = (e, g)
+                if key in seen:
+                    continue
+                seen.add(key)
+                self.add_relation(
+                    "READS" if kind == "read" else "WRITES", op_id, field_entity,
+                    label=("读取 " if kind == "read" else "写回 ") + display,
+                    certainty="conditional" if g else "proved", span=primary["span"],
+                    condition=list(g), scope={"entry": e, "build_id": None},
+                    qualifiers={"caller": caller, "loc_key": loc_key, "op_kind": kind},
+                    evidence_ids=[],
+                )
+
+    def _make_branch_op(self, program: Any, records: List[Tuple[str, Dict[str, Any]]],
+                        file_id: str) -> None:
+        path = program.path
+        first = records[0][1]
+        caller = first["caller"]
+        if caller not in program.functions:
+            return
+        caller_id = self.fn_id_by_path_name[(path, caller)]
+        line, col = first["line"], first["col"]
+        op_id = self.next_op_id(path, line, col, "branch")
+        guards = list(first.get("guards", []))
+        test = first.get("test", "")
+        kindword = {"if": "条件分支", "ternary": "三元选择", "target": "调用目标选择"}.get(
+            first.get("kind"), "条件分支")
+        op = {
+            "id": op_id, "kind": "branch", "entity_id": caller_id, "function": caller,
+            "path": path, "file_id": file_id, "language": program.language,
+            "span": first["span"], "line": line, "col": col,
+            "label": f"{kindword} · 条件 {test}",
+            "detail": "拆分真/假两条路径并保留各自条件；未把未选中的分支当作不存在。",
+            "condition": guards, "strength": "conditional" if guards else "proved",
+            "evidence_ids": [], "callee_name": None, "callee_entity": None, "targets": [],
+            "target_closure": "closed", "call_kind": None, "result": None, "effect": False,
+            "args": [], "param_map": {}, "binding_scope": None, "address": None,
+            "address_hex": None, "build_id": None, "location": None, "field_entity": None,
+            "value": test, "old_value": None, "new_value": None, "role_labels": [],
+            "arg_origins": [], "branch_kind": first.get("kind"), "test": test,
+        }
+        self.op_by_id[op_id] = op
+        self.operations.append(op)
+
+    def _make_source_unknowns_and_claims(self, program: Any, name: str,
+                                         res: Dict[str, Any], file_id: str) -> None:
+        path = program.path
+        fn_id = self.fn_id_by_path_name[(path, name)]
+        fn = program.functions[name]
+        line = _line_of(res["span"])
+        # Unknown analysis result itself becomes an explicit op so search can find gaps.
+        for idx, unk in enumerate(res.get("unknowns", []), 1):
+            sp = _span_dict(unk.get("span") or res["span"])
+            msg = unk.get("message") or "未建模的语义"
+            op_id = self.next_op_id(path, sp["start_line"], sp.get("start_col", 1), "unknown")
+            op = {
+                "id": op_id, "kind": "unknown", "entity_id": fn_id, "function": name,
+                "path": path, "file_id": file_id, "language": program.language,
+                "span": sp, "line": sp["start_line"], "col": sp.get("start_col", 1),
+                "label": f"未解：{_short(msg, 66)}", "detail": msg,
+                "condition": [], "strength": "unknown", "evidence_ids": [],
+                "callee_name": None, "callee_entity": None, "targets": [], "target_closure": "open",
+                "call_kind": None, "result": None, "effect": True, "args": [], "param_map": {},
+                "binding_scope": None, "address": None, "address_hex": None, "build_id": None,
+                "location": None, "field_entity": None, "value": None, "old_value": None,
+                "new_value": None, "role_labels": [], "arg_origins": [],
+                "unknown_kind": unk.get("kind", "unsupported"), "reason": msg,
+            }
+            self.op_by_id[op_id] = op
+            self.operations.append(op)
+
+        # ---- claims ----
+        domains = program.domain
+        assumptions = list(res.get("assumptions", []))
+        evidence: List[Dict[str, Any]] = [
+            _source_evidence(path, res["span"], f"入口 {name} 定义", fn_id),
+        ]
+        seen_rules = set()
+        for rule in res.get("rules_used", []):
+            if rule in seen_rules:
+                continue
+            seen_rules.add(rule)
+            evidence.append(_rule_evidence(rule))
+        effects = res.get("effects", [])
+        exceptions = res.get("exceptions", [])
+        proof_gaps = res.get("proof_gaps", [])
+        status = res["status"]
+        result = res["result"]
+        unknowns: List[str] = []
+        if status == "unknown":
+            unknowns.append(res.get("reason") or "分析未完成")
+        for eff in effects:
+            unknowns.append(f"调用 {eff['call']} 的目标实现、外部写入、异常与终止性未知")
+        if exceptions:
+            unknowns.append("存在显式异常出口；正常返回值只覆盖未抛出异常的路径")
+        if res.get("proof_gaps"):
+            unknowns.append("32 位模恒等式尚未由现有系数规则证明，条件表达式保留")
+        # normal_return
+        claim_unknowns = []
+        for u in unknowns:
+            if u not in claim_unknowns:
+                claim_unknowns.append(u)
+        if status == "unknown":
+            nr_strength, nr_quant, nr_cov = "unknown", "unknown", "unknown"
+            nr_value = "未确定"
+            nr_summary = f"正常返回值未能确定：{res.get('reason') or '存在未建模语义'}"
+        elif effects or exceptions:
+            nr_strength, nr_quant, nr_cov = "conditional", "all", "partial" if effects else "closed"
+            nr_value = result if result is not None else "void"
+            extras = []
+            if effects:
+                extras.append("以未展开调用正常返回为前提")
+            if exceptions:
+                extras.append("仅在未触发显式异常的路径上")
+            nr_summary = f"正常返回 {nr_value}（{'；'.join(extras)}）"
+            if proof_gaps:
+                nr_summary += "；条件保留，现有规则尚未证明模恒等"
+        else:
+            nr_strength, nr_quant, nr_cov = "proved", "all", "closed"
+            nr_value = result if result is not None else "void"
+            nr_summary = f"正常返回 {nr_value}"
+            if res.get("proof_gaps"):
+                nr_summary += "；条件保留，现有规则尚未证明模恒等"
+        nr_id = self.add_claim(
+            fn_id, "normal_return", nr_value, nr_summary, strength=nr_strength,
+            quantifier=nr_quant, coverage=nr_cov,
+            scope={"entry": name, "domain": domains, "preconditions": assumptions},
+            observables=["normal_return"], basis="rule", evidence=evidence,
+            assumptions=assumptions, unknowns=claim_unknowns,
+            discriminator="normal_return",
+        )
+        # external effects
+        for idx, eff in enumerate(effects):
+            when = list(eff.get("when", []))
+            span = eff.get("span") or res["span"]
+            cond_text = " 且 ".join(when)
+            summary = (f"当 {cond_text} 时" if when else "正常返回路径上") + \
+                      f"求值 {eff['call']} 一次；其实现、外部写入与终止性未知。"
+            ev = [
+                _source_evidence(path, span, f"调用点 {eff['call']}", fn_id),
+                _source_evidence(path, res["span"], f"入口 {name} 上下文", fn_id),
+            ]
+            self.add_claim(
+                fn_id, "external_effect", eff["call"], summary, strength="conditional",
+                quantifier="all", coverage="partial",
+                scope={"entry": name, "domain": domains, "condition": when,
+                       "caller": eff.get("caller"), "result_token": eff.get("result"),
+                       "preconditions": assumptions},
+                observables=["external_calls", "normal_return"], basis="rule", evidence=ev,
+                assumptions=assumptions,
+                unknowns=[f"目标实现与外部效果未提供：{eff['call']}"],
+                discriminator=f"effect-{idx}-{eff.get('result')}-{eff.get('line')}",
+            )
+        # F02 claims for writes discovered in this function's general summary
+        for w in self.f02_writes:
+            if w["caller"] != name or w["caller_id"] != fn_id:
+                continue
+            op = self.op_by_id[w["op_id"]]
+            f02 = w["f02"]
+            write_span = op["span"]
+            read_ev = None
+            for rd in res.get("reads", []):
+                if rd.get("loc_key") == w["record"].get("loc_key") and rd["line"] <= op["line"]:
+                    read_ev = rd
+            ev = [_source_evidence(path, write_span, f"写回 {op['location']['key'] if op.get('location') else ''}", fn_id)]
+            if read_ev:
+                ev.append(_source_evidence(path, read_ev["span"], f"读取旧值 {read_ev['display']}", fn_id))
+            ev.append(_rule_evidence("F02"))
+            base_scope = {"entry": name, "domain": domains,
+                          "field_entity": w.get("field_entity"), "lower_bound": 0,
+                          "decrement": f02.get("decrement"), "preconditions": assumptions,
+                          "observables": ["writes"]}
+            strict = list(f02.get("strict_decrease_when", []))
+            noninc = list(f02.get("non_increasing_when", []))
+            # strict decrease
+            self.add_claim(
+                op["id"], "strict_decrease", " 且 ".join(strict),
+                f"写回 {op['display'] if 'display' in op else op['location']['key']}：当 {' 且 '.join(strict)} 时，新值严格小于旧值（下界 0）。",
+                strength="conditional", quantifier="all", coverage="closed",
+                scope={**base_scope, "condition": strict, "preconditions": noninc + ["数学整数域，扣减前无回绕"]},
+                observables=["writes"], basis="rule", evidence=ev, assumptions=assumptions,
+                unknowns=[],
+                counterexamples=[{"inputs": "d = 0", "difference": "max(0, 旧值 − 0) = 旧值，不下降"},
+                                 {"inputs": "旧值 = 0, d > 0", "difference": "max(0, −d) = 0，等于旧值"}],
+                discriminator=f"strict-{f02.get('decrement')}",
+            )
+            # non-increase
+            self.add_claim(
+                op["id"], "non_increasing", " 且 ".join(noninc),
+                f"写回 {op['display'] if 'display' in op else op['location']['key']}：当 {' 且 '.join(noninc)} 时，新值不大于旧值。",
+                strength="conditional", quantifier="all", coverage="closed",
+                scope={**base_scope, "condition": noninc, "preconditions": ["数学整数域，扣减前无回绕"]},
+                observables=["writes"], basis="rule", evidence=ev, assumptions=assumptions,
+                unknowns=[],
+                counterexamples=[{"inputs": "旧值 = −1, d = 0", "difference": "max(0, −1) = 0 > −1，更新上升"}],
+                discriminator=f"noninc-{f02.get('decrement')}",
+            )
+            # lower bound
+            self.add_claim(
+                op["id"], "clamp_lower_bound", "0",
+                f"写回表达式 {f02.get('new_expr')} 在数学整数域将结果钳位到不小于 0；该性质本身不保证相对旧值下降。",
+                strength="conditional", quantifier="all", coverage="closed",
+                scope={**base_scope, "condition": [], "preconditions": ["数学整数域，无回绕截断"]},
+                observables=["writes"], basis="rule", evidence=ev, assumptions=assumptions,
+                unknowns=[],
+                counterexamples=[{"inputs": "旧值 = 0, d = 0", "difference": "下界成立，但数值未下降"}],
+                discriminator="clamp-lb",
+            )
+        # proof gaps
+        for idx, gap in enumerate(proof_gaps):
+            ev = [_source_evidence(path, res["span"], f"入口 {name}", fn_id), _rule_evidence("B06")]
+            self.add_claim(
+                fn_id, "proof_gap", res.get("result") or "", gap["message"],
+                strength="unknown", quantifier="unknown", coverage="partial",
+                scope={"entry": name, "domain": domains, "preconditions": assumptions},
+                observables=["normal_return"], basis="rule", evidence=ev,
+                assumptions=assumptions, unknowns=[gap["message"]],
+                discriminator=f"proof-gap-{idx}",
+            )
+        if status == "unknown":
+            msg = res.get("reason") or "未建模语义"
+            self.add_claim(
+                fn_id, "analysis_unknown", "未确定", f"该入口存在未解缺口：{msg}",
+                strength="unknown", quantifier="unknown", coverage="unknown",
+                scope={"entry": name, "domain": domains, "condition": []},
+                observables=["normal_return", "external_calls"], basis="rule",
+                evidence=[_source_evidence(path, res["span"], f"入口 {name}", fn_id)],
+                assumptions=assumptions, unknowns=[msg], discriminator="analysis-unknown",
+            )
+
+    # ---------------- assembly (integrated below) ----------------
+    def _build_assembly(self) -> None:
+        from .assembly_adapter import integrate_assembly
+        integrate_assembly(self)
+
+    # ---------------- structure ----------------
+    def _build_structure(self) -> None:
+        from .structure_builder import build_structure
+        self.structure = build_structure(self)
+
+    # ---------------- finalisation ----------------
+    def _finalize(self) -> Dict[str, Any]:
+        # Fill evidence links from claims to their subjects/operations.
+        for op in self.operations:
+            ids = list(self.claim_ids_by_subject.get(op["id"], []))
+            if ids:
+                op["evidence_ids"] = ids
+        for rel in self.relations:
+            ids = list(self.claim_ids_by_subject.get(rel["source"], [])) + list(self.claim_ids_by_subject.get(rel["target"], []))
+            if ids:
+                rel["evidence_ids"] = ids
+        for ent in self.entities:
+            if ent["kind"] == "function":
+                ent["claim_ids"] = list(self.claim_ids_by_subject.get(ent["id"], []))
+
+        # counts and metrics
+        for ent in self.entities:
+            if ent["kind"] != "function":
+                continue
+            eid = ent["id"]
+            ent["call_count"] = sum(1 for op in self.operations
+                                    if op["kind"] == "call" and op.get("entity_id") == eid)
+            callers = {e["caller"] for e in self.call_edges if e["target"] == eid}
+            ent["caller_count"] = len(callers)
+        for ent in self.entities:
+            if ent["kind"] == "field":
+                ent["read_count"] = len(self.field_reads.get(ent["id"], set()))
+                ent["write_count"] = len(self.field_writes.get(ent["id"], set()))
+
+        # add field counts to hubs later (computed in structure builder before counts? structure builder executed before finalize;
+        # we set counts before structure build via pre-finalize helper)
+        self.entities.sort(key=lambda e: ({"directory": 0, "file": 1, "type": 2, "field": 3,
+                                          "unknown_target": 4, "function": 5}.get(e["kind"], 9),
+                                         e.get("path") or "", e["id"]))
+        self.operations.sort(key=lambda o: (o["path"], o.get("line") or 0, o.get("col") or 0,
+                                            o.get("address") if o.get("address") is not None else -1,
+                                            o["kind"], o["id"]))
+        self.claims.sort(key=lambda c: (c.get("subject", ""), c["predicate"], c["id"]))
+        self.relations.sort(key=lambda r: (r["type"], r["source"], r["target"], r["id"]))
+        self.builds.sort(key=lambda b: ({"x86_64": 0, "arm64": 1}.get(b.get("architecture"), 9),
+                                        {"O0": 0, "O2": 1}.get(b.get("optimization"), 9), b["id"]))
+
+        files_out = sorted(self.inputs.file_records.values(), key=lambda f: f["path"])
+        for f in files_out:
+            f["build_ids"] = sorted({b["id"] for b in self.builds
+                                     if f["id"] in (b.get("file_id"), b.get("listing_file_id"))})
+        functions = [e for e in self.entities if e["kind"] == "function"]
+        fields = [e for e in self.entities if e["kind"] == "field"]
+        unknown_ops = [o for o in self.operations if o["kind"] == "unknown"]
+        stats = {
+            "files": len(files_out), "entities": len(self.entities), "functions": len(functions),
+            "fields": len(fields), "relations": len(self.relations), "claims": len(self.claims),
+            "operations": len(self.operations), "unknowns": len(unknown_ops),
+            "assembly_builds": len(self.builds),
+            "languages": [lang for lang in ("python", "c", "ir", "assembly")
+                          if any(f["language"] == lang for f in files_out)],
+            "model_requests": 0, "candidate_names": 0,
+        }
+        capabilities = [
+            {"id": "python", "title": "Python 源码前端", "level": "受限子集 · 可建流/可推导/可核验",
+             "supported": ["顶层函数与 dataclass 字段", "局部赋值、if/else、提前返回",
+                           "算术 + − *、比较、简单布尔、max/min/abs", "条件表达式与函数值选择",
+                           "一元回调参数及显式绑定", "已知纯函数的跨函数内联", "对象字段读取与写回"],
+             "limitations": ["循环、异常处理、类方法与动态分派保留位置并标未解", "不执行、不导入被分析文件",
+                             "注解与固定定义视为前提；跨函数条件写入合流未完全建模"]},
+            {"id": "c", "title": "C 源码前端", "level": "受限子集 · 30 位无符号语义".replace("30 位", "32 位"),
+             "supported": ["无预处理 C17 函数", "unsigned 32 位按 2^32 取模", "_Bool、回调 typedef",
+                           "赋值、if/else、return、三元选择", "简单 struct 字段声明"],
+             "limitations": ["预处理指令、指针运算、数组、位运算、循环与副作用建模受限",
+                             "pycparser 负责语法；不调用编译器或执行程序"]},
+            {"id": "ir", "title": "JSON IR v1", "level": "表达式子集 · 可重放",
+             "supported": ["int / u32 数值域", "+ − *、if、let、call、unknown"],
+             "limitations": ["一个模块同一数值域；不含可变状态，未识别字段显式拒绝"]},
+            {"id": "assembly", "title": "汇编前端", "level": "x86-64 / ARM64 受限指令集",
+             "supported": ["AT&T x86-64 与 ARM64 汇编文本（Apple Clang 21）",
+                           "符号重定位、栈槽、寄存器位段、条件选择与间接转移",
+                           "真实字节地址与直接/尾调用转移、O0/O2 独立构建"],
+             "limitations": ["未知指令与未闭合目标只影响相应函数并保留诊断", "不执行制品、不链接；无源码时名称与类型可能缺失"]},
+            {"id": "llm", "title": "模型补义", "level": "可选 · 默认零请求",
+             "supported": ["M01–M06 任务单、证据白名单、结构化响应核验",
+                           "确定性脚本模型用于离线演示", "OpenAI 兼容接口可选（环境变量配置）"],
+             "limitations": ["模型只给候选，不改写事实；弃答/拒绝/冲突状态保留", "默认禁用模型；无网络调用"]},
+        ]
+        workspace = {
+            "name": getattr(self.inputs, "name", "CodeAtlas 工作区"),
+            "root_name": getattr(self.inputs, "root_name", "."),
+            "description": getattr(self.inputs, "description", "跨语言静态分析、证据关系图与语义传播工作区"),
+        }
+        snapshot = {
+            "schema_version": SCHEMA_VERSION, "id": self.snapshot_id, "seq": self.seq,
+            "label": self.label, "status": "published", "is_current": True,
+            "created_at": self.created_at, "published_at": self.published_at,
+            "parent_id": self.parent_id, "source_hash": getattr(self.inputs, "source_hash", ""),
+            "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
+            "workspace": workspace, "stats": stats, "files": files_out,
+            "builds": self.builds, "entities": self.entities, "relations": self.relations,
+            "operations": self.operations, "claims": self.claims,
+            "structure": getattr(self, "structure", {"families": [], "similar_pairs": [], "hubs": {"functions": [], "fields": []}}),
+            "capabilities": capabilities, "diagnostics": self._dedupe_diagnostics(),
+            "rebuild": {
+                "mode": self.mode, "started_at": self.started_at, "duration_ms": self.duration_ms,
+                "reused_functions": self.reused_functions, "analyzed_functions": self.analyzed_functions,
+                "cache_hits": self.cache_hits,
+                "inputs": sorted(self.inputs.file_records.keys()),
+            },
+        }
+        return snapshot
+
+    def _dedupe_diagnostics(self) -> List[Dict[str, Any]]:
+        seen = set()
+        out = []
+        for d in self.diagnostics:
+            key = (d.get("path"), d.get("line"), d.get("severity"), d.get("message"))
+            if key in seen:
+                continue
+            seen.add(key)
+            item = {"severity": d.get("severity", "info"), "code": d.get("code", "info"),
+                    "path": d.get("path", ""), "line": d.get("line", 1),
+                    "message": d.get("message", "")}
+            out.append(item)
+        out.sort(key=lambda d: ({"error": 0, "warning": 1, "info": 2}.get(d["severity"], 9),
+                                d.get("path") or "", d.get("line") or 0))
+        return out
+
+    def _precompute_entity_counts(self) -> None:
+        for ent in self.entities:
+            if ent["kind"] == "function":
+                eid = ent["id"]
+                ent["call_count"] = sum(1 for op in self.operations
+                                        if op["kind"] == "call" and op.get("entity_id") == eid)
+                ent["caller_count"] = len({e["caller"] for e in self.call_edges if e["target"] == eid})
+            if ent["kind"] == "field":
+                ent["read_count"] = len(self.field_reads.get(ent["id"], set()))
+                ent["write_count"] = len(self.field_writes.get(ent["id"], set()))
+
+    def build(self) -> Dict[str, Any]:
+        self._build_directories_and_files()
+        self._analyze_sources()
+        self._create_source_entities()
+        self._build_source_operations()
+        self._build_assembly()
+        self._precompute_entity_counts()
+        self._build_structure()
+        return self._finalize()

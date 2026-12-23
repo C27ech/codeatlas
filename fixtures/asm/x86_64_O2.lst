@@ -1,0 +1,76 @@
+fixtures/asm/x86_64_O2.o:
+(__TEXT,__text) section
+_fixed:
+0000000000000000	pushq	%rbp
+0000000000000001	movq	%rsp, %rbp
+0000000000000004	leal	_fixed(%rdi,%rdi), %eax
+0000000000000007	popq	%rbp
+0000000000000008	retq
+0000000000000009	nopl	_fixed(%rax)
+_twice:
+0000000000000010	pushq	%rbp
+0000000000000011	movq	%rsp, %rbp
+0000000000000014	leal	_fixed(%rdi,%rdi), %eax
+0000000000000017	popq	%rbp
+0000000000000018	retq
+0000000000000019	nopl	_fixed(%rax)
+_choice:
+0000000000000020	pushq	%rbp
+0000000000000021	movq	%rsp, %rbp
+0000000000000024	leaq	_twice(%rip), %rax
+000000000000002b	leaq	_bonus(%rip), %rcx
+0000000000000032	testl	%edi, %edi
+0000000000000034	cmovneq	%rax, %rcx
+0000000000000038	movl	%esi, %edi
+000000000000003a	popq	%rbp
+000000000000003b	jmpq	*%rcx
+000000000000003d	nopl	_fixed(%rax)
+_bonus:
+0000000000000040	pushq	%rbp
+0000000000000041	movq	%rsp, %rbp
+0000000000000044	leal	0xa(%rdi), %eax
+0000000000000047	popq	%rbp
+0000000000000048	retq
+0000000000000049	nopl	_fixed(%rax)
+_external:
+0000000000000050	pushq	%rbp
+0000000000000051	movq	%rsp, %rbp
+0000000000000054	movq	%rdi, %rax
+0000000000000057	movl	%esi, %edi
+0000000000000059	popq	%rbp
+000000000000005a	jmpq	*%rax
+000000000000005c	nopl	(%rax)
+_same_result:
+0000000000000060	pushq	%rbp
+0000000000000061	movq	%rsp, %rbp
+0000000000000064	leaq	_twice(%rip), %rax
+000000000000006b	leaq	_sum(%rip), %rcx
+0000000000000072	testl	%edi, %edi
+0000000000000074	cmovneq	%rax, %rcx
+0000000000000078	movl	%esi, %edi
+000000000000007a	popq	%rbp
+000000000000007b	jmpq	*%rcx
+000000000000007d	nopl	_fixed(%rax)
+_sum:
+0000000000000080	pushq	%rbp
+0000000000000081	movq	%rsp, %rbp
+0000000000000084	leal	_fixed(%rdi,%rdi), %eax
+0000000000000087	popq	%rbp
+0000000000000088	retq
+0000000000000089	nopl	_fixed(%rax)
+_split_choice:
+0000000000000090	pushq	%rbp
+0000000000000091	movq	%rsp, %rbp
+0000000000000094	leal	_fixed(%rsi,%rsi), %ecx
+0000000000000097	leal	0xa(%rsi), %eax
+000000000000009a	testl	%edi, %edi
+000000000000009c	cmovnel	%ecx, %eax
+000000000000009f	popq	%rbp
+00000000000000a0	retq
+00000000000000a1	nopw	%cs:_fixed(%rax,%rax)
+_split_same:
+00000000000000b0	pushq	%rbp
+00000000000000b1	movq	%rsp, %rbp
+00000000000000b4	leal	_fixed(%rsi,%rsi), %eax
+00000000000000b7	popq	%rbp
+00000000000000b8	retq

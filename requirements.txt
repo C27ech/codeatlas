@@ -1,0 +1,2 @@
+# C 源码前端需要 pycparser；Python / JSON IR / 汇编前端与服务端只用标准库。
+pycparser==2.23

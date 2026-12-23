@@ -1,0 +1,412 @@
+"""Compute F11/F12 structure families, similarity neighbours and hubs for a snapshot.
+
+Similarity never grants equality, naming rights or permission to merge entities.
+Value equivalence is strictly limited to the normal-return observable checked in
+the declared numeric domain.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .builder import _sha
+
+
+def _jaccard(a: Set[str], b: Set[str]) -> float:
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _format_poly(sig: Dict[str, int]) -> str:
+    if sig == {"1": 0} or sig == {}:
+        return "0"
+    if set(sig) == {"1"}:
+        return str(sig["1"])
+    # Sort terms by degree then name.
+    def degree(key: str) -> int:
+        if key == "1":
+            return 0
+        return sum(int(p.split("^")[1]) if "^" in p else 1 for p in key.split("*"))
+    parts = []
+    for key in sorted(sig, key=lambda k: (-degree(k), k)):
+        coef = sig[key]
+        if key == "1":
+            parts.append(("+ " if coef >= 0 else "- ") + str(abs(coef)))
+        else:
+            term = key.replace("*", " * ").replace("^", " ** ")
+            if coef == 1:
+                parts.append("+ " + term)
+            elif coef == -1:
+                parts.append("- " + term)
+            else:
+                parts.append(("+ " if coef >= 0 else "- ") + f"{abs(coef)} * {term}")
+    text = " ".join(parts)
+    return text[2:] if text.startswith("+ ") else text
+
+
+def _source_label(ent: Dict[str, Any]) -> str:
+    if ent.get("build_id"):
+        return f"汇编 {ent.get('architecture', '').upper()} {ent.get('optimization', '')}".strip()
+    return "源码"
+
+
+class _Structure:
+    def __init__(self, builder: Any):
+        self.b = builder
+        self.functions = [e for e in builder.entities if e["kind"] == "function"]
+
+    def own_call_info(self, ent: Dict[str, Any]) -> Tuple[List[str], int, List[str]]:
+        own = [o for o in self.b.operations
+               if o["kind"] == "call" and o.get("entity_id") == ent["id"]]
+        names: List[str] = []
+        for op in own:
+            targets = op.get("targets") or []
+            if targets:
+                for t in targets:
+                    if t.get("name") and t["name"] not in names:
+                        names.append(t["name"])
+            elif op.get("callee_name") and op["callee_name"] not in names:
+                names.append(op["callee_name"])
+        names.sort()
+        return own, len(own), names
+
+    # ---------------- value equivalence families ----------------
+    def value_families(self) -> List[Dict[str, Any]]:
+        buckets: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+        for ent in self.functions:
+            sig = ent.get("poly_signature")
+            if not isinstance(sig, dict) or not sig:
+                continue
+            tags = set(ent.get("behavior_tags") or [])
+            if ent.get("status") != "modeled":
+                continue
+            if tags & {"has_external_call", "has_exception_path", "unknown", "has_reads", "has_writes"}:
+                continue
+            key = (ent.get("domain", ""), json.dumps(sig, sort_keys=True, ensure_ascii=False))
+            buckets[key].append(ent)
+        families: List[Dict[str, Any]] = []
+        for (domain, sig_json), members in sorted(buckets.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+            if len(members) < 2:
+                continue
+            sig = json.loads(sig_json)
+            expr = _format_poly(sig)
+            if sig == {"x": 2}:
+                title = f"数值等价 · x 的两倍（{domain} 域）"
+            elif sig == {"1": 0}:
+                title = f"数值等价 · 恒为零（{domain} 域）"
+            elif set(sig) == {"1"}:
+                title = f"数值等价 · 常量 {sig['1']}（{domain} 域）"
+            else:
+                title = f"数值等价 · {expr}（{domain} 域）"
+            members_sorted = sorted(members, key=lambda e: (e.get("build_id") is not None,
+                                                             e.get("path", ""), e.get("name", "")))
+            rep = members_sorted[0]
+            call_keys: Dict[str, str] = {}
+            branch_keys: Dict[str, str] = {}
+            source_labels: Dict[str, str] = {}
+            for ent in members_sorted:
+                own, n, names = self.own_call_info(ent)
+                if not own:
+                    call_keys[ent["id"]] = "无中间调用"
+                else:
+                    call_keys[ent["id"]] = f"经 {' / '.join(names) if names else '未知目标'}（{n} 个调用点）"
+                own_branches = [o for o in self.b.operations if o["kind"] == "branch" and o.get("entity_id") == ent["id"]]
+                branch_keys[ent["id"]] = f"{len(own_branches)} 个分支点" if own_branches else "无分支"
+                source_labels[ent["id"]] = _source_label(ent)
+            vary_calls = len(set(call_keys.values())) > 1
+            vary_branches = len(set(branch_keys.values())) > 1
+            vary_sources = len(set(source_labels.values())) > 1
+            fam_members = []
+            for ent in members_sorted:
+                differences = []
+                if vary_calls:
+                    differences.append("调用路径：" + call_keys[ent["id"]])
+                if vary_branches:
+                    differences.append("控制路径：" + branch_keys[ent["id"]])
+                if vary_sources:
+                    differences.append("来源：" + source_labels[ent["id"]])
+                fam_members.append({
+                    "entity_id": ent["id"], "name": ent["name"], "path": ent.get("path"),
+                    "line": (ent.get("span") or {}).get("start_line"),
+                    "build_id": ent.get("build_id"), "entry_hex": ent.get("entry_hex"),
+                    "shared": [f"正常返回值在 {domain} 域中满足 `{expr}`", "观察项仅 normal_return"],
+                    "differences": differences,
+                })
+            fid = "family:value:" + domain + ":" + _sha(sig_json, 8)
+            families.append({
+                "id": fid, "title": title, "kind": "value_equivalence",
+                "confidence": "proved", "rule": "B06/F12", "observables": ["normal_return"],
+                "domain": domain, "expression": expr,
+                "representative": rep["id"],
+                "shared_summary": f"在 {domain} 域内且正常返回时，数值结果对任意输入均为 `{expr}`。仅共享 normal_return 数值结论；调用路径、次数、异常与外部效果不因此相同。",
+                "members": fam_members,
+                "notes": "由多项式规范形核对；EQUIV_FOR 只在声明的数值域与 normal_return 观察项下成立。名称、实体身份与业务角色不合并。",
+            })
+            self._equivalence_groups = getattr(self, "_equivalence_groups", [])
+            self._equivalence_groups.append((fid, rep["id"], domain, expr, members_sorted))
+        return families
+
+    # ---------------- clamped decrement behaviour family ----------------
+    def clamp_family(self) -> Optional[Dict[str, Any]]:
+        by_fn: Dict[str, Dict[str, Any]] = {}
+        for w in self.b.f02_writes:
+            fn_id = w["caller_id"]
+            ent = self.b.entity_by_id.get(fn_id)
+            if ent is None:
+                continue
+            entry = by_fn.setdefault(fn_id, {"entity": ent, "fields": []})
+            field_ent = self.b.entity_by_id.get(w.get("field_entity")) if w.get("field_entity") else None
+            if field_ent:
+                fdesc = f"{field_ent.get('owner_type')}.{field_ent['name']}"
+            else:
+                fdesc = (w["record"].get("display") or "字段")
+            if fdesc not in entry["fields"]:
+                entry["fields"].append(fdesc)
+        if not by_fn:
+            return None
+        members = []
+        for fn_id, info in sorted(by_fn.items(), key=lambda kv: (kv[1]["entity"].get("path", ""), kv[1]["entity"]["name"])):
+            ent = info["entity"]
+            clues: List[str] = []
+            for w in self.b.f02_writes:
+                if w["caller_id"] != fn_id:
+                    continue
+                for cl in self.b.field_clues.get(w.get("field_entity"), []):
+                    if cl not in clues:
+                        clues.append(cl)
+            for fdesc in info["fields"]:
+                # also gather clues by field entity label
+                pass
+            differences = [f"写入字段：{'、'.join(info['fields'])}"]
+            if clues:
+                differences.append("独立界面/接口线索：" + "、".join(sorted(clues)))
+            else:
+                differences.append("缺少可区分业务用途的独立界面/业务线索")
+            differences.append(f"位置：{ent.get('path')}:{(ent.get('span') or {}).get('start_line', 1)}")
+            members.append({
+                "entity_id": fn_id, "name": ent["name"], "path": ent.get("path"),
+                "line": (ent.get("span") or {}).get("start_line"),
+                "shared": ["读取同一字段旧值并在同字段写回",
+                           "max(0, 旧值 − 扣减量) 的钳位计算",
+                           "严格下降须旧值 > 0 且扣减量 > 0；非增须旧值 ≥ 0 且扣减量 ≥ 0",
+                           "数学整数域，扣减前无回绕"],
+                "differences": differences,
+            })
+        return {
+            "id": "family:clamp-decrement", "title": "行为模式 · 下界为零的钳位扣减",
+            "kind": "behavior_pattern", "confidence": "candidate", "rule": "F02/F11",
+            "observables": ["writes", "normal_return"], "domain": "int",
+            "shared_summary": "读取字段旧值，对扣减量执行下界为零的钳位减法，并写回同一字段。共同点只说明计算模式与下降条件，不证明业务用途相同。",
+            "representative": members[0]["entity_id"] if members else None,
+            "members": members,
+            "notes": "同形与相同算法不能把某个字段的命名候选整组赋给其他成员，也不能把同名异主字段合并。",
+        }
+
+    # ---------------- similarity ----------------
+    def _feature_groups(self, ent: Dict[str, Any]) -> Dict[str, Set[str]]:
+        tags = set(ent.get("behavior_tags") or [])
+        own_calls, _, names = self.own_call_info(ent)
+        call_counts = defaultdict(int)
+        for op in own_calls:
+            target_names = [t.get("name") for t in (op.get("targets") or []) if t.get("name")]
+            if not target_names:
+                target_names = [op.get("callee_name") or op.get("callee_expr") or "?"]
+            for tn in target_names:
+                call_counts[tn] += 1
+        fields: Set[str] = set()
+        for op in self.b.operations:
+            if op.get("entity_id") == ent["id"] and op["kind"] in ("read", "write"):
+                loc = op.get("location") or {}
+                fld = loc.get("key") or (op.get("field_entity") or "")
+                if fld:
+                    fields.add(fld)
+        branches = sum(1 for o in self.b.operations if o["kind"] == "branch" and o.get("entity_id") == ent["id"])
+        ops = set(tags)
+        if ent.get("domain"):
+            ops.add("domain:" + str(ent.get("domain")))
+        result_text = str(ent.get("result") or "")
+        if result_text:
+            if "?" in result_text:
+                ops.add("expr:conditional")
+            if "max(" in result_text:
+                ops.add("expr:max")
+            if "min(" in result_text:
+                ops.add("expr:min")
+            if " * " in result_text:
+                ops.add("expr:mul")
+            if " + " in result_text:
+                ops.add("expr:add")
+            if " - " in result_text or "(-" in result_text:
+                ops.add("expr:sub")
+            if "$r" in result_text or "opaque" in result_text.lower():
+                ops.add("expr:opaque")
+            if result_text.isdigit() or result_text == "0":
+                ops.add("expr:constant")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", result_text):
+                ops.add("expr:input")
+        elif ent.get("status") == "unknown":
+            ops.add("expr:unknown")
+        adjacency = {"call:" + n for n in names} | {"field:" + f for f in fields}
+        adjacency |= {f"callcount:{n}={c}" for n, c in call_counts.items()} | {f"field:{f}" for f in fields}
+        control = {"branch" if branches else "no_branch"}
+        if "conditional_result" in tags:
+            control.add("conditional_result")
+        if "conditional_target" in tags:
+            control.add("conditional_target")
+        effects = set(tags) & {"has_external_call", "has_conditional_external_call",
+                               "has_unconditional_external_call", "has_writes", "has_reads",
+                               "has_exception_path", "pure_candidate", "clamp_decrement",
+                               "has_unresolved_effect", "has_external_callback"}
+        return {"operations": ops, "adjacency": adjacency, "control": control, "effects": effects}
+
+    def similar_pairs(self) -> List[Dict[str, Any]]:
+        feats = {e["id"]: self._feature_groups(e) for e in self.functions}
+        candidates = []
+        n = len(self.functions)
+        for i in range(n):
+            a = self.functions[i]
+            for j in range(i + 1, n):
+                b = self.functions[j]
+                fa, fb = feats[a["id"]], feats[b["id"]]
+                dims = {k: round(_jaccard(fa[k], fb[k]), 3) for k in ("operations", "adjacency", "control", "effects")}
+                same_poly = (a.get("domain") == b.get("domain") and bool(a.get("poly_signature"))
+                             and a.get("poly_signature") == b.get("poly_signature"))
+                # Require real comparable evidence, not two empty feature sets. Shared
+                # generic tags (e.g. "pure_candidate") alone are not a structural match.
+                weights = {"operations": 0.38, "adjacency": 0.27, "control": 0.17, "effects": 0.18}
+                comparable = [k for k in weights if (fa[k] or fb[k])]
+                if len(comparable) < 2:
+                    continue
+                if dims["operations"] < 0.5:
+                    continue
+                shared_ops = fa["operations"] & fb["operations"]
+                if not (dims["adjacency"] > 0 or len(shared_ops) >= 2 or same_poly):
+                    continue
+                score = round(sum(weights[k] * dims[k] for k in comparable) / sum(weights[k] for k in comparable), 3)
+                # Numeric equivalence adds a small similarity hint but cannot create equality.
+                if same_poly:
+                    score = round(min(1.0, score + 0.04), 3)
+                if score < 0.58:
+                    continue
+                if a.get("build_id") is not None and b.get("build_id") is not None:
+                    group = "asm"
+                elif a.get("build_id") is not None or b.get("build_id") is not None:
+                    group = "mixed"
+                else:
+                    group = "source"
+                shared_tokens = set().union(*[fa[k] & fb[k] for k in fa])
+                diff_tokens = set().union(*[fa[k] ^ fb[k] for k in fa])
+
+                def token_label(t: str) -> str:
+                    from .builder import TAG_LABELS
+                    if t in TAG_LABELS:
+                        return TAG_LABELS[t]
+                    if t.startswith("callcount:"):
+                        return "调用次数 " + t.split(":", 1)[1].replace("=", " × ")
+                    if t.startswith("call:"):
+                        return "调用 " + t.split(":", 1)[1]
+                    if t.startswith("field:"):
+                        return "字段 " + t.split(":", 1)[1]
+                    if t.startswith("expr:"):
+                        return t.split(":", 1)[1]
+                    return t
+
+                shared = sorted({token_label(t) for t in shared_tokens})
+                differences = sorted({token_label(t) for t in diff_tokens})
+                if _source_label(a) != _source_label(b):
+                    differences.append("来源不同：" + _source_label(a) + " / " + _source_label(b))
+                candidates.append({
+                    "source": a["id"], "target": b["id"], "group": group,
+                    "score": score, "dimensions": dims,
+                    "shared": shared[:8], "differences": differences[:8],
+                })
+        candidates.sort(key=lambda p: (-p["score"], p["source"], p["target"]))
+        # Keep a balanced set: source pairs first, then assembly/mixed.
+        selected: List[Dict[str, Any]] = []
+        seen = set()
+        for group, cap in (("source", 12), ("mixed", 6), ("asm", 6)):
+            count = 0
+            for p in candidates:
+                key = tuple(sorted((p["source"], p["target"])))
+                if p["group"] != group or key in seen:
+                    continue
+                selected.append(p)
+                seen.add(key)
+                count += 1
+                if count >= cap:
+                    break
+        selected.sort(key=lambda p: (-p["score"], p["source"], p["target"]))
+        return selected
+
+    # ---------------- hubs ----------------
+    def hubs(self, similar: List[Dict[str, Any]]) -> Dict[str, Any]:
+        ins: Dict[str, Set[str]] = defaultdict(set)
+        outs: Dict[str, Set[str]] = defaultdict(set)
+        for edge in self.b.call_edges:
+            outs[edge["caller"]].add(edge["target"])
+            ins[edge["target"]].add(edge["caller"])
+        fns = []
+        for ent in self.functions:
+            eid = ent["id"]
+            if not ins.get(eid) and not outs.get(eid):
+                continue
+            fns.append({"entity_id": eid, "name": ent["name"], "path": ent.get("path"),
+                        "in_degree": len(ins.get(eid, set())), "out_degree": len(outs.get(eid, set()))})
+        fns.sort(key=lambda x: (-x["in_degree"], -x["out_degree"], x["path"] or "", x["name"]))
+        flds = []
+        for ent in self.b.entities:
+            if ent["kind"] != "field":
+                continue
+            readers = len(self.b.field_reads.get(ent["id"], set()))
+            writers = len(self.b.field_writes.get(ent["id"], set()))
+            if readers or writers:
+                flds.append({"entity_id": ent["id"], "name": ent["name"],
+                             "owner_type": ent.get("owner_type"), "readers": readers, "writers": writers})
+        flds.sort(key=lambda x: (-(x["readers"] + x["writers"]), -x["readers"], x["entity_id"]))
+        return {"functions": fns[:12], "fields": flds[:12]}
+
+    def add_relations(self, families: List[Dict[str, Any]], similar: List[Dict[str, Any]]) -> None:
+        b = self.b
+        for fam in families:
+            if fam["kind"] != "value_equivalence":
+                continue
+            rep = fam.get("representative")
+            for m in fam["members"]:
+                if m["entity_id"] == rep:
+                    continue
+                b.add_relation(
+                    "EQUIV_FOR", m["entity_id"], rep,
+                    label=f"正常返回值等价（{fam['domain']} 域）：{fam['expression']}",
+                    certainty="proved", scope={"entry": None, "domain": fam["domain"],
+                                               "observables": ["normal_return"],
+                                               "build_id": m.get("build_id")},
+                    qualifiers={"observables": ["normal_return"], "domain": fam["domain"],
+                                "family_id": fam["id"], "expression": fam["expression"]},
+                )
+        for pair in similar:
+            b.add_relation(
+                "SIMILAR_TO", pair["source"], pair["target"],
+                label=f"结构相似 · {pair['score']:.2f}", certainty="candidate",
+                scope={"entry": None, "observables": ["structure"]},
+                qualifiers={"score": pair["score"], "dimensions": pair["dimensions"],
+                            "shared": pair["shared"], "differences": pair["differences"]},
+            )
+
+
+def build_structure(builder: Any) -> Dict[str, Any]:
+    s = _Structure(builder)
+    families: List[Dict[str, Any]] = []
+    value_fams = s.value_families()
+    clamp = s.clamp_family()
+    if clamp:
+        families.append(clamp)
+    families.extend(value_fams)
+    similar = s.similar_pairs()
+    hubs = s.hubs(similar)
+    s.add_relations(families, similar)
+    return {"families": families, "similar_pairs": similar, "hubs": hubs}

@@ -1,0 +1,217 @@
+/* ==========================================================================
+   Misc · 404 and global responsive adjustments
+   ========================================================================== */
+
+.not-found {
+  padding-top: 10px;
+}
+.not-found__panel {
+  border: 1px solid var(--rule);
+  border-top: 3px solid var(--ink);
+  background: var(--card);
+  padding: 24px 26px 18px;
+  max-width: 980px;
+}
+.not-found__path {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.not-found__path code {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  margin-top: 5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.not-found__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+  padding: 18px 0 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.not-found__grid p {
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--ink-soft);
+  margin-top: 6px;
+}
+.not-found__scope {
+  font-size: 10px !important;
+  color: var(--mute) !important;
+}
+.not-found__hint {
+  font-size: 10px !important;
+  color: var(--mute) !important;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.not-found__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px 0;
+}
+.not-found__nav {
+  padding-top: 12px;
+  border-top: 1px dashed var(--rule);
+}
+.not-found__nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+.not-found__nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--rule);
+  background: var(--paper-hi);
+  border-radius: 2px;
+  font-size: 10.5px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+.not-found__nav-link:hover {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+.not-found__nav-link .mono {
+  font-size: 8px;
+  color: var(--red);
+}
+.not-found__foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 14px;
+  padding-top: 11px;
+  border-top: 1px solid var(--rule);
+  font-size: 10px;
+  color: var(--mute);
+}
+.not-found__foot .btn {
+  margin-left: auto;
+}
+
+/* ------------------------------ Global responsive ------------------------------ */
+
+@media (max-width: 1024px) {
+  .page {
+    padding-top: 26px;
+  }
+  .page-head {
+    gap: 20px;
+    padding-bottom: 20px;
+    margin-bottom: 22px;
+  }
+  .page-head__title {
+    font-size: clamp(32px, 4.4vw, 42px);
+  }
+  .page-head__lede {
+    font-size: 13px;
+    line-height: 1.8;
+  }
+  .panel {
+    padding: 20px 20px;
+  }
+}
+
+@media (max-width: 760px) {
+  .page {
+    padding: 20px var(--gutter) 18px;
+  }
+  .page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding-bottom: 16px;
+    margin-bottom: 18px;
+  }
+  .page-head__eyebrow {
+    margin-bottom: 10px;
+  }
+  .page-head__title {
+    font-size: 31px;
+    line-height: 1.18;
+  }
+  .page-head__lede {
+    margin-top: 10px;
+    font-size: 12.5px;
+    line-height: 1.75;
+  }
+  .page-head__actions {
+    margin-top: 14px;
+  }
+  .page-head__aside {
+    align-self: stretch;
+  }
+  .section-head__title {
+    font-size: 21px;
+  }
+  .section-head__desc {
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .section-head__action {
+    padding-top: 0;
+  }
+  .section-head__top {
+    flex-wrap: wrap;
+  }
+  .panel {
+    padding: 16px 14px;
+  }
+  .btn--lg {
+    height: 40px;
+    padding: 0 14px;
+    font-size: 12.5px;
+  }
+  .modal-backdrop {
+    padding: 10px;
+    align-items: flex-end;
+  }
+  .modal {
+    max-height: calc(100vh - 20px);
+  }
+  .modal__head {
+    padding: 13px 15px 10px;
+  }
+  .modal__title {
+    font-size: 20px;
+  }
+  .modal__body {
+    padding: 13px 15px;
+  }
+  .modal__foot {
+    padding: 10px 15px;
+  }
+  .not-found__panel {
+    padding: 16px 14px 12px;
+  }
+  .not-found__grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .not-found__foot .btn {
+    margin-left: 0;
+  }
+  .toast-viewport {
+    right: 10px;
+    bottom: 10px;
+    width: calc(100vw - 20px);
+  }
+  .fatal-screen__panel {
+    padding: 20px 16px;
+  }
+  .fatal-screen__panel h1 {
+    font-size: 26px;
+  }
+}

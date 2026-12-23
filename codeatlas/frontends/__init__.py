@@ -1,0 +1,33 @@
+"""Source frontends. Each converts one input file into a ``ProgramModel``.
+
+No frontend imports, executes or compiles the analysed file.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from ..ir import ProgramModel
+from . import c_frontend, ir_frontend, python_frontend
+
+
+def parse_source(text: str, path: str, language: Optional[str] = None) -> ProgramModel:
+    """Parse source or IR text, choosing a frontend from ``language``/extension."""
+    lang = (language or Path(path).suffix.lstrip(".") or "").lower()
+    aliases = {"py": "python", "python": "python", "c": "c", "h": "c",
+               "json": "ir", "ir": "ir"}
+    lang = aliases.get(lang, lang)
+    if lang == "python":
+        return python_frontend.parse(text, path=path)
+    if lang == "c":
+        return c_frontend.parse(text, path=path)
+    if lang == "ir":
+        return ir_frontend.parse(text, path=path)
+    raise UnsupportedLanguage(f"未注册的输入格式: {path}")
+
+
+class UnsupportedLanguage(ValueError):
+    pass
+
+
+__all__ = ["parse_source", "python_frontend", "c_frontend", "ir_frontend", "UnsupportedLanguage"]

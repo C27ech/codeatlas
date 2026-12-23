@@ -1,0 +1,1327 @@
+"""Deterministic symbolic evaluation over the language-neutral IR.
+
+The engine inlines known local functions, keeps opaque callbacks as effects with
+unique result tokens, explores feasible branches, preserves guards and records
+source-scoped reads/writes. It never runs or imports the analysed program and
+never calls a language model.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from . import ANALYSIS_VERSION, RULES_VERSION
+from .ir import Expr, FunctionModel, ProgramModel, Span, Stmt, Target
+
+NUM, BOOL, RULE, OBJ, VOID = "num", "bool", "rule", "obj", "void"
+BUILTINS = {"max", "min", "abs"}
+MAX_PATHS = 64
+MAX_EXEC = 30000
+MAX_INLINE_DEPTH = 48
+
+
+class AnalysisInputError(ValueError):
+    """Invalid API usage such as binding an entry parameter to a non-rule."""
+
+
+class EvalError(Exception):
+    def __init__(self, message: str, span: Optional[Span] = None, kind: str = "unsupported"):
+        super().__init__(message)
+        self.message = message
+        self.span = span
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Val:
+    kind: str
+    op: str
+    value: Any = None
+    args: Tuple["Val", ...] = ()
+    meta: Tuple[Any, ...] = ()
+
+    def __str__(self) -> str:
+        if self.op == "literal":
+            if self.value is None:
+                return "void"
+            if isinstance(self.value, bool):
+                return "true" if self.value else "false"
+            return str(self.value)
+        if self.op in ("param", "fn", "result"):
+            return str(self.value)
+        if self.op == "field":
+            if len(self.meta) >= 5 and self.meta[4] > 1:
+                return f"{self.meta[2]}#v{self.meta[4]}"
+            return str(self.meta[2]) if len(self.meta) >= 3 else f"field({self.value})"
+        if self.op in ("+", "-", "*") and len(self.args) == 2:
+            return f"({self.args[0]} {self.op} {self.args[1]})"
+        if self.op == "unary" and self.args:
+            if self.value == "-":
+                return f"(-{self.args[0]})"
+            if self.value == "not":
+                return f"(!{self.args[0]})"
+            return f"({self.value}{self.args[0]})"
+        if self.op in ("max", "min", "abs"):
+            return f"{self.op}({', '.join(str(a) for a in self.args)})"
+        if self.op == "if" and len(self.args) == 3:
+            return f"({self.args[0]} ? {self.args[1]} : {self.args[2]})"
+        if self.op in ("==", "!=", "<", "<=", ">", ">=") and len(self.args) == 2:
+            return f"({self.args[0]} {self.op} {self.args[1]})"
+        if self.op in ("and", "or"):
+            joiner = " && " if self.op == "and" else " || "
+            return "(" + joiner.join(str(a) for a in self.args) + ")"
+        if self.op == "unknown":
+            return f"<unknown:{self.value}>"
+        if self.args:
+            return f"{self.op}({', '.join(str(a) for a in self.args)})"
+        return str(self.value)
+
+
+def lit(value: Any) -> Val:
+    if isinstance(value, bool):
+        return Val(BOOL, "literal", value)
+    return Val(NUM, "literal", value)
+
+
+def val_true() -> Val:
+    return Val(BOOL, "literal", True)
+
+
+def val_false() -> Val:
+    return Val(BOOL, "literal", False)
+
+
+def is_lit(v: Val, value: Any = None) -> bool:
+    if v.op != "literal":
+        return False
+    return True if value is None else v.value == value
+
+
+def is_zero(v: Val) -> bool:
+    return v.op == "literal" and not isinstance(v.value, bool) and v.value == 0
+
+
+def is_one(v: Val) -> bool:
+    return v.op == "literal" and not isinstance(v.value, bool) and v.value == 1
+
+
+def _poly_terms(val: Val, domain: str, atoms: Dict[Val, int]) -> Dict[Tuple[int, ...], int]:
+    """Polynomial normal form. Atoms (including opaque results) are independent."""
+    modulus = 2 ** 32 if domain == "u32" else None
+
+    def add(poly: Dict[Tuple[int, ...], int], key: Tuple[int, ...], delta: int) -> None:
+        nv = poly.get(key, 0) + delta
+        if modulus is not None:
+            nv %= modulus
+        if nv:
+            poly[key] = nv
+        else:
+            poly.pop(key, None)
+
+    def expand(v: Val) -> Dict[Tuple[int, ...], int]:
+        if v.op == "literal":
+            if v.kind != NUM:
+                idx = atoms.setdefault(v, len(atoms))
+                return {(idx,): 1}
+            return {(): _norm(v.value)} if v.value else {}
+        if v.op in ("+", "-", "*") and len(v.args) == 2:
+            a, b = expand(v.args[0]), expand(v.args[1])
+            if v.op == "*":
+                out: Dict[Tuple[int, ...], int] = {}
+                for m, x in a.items():
+                    for n, y in b.items():
+                        add(out, tuple(sorted(m + n)), x * y)
+                return out
+            out = dict(a)
+            for m, c in b.items():
+                add(out, m, c if v.op == "+" else -c)
+            return out
+        idx = atoms.setdefault(v, len(atoms))
+        return {(idx,): 1}
+
+    def _norm(x: int) -> int:
+        return x % modulus if modulus is not None else x
+
+    return expand(val)
+
+
+def polynomial_equivalent(a: Val, b: Val, domain: str) -> bool:
+    if a.kind != NUM or b.kind != NUM:
+        return False
+    return _poly_terms(a, domain, {}) == _poly_terms(b, domain, {})
+
+
+def _is_zero_poly(val: Val, domain: str) -> bool:
+    return _poly_terms(val, domain, {}) == {}
+
+
+def _shortest(a: Val, b: Val) -> Val:
+    sa, sb = str(a), str(b)
+    if len(sa) != len(sb):
+        return a if len(sa) < len(sb) else b
+    return a
+
+
+@dataclass
+class State:
+    env: Dict[str, Val]
+    env_types: Dict[str, str]
+    heap: Dict[str, Val]
+    guards: List[Tuple[Val, bool]] = field(default_factory=list)
+
+    def copy(self) -> "State":
+        return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards))
+
+
+@dataclass
+class Session:
+    program: ProgramModel
+    entry: str
+    domain: str
+    modulus: Optional[int]
+    effects: List[Dict[str, Any]] = field(default_factory=list)
+    calls: List[Dict[str, Any]] = field(default_factory=list)
+    reads: List[Dict[str, Any]] = field(default_factory=list)
+    writes: List[Dict[str, Any]] = field(default_factory=list)
+    branches: List[Dict[str, Any]] = field(default_factory=list)
+    exceptions: List[Dict[str, Any]] = field(default_factory=list)
+    unknowns: List[Dict[str, Any]] = field(default_factory=list)
+    steps: List[str] = field(default_factory=list)
+    rules_used: List[str] = field(default_factory=list)
+    assumptions: List[str] = field(default_factory=list)
+    proof_gaps: List[Dict[str, Any]] = field(default_factory=list)
+    counters: Dict[str, int] = field(default_factory=dict)
+    read_seq: int = 0
+    exec_count: int = 0
+
+    def note(self, text: str, rule: Optional[str] = None) -> None:
+        if text and text not in self.steps:
+            self.steps.append(text)
+        if rule and rule not in self.rules_used:
+            self.rules_used.append(rule)
+
+    def add_unknown(self, kind: str, message: str, span: Optional[Span]) -> None:
+        item: Dict[str, Any] = {"kind": kind, "message": message, "span": span.to_dict() if span else None}
+        if item not in self.unknowns:
+            self.unknowns.append(item)
+
+
+def _format_cond(v: Val) -> str:
+    return str(v)
+
+
+def _guard_strings(guards: Sequence[Tuple[Val, bool]]) -> List[str]:
+    out: List[str] = []
+    for test, expected in guards:
+        s = _format_cond(test)
+        text = s if expected else (s[1:] if s.startswith("!") else f"!{s}")
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def _field_entity(program: ProgramModel, owner: str, field_name: str) -> Optional[str]:
+    if owner and field_name:
+        return f"field:{program.path}:{owner}.{field_name}"
+    return None
+
+
+def _arg_origins(program: ProgramModel, vals: Sequence[Val]) -> List[Optional[str]]:
+    out: List[Optional[str]] = []
+    for v in vals:
+        if v.op == "field" and len(v.meta) >= 2:
+            out.append(_field_entity(program, str(v.meta[0]), str(v.meta[1])))
+        else:
+            out.append(None)
+    return out
+
+
+def _expr_has_effectful_call(expr: Expr) -> bool:
+    if expr.tag == "call":
+        if expr.func is not None and expr.func.tag == "name" and expr.func.name in BUILTINS:
+            return any(_expr_has_effectful_call(a) for a in expr.args)
+        return True
+    if expr.tag in ("binop", "compare", "boolop", "ifexp"):
+        return any(_expr_has_effectful_call(a) for a in expr.args)
+    if expr.tag == "unary":
+        return any(_expr_has_effectful_call(a) for a in expr.args)
+    if expr.tag == "let":
+        return _expr_has_effectful_call(expr.args[0]) or _expr_has_effectful_call(expr.args[1])
+    if expr.tag == "attr":
+        return _expr_has_effectful_call(expr.args[0])
+    return False
+
+
+def _expr_text(expr: Expr) -> str:
+    """Short human-readable spelling of an expression node for call labels."""
+    if expr.tag == "name":
+        return expr.name or "?"
+    if expr.tag == "attr":
+        return f"{_expr_text(expr.args[0])}.{expr.attr}" if expr.args else (expr.attr or "?")
+    if expr.tag == "const":
+        if isinstance(expr.value, bool):
+            return "true" if expr.value else "false"
+        return str(expr.value)
+    if expr.tag == "call":
+        name = _expr_text(expr.func) if expr.func else "?"
+        return f"{name}({', '.join(_expr_text(a) for a in expr.args)})"
+    if expr.tag == "binop":
+        return f"({_expr_text(expr.args[0])} {expr.op} {_expr_text(expr.args[1])})"
+    if expr.tag == "ifexp":
+        return f"({_expr_text(expr.args[0])} ? {_expr_text(expr.args[1])} : {_expr_text(expr.args[2])})"
+    return "<expr>"
+
+
+class _Analyzer:
+    def __init__(self, program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None):
+        self.program = program
+        self.entry = entry
+        self.domain = program.domain
+        self.modulus = 2 ** 32 if program.domain == "u32" else None
+        self.session = Session(program=program, entry=entry, domain=program.domain, modulus=self.modulus)
+        self.bindings = bindings or {}
+        self.assumption_set = set()
+        self.loc_versions: Dict[str, int] = {}
+
+    # ---------- assumptions ----------
+    def add_assumption(self, text: str) -> None:
+        text = text.strip()
+        if text and text not in self.assumption_set:
+            self.assumption_set.add(text)
+            self.session.assumptions.append(text)
+
+    def nonnegative_assumed(self, name: str) -> bool:
+        for text in self.session.assumptions:
+            if re.search(rf"(^|[^A-Za-z0-9_]){re.escape(name)}\s*(?:>=|≥|>)\s*0(?:\b|$)", text):
+                return True
+        return False
+
+    # ---------- value helpers ----------
+    def const(self, value: Any, span: Span) -> Val:
+        if value is None:
+            return Val(VOID, "literal", None)
+        if isinstance(value, bool):
+            return Val(BOOL, "literal", value)
+        if isinstance(value, int):
+            if self.modulus is not None:
+                value = value % self.modulus
+            return Val(NUM, "literal", value)
+        raise EvalError(f"未建模的常量 {value!r}", span)
+
+    def _next_field_val(self, base: Val, owner: str, field_name: str, display: str) -> Val:
+        kind = NUM
+        try:
+            for f in self.program.types[owner].fields:
+                if f.name == field_name:
+                    kind = f.kind if f.kind in (NUM, BOOL) else NUM
+                    break
+        except KeyError:
+            pass
+        loc_key = f"{base.value}:{field_name}"
+        self.session.read_seq += 1
+        version = self.loc_versions.get(loc_key, 0) + 1
+        self.loc_versions[loc_key] = version
+        return Val(kind, "field", loc_key, (base,),
+                   (owner, field_name, display, self.session.read_seq, version))
+
+    def _field_val(self, base: Val, owner: str, field_name: str, display: str) -> Val:
+        # Backwards-compatible alias used by write registration; always creates a new version.
+        return self._next_field_val(base, owner, field_name, display)
+
+    def _new_field_version(self, base: Val, owner: str, field_name: str, display: str) -> Val:
+        return self._next_field_val(base, owner, field_name, display)
+
+    def _lookup_field_kind(self, owner: str, field_name: str) -> Optional[str]:
+        typ = self.program.types.get(owner)
+        if typ is None:
+            return None
+        for f in typ.fields:
+            if f.name == field_name:
+                return f.kind
+        return None
+
+    # ---------- public analysis entry ----------
+    def run(self) -> Dict[str, Any]:
+        fn = self.program.functions.get(self.entry)
+        if fn is None:
+            raise AnalysisInputError(f"找不到入口函数 {self.entry}")
+        # Entry assumptions are collected even when the function fails to analyze.
+        for note in self.program.assumptions:
+            self.add_assumption(note)
+        for note in fn.assumptions:
+            self.add_assumption(note)
+        for pre in fn.preconditions:
+            self.add_assumption(pre)
+        try:
+            if fn.parse_error:
+                raise EvalError(fn.parse_error, fn.span, "unsupported_signature")
+            if not self.bindings:
+                pass
+            args = self._entry_args(fn)
+            state = State({}, {}, {})
+            for param, value in zip(fn.params, args):
+                state.env[param.name] = value
+                if value.kind == OBJ:
+                    state.env_types[param.name] = value.meta[0]
+            for param, target in self.bindings.items():
+                if param in [p.name for p in fn.params]:
+                    pass
+            result_val = self._invoke_named(fn.name, args, state, [], record_call=False)
+            if not self.session.writes and not self.session.effects and not self.session.calls:
+                pass
+            return self._finish(fn, result_val, None)
+        except EvalError as error:
+            self.session.add_unknown(error.kind, error.message, error.span or fn.span)
+            return self._finish(fn, None, error)
+        except RecursionError:
+            msg = "分析栈过深：递归或嵌套展开超过宿主限制，未把未完成当作已证"
+            self.session.add_unknown("analysis_budget", msg, fn.span)
+            return self._finish(fn, None, EvalError(msg, fn.span, "analysis_budget"))
+
+    def _entry_args(self, fn: FunctionModel) -> List[Val]:
+        param_names = {p.name for p in fn.params}
+        for bname in self.bindings:
+            if bname not in param_names:
+                raise AnalysisInputError(f"绑定名称 {bname} 不是入口 {fn.name} 的参数")
+        args: List[Val] = []
+        for p in fn.params:
+            if p.name in self.bindings:
+                target = self.bindings[p.name]
+                if p.kind != RULE:
+                    raise AnalysisInputError(f"参数 {p.name} 不是 Rule 回调，不能绑定函数")
+                if target not in self.program.functions:
+                    raise AnalysisInputError(f"绑定的函数 {target} 不存在")
+                tf = self.program.functions[target]
+                if len(tf.params) != 1 or tf.params[0].kind != NUM or tf.return_kind != NUM:
+                    raise AnalysisInputError(f"回调绑定 {target} 的签名不符合一元数值函数")
+                self.add_assumption(f"假设入口参数 {p.name} 始终指向 {target}（仅本次分析）")
+                args.append(Val(RULE, "fn", target))
+            elif p.kind == RULE:
+                args.append(Val(RULE, "param", p.name))
+            elif p.kind == NUM:
+                args.append(Val(NUM, "param", p.name))
+            elif p.kind == BOOL:
+                args.append(Val(BOOL, "param", p.name))
+            elif p.kind == OBJ:
+                args.append(Val(OBJ, "obj", p.name, (), (p.type_name,)))
+            else:
+                raise EvalError(f"参数 {p.name} 的类型 {p.type_name or '未知'} 不在建模范围内", fn.span, "unsupported_type")
+        return args
+
+    # ---------- expression evaluation ----------
+    def eval_expr(self, expr: Expr, state: State, stack: List[str], current_fn: str) -> Val:
+        self.session.exec_count += 1
+        if self.session.exec_count > MAX_EXEC:
+            raise EvalError("分析预算耗尽（表达式/语句步数超限），未完成部分保持未知", expr.span, "analysis_budget")
+        tag = expr.tag
+        if tag == "const":
+            return self.const(expr.value, expr.span)
+        if tag == "name":
+            name = expr.name or ""
+            if name in state.env:
+                return state.env[name]
+            if name in self.program.functions:
+                return Val(RULE, "fn", name)
+            if name in ("True", "False", "None"):
+                return {"True": val_true(), "False": val_false(), "None": Val(VOID, "literal", None)}[name]
+            raise EvalError(f"未绑定的名称 {name}", expr.span, "unbound_name")
+        if tag == "binop":
+            left = self.eval_expr(expr.args[0], state, stack, current_fn)
+            right = self.eval_expr(expr.args[1], state, stack, current_fn)
+            return self.arithmetic(expr.op or "+", left, right, expr.span)
+        if tag == "unary":
+            val = self.eval_expr(expr.args[0], state, stack, current_fn)
+            if expr.op == "-":
+                if val.kind != NUM:
+                    raise EvalError("一元负号需要数值", expr.span, "type_error")
+                if val.op == "literal":
+                    return self.const(-val.value, expr.span)
+                if val.op == "unary" and val.value == "-":
+                    return val.args[0]
+                return Val(NUM, "unary", "-", (val,))
+            if expr.op == "not":
+                if val.kind not in (BOOL, NUM):
+                    raise EvalError("逻辑非需要布尔值", expr.span, "type_error")
+                if val.kind == BOOL and val.op == "literal":
+                    return val_false() if val.value else val_true()
+                if val.kind == BOOL and val.op == "unary" and val.value == "not":
+                    return val.args[0]
+                return Val(BOOL, "unary", "not", (val,))
+            raise EvalError(f"未建模的一元运算 {expr.op}", expr.span)
+        if tag == "compare":
+            left = self.eval_expr(expr.args[0], state, stack, current_fn)
+            right = self.eval_expr(expr.args[1], state, stack, current_fn)
+            if left.kind not in (NUM, BOOL) or right.kind not in (NUM, BOOL):
+                raise EvalError("比较需要数值或布尔值", expr.span, "type_error")
+            if left.kind != right.kind:
+                raise EvalError("比较两侧类型不同", expr.span, "type_error")
+            if left.op == "literal" and right.op == "literal":
+                op = expr.op or "=="
+                lv, rv = left.value, right.value
+                res = {"==": lv == rv, "!=": lv != rv, "<": lv < rv, "<=": lv <= rv,
+                       ">": lv > rv, ">=": lv >= rv}.get(op)
+                if res is None:
+                    raise EvalError(f"未知比较 {op}", expr.span)
+                self.session.note("常量比较折叠", "B01")
+                return Val(BOOL, "literal", res)
+            return Val(BOOL, "compare", None, (left, right), (expr.op or "==",))
+        if tag == "boolop":
+            if any(_expr_has_effectful_call(a) for a in expr.args):
+                raise EvalError("短路布尔表达式中的调用尚未建模", expr.span, "short_circuit_effect")
+            vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+            for v in vals:
+                if v.kind not in (NUM, BOOL):
+                    raise EvalError("布尔运算需要数值或布尔操作数", expr.span, "type_error")
+            op = expr.op or "and"
+            if all(v.op == "literal" for v in vals):
+                if op == "and":
+                    return vals[0] if not bool(vals[0].value) else vals[-1]
+                return vals[0] if bool(vals[0].value) else vals[-1]
+            return Val(BOOL, op, None, tuple(vals))
+        if tag == "ifexp":
+            cond = self.eval_expr(expr.args[0], state, stack, current_fn)
+            if cond.kind not in (BOOL, NUM):
+                raise EvalError("条件需要布尔值或数值", expr.span, "type_error")
+            if cond.op == "literal":
+                chosen = expr.args[1] if bool(cond.value) else expr.args[2]
+                return self.eval_expr(chosen, state.copy(), stack, current_fn)
+            self.record_branch(cond, expr.args[0].span, state, current_fn, kind="ternary")
+            yes_state = self.with_guard(state.copy(), cond, True)
+            no_state = self.with_guard(state.copy(), cond, False)
+            if yes_state is None or no_state is None:
+                raise EvalError("三元条件在当前路径上不可满足", expr.span, "infeasible_branch")
+            yes_val = self.eval_expr(expr.args[1], yes_state, stack, current_fn)
+            no_val = self.eval_expr(expr.args[2], no_state, stack, current_fn)
+            return self.make_if(cond, yes_val, no_val, expr.span)
+        if tag == "call":
+            return self.eval_call(expr, state, stack, current_fn)
+        if tag == "attr":
+            return self.eval_attr(expr, state, stack, current_fn, record=True)[0]
+        if tag == "let":
+            name = expr.name or ""
+            value = self.eval_expr(expr.args[0], state, stack, current_fn)
+            state.env[name] = value
+            if value.kind == OBJ:
+                state.env_types[name] = value.meta[0]
+            return self.eval_expr(expr.args[1], state, stack, current_fn)
+        if tag == "unknown":
+            raise EvalError(f"未建模的表达式：{expr.reason or '未知操作'}", expr.span, "unsupported_expr")
+        raise EvalError(f"未建模的表达式标签 {tag}", expr.span)
+
+    def arithmetic(self, op: str, a: Val, b: Val, span: Span) -> Val:
+        if a.kind != NUM or b.kind != NUM:
+            raise EvalError("算术运算需要两个普通整数", span, "type_error")
+        if a.op == "literal" and b.op == "literal":
+            x, y = a.value, b.value
+            raw = {"+": x + y, "-": x - y, "*": x * y}[op]
+            if self.modulus is not None:
+                raw %= self.modulus
+            self.session.note("常量折叠并按数值域取模" if self.modulus else "常量折叠", "B01")
+            return Val(NUM, "literal", raw)
+        if op == "+":
+            if is_zero(b):
+                self.session.note("消去加零", "B02")
+                return a
+            if is_zero(a):
+                self.session.note("消去加零", "B02")
+                return b
+            if a == b:
+                self.session.note("同一个值相加等于乘二", "B06")
+                return Val(NUM, "*", None, (a, Val(NUM, "literal", 2)))
+        elif op == "-":
+            if a == b:
+                self.session.note("同一个值相减等于零，保留取值动作", "B03")
+                return Val(NUM, "literal", 0)
+            if is_zero(b):
+                self.session.note("消去减零", "B02")
+                return a
+            if is_zero(a):
+                if b.op == "literal":
+                    return self.const(-b.value, span)
+                return Val(NUM, "unary", "-", (b,))
+        elif op == "*":
+            if is_zero(a) or is_zero(b):
+                self.session.note("乘零只消去对值的依赖，保留求值中的未知调用", "B03")
+                return Val(NUM, "literal", 0)
+            if is_one(a):
+                self.session.note("消去乘一", "B02")
+                return b
+            if is_one(b):
+                self.session.note("消去乘一", "B02")
+                return a
+        return Val(NUM, op, None, (a, b))
+
+    def make_if(self, cond: Val, yes: Val, no: Val, span: Span) -> Val:
+        if cond.op == "literal":
+            chosen = yes if bool(cond.value) else no
+            self.session.note("条件为常量，只保留可达分支的值", "B08")
+            return chosen
+        if yes == no:
+            return yes
+        if yes.kind != no.kind:
+            raise EvalError("条件分支类型不同", span, "type_error")
+        kind = yes.kind
+        if kind == NUM and polynomial_equivalent(yes, no, self.domain):
+            chosen = _shortest(yes, no)
+            self.session.note("两个分支在多项式规范形下相同，只投影数值并保留分支效果", "B09")
+            return chosen
+        return Val(kind, "if", None, (cond, yes, no))
+
+    def eval_attr(self, expr: Expr, state: State, stack: List[str], current_fn: str,
+                  record: bool = True) -> Tuple[Val, Dict[str, Any]]:
+        base = self.eval_expr(expr.args[0], state, stack, current_fn)
+        if base.kind != OBJ:
+            raise EvalError("属性读取需要具有已知类型的对象", expr.span, "unsupported_attr")
+        owner = str(base.meta[0]) if base.meta else state.env_types.get(str(base.value), "")
+        field_name = expr.attr or ""
+        if not owner or self._lookup_field_kind(owner, field_name) is None:
+            raise EvalError(f"对象类型 {owner or '未知'} 没有已声明字段 {field_name}", expr.span, "unknown_field")
+        display = f"{base.value}.{field_name}"
+        loc_key = f"{base.value}:{field_name}"
+        # A new read is a new value version even without an intervening write;
+        # only identical stable locals are reusable, not ambient storage reads.
+        if record:
+            val = self._next_field_val(base, owner, field_name, display)
+            state.heap[loc_key] = val
+            self.session.reads.append({
+                "span": expr.span.to_dict(), "line": expr.span.start_line, "col": expr.span.start_col,
+                "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
+                "owner_type": owner, "field": field_name,
+                "field_entity": _field_entity(self.program, owner, field_name),
+                "value": str(val), "guards": _guard_strings(state.guards),
+                "value_kind": val.kind,
+            })
+        return val, {"base": base, "owner": owner, "field": field_name, "display": display, "loc_key": loc_key}
+
+    # ---------- calls ----------
+    def eval_call(self, expr: Expr, state: State, stack: List[str], current_fn: str) -> Val:
+        func_expr = expr.func
+        if func_expr is None:
+            raise EvalError("调用缺少被调用表达式", expr.span, "type_error")
+        # Built-in pure numeric helpers are modelled, not treated as external calls.
+        if func_expr.tag == "name" and func_expr.name in BUILTINS and func_expr.name not in state.env:
+            return self.eval_builtin(func_expr.name or "", expr, state, stack, current_fn)
+        # Unknown named functions (e.g. health_bar) are external opaque interfaces.
+        if func_expr.tag == "name" and func_expr.name not in state.env and func_expr.name not in self.program.functions:
+            name = func_expr.name or "?"
+            arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+            return self.opaque_call(name, name, arg_vals, state, expr.span, current_fn, stack,
+                                    reason="外部接口，实现与效果未提供", call_kind="external")
+        if func_expr.tag == "attr":
+            base_val = self.eval_expr(func_expr.args[0], state, stack, current_fn)
+            arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+            name = f"{base_val}.{func_expr.attr}"
+            return self.opaque_call(name, name, arg_vals, state, expr.span, current_fn, stack,
+                                    reason="方法调用尚未建模，作为外部未知调用保留", call_kind="external")
+        target = self.eval_expr(func_expr, state, stack, current_fn)
+        callee_expr = _expr_text(func_expr)
+        arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+        return self.invoke_target(target, arg_vals, callee_expr, state, expr.span, stack, current_fn,
+                                  func_expr=func_expr)
+
+    def eval_builtin(self, name: str, expr: Expr, state: State, stack: List[str], current_fn: str) -> Val:
+        vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+        if name == "abs":
+            if len(vals) != 1:
+                raise EvalError("abs 需要 1 个数值实参", expr.span, "type_error")
+            v = vals[0]
+            if v.kind != NUM:
+                raise EvalError("abs 需要数值", expr.span, "type_error")
+            if v.op == "literal":
+                return Val(NUM, "literal", abs(v.value))
+            if v.op == "unary" and v.value == "-":
+                return v.args[0]
+            return Val(NUM, "abs", None, (v,))
+        if name in ("max", "min"):
+            if len(vals) < 2:
+                raise EvalError(f"{name} 至少需要 2 个数值实参", expr.span, "type_error")
+            if any(v.kind != NUM for v in vals):
+                raise EvalError(f"{name} 需要数值实参", expr.span, "type_error")
+            if all(v.op == "literal" for v in vals):
+                raw = max(v.value for v in vals) if name == "max" else min(v.value for v in vals)
+                self.session.note("常量折叠", "B01")
+                return Val(NUM, "literal", raw)
+            if all(v == vals[0] for v in vals):
+                return vals[0]
+            return Val(NUM, name, None, tuple(vals))
+        raise EvalError(f"未建模的内置函数 {name}", expr.span)
+
+    def opaque_call(self, callee_name: str, callee_expr: str, arg_vals: List[Val], state: State,
+                    span: Span, current_fn: str, stack: List[str], reason: str,
+                    call_kind: str) -> Val:
+        token = f"$r{len(self.session.effects) + 1}"
+        when = _guard_strings(state.guards)
+        arg_origins = _arg_origins(self.program, arg_vals)
+        chain = list(stack) + [callee_name]
+        self.session.calls.append({
+            "callee_name": callee_name, "callee_expr": callee_expr, "caller": current_fn,
+            "entry": self.entry, "line": span.start_line, "col": span.start_col,
+            "span": span.to_dict(), "guards": when, "chain": chain, "args": [str(a) for a in arg_vals],
+            "arg_origins": arg_origins, "resolved": False, "call_kind": call_kind,
+            "target_closure": "open", "result": token, "effect": True,
+            "op_key": f"{current_fn}:{span.start_line}:{span.start_col}:{callee_expr}",
+            "reason": reason,
+        })
+        self.session.effects.append({
+            "result": token, "call": f"{callee_expr}({', '.join(str(a) for a in arg_vals)})",
+            "when": when, "reason": reason, "line": span.start_line, "col": span.start_col,
+            "span": span.to_dict(), "caller": current_fn, "chain": list(stack) + [callee_expr],
+            "callee": callee_name, "args": [str(a) for a in arg_vals],
+        })
+        return Val(NUM, "result", token)
+
+    def invoke_target(self, target: Val, args: List[Val], callee_expr: str, state: State,
+                      span: Span, stack: List[str], current_fn: str,
+                      func_expr: Optional[Expr] = None) -> Val:
+        if target.kind != RULE:
+            if target.kind == "unknown":
+                raise EvalError(f"调用目标未确定：{target.value}", span, "unknown_target")
+            raise EvalError(f"调用目标 {target} 不是函数", span, "type_error")
+        if target.op == "if":
+            cond, yes, no = target.args
+            if cond.kind not in (BOOL, NUM):
+                raise EvalError("函数选择条件类型不合法", span, "type_error")
+            if cond.op == "literal":
+                return self.invoke_target(yes if bool(cond.value) else no, args, callee_expr, state, span,
+                                          stack, current_fn, func_expr)
+            branch_span = func_expr.span if func_expr is not None else span
+            self.record_branch(cond, branch_span, state, current_fn, kind="target")
+            yes_state = self.with_guard(state.copy(), cond, True)
+            no_state = self.with_guard(state.copy(), cond, False)
+            if yes_state is None or no_state is None:
+                raise EvalError("函数选择条件在当前路径上与已有前提矛盾", span, "infeasible_branch")
+            yes_val = self.invoke_target(yes, args, callee_expr, yes_state, span, stack, current_fn, func_expr)
+            no_val = self.invoke_target(no, args, callee_expr, no_state, span, stack, current_fn, func_expr)
+            return self.make_if(cond, yes_val, no_val, span)
+        if target.op == "fn":
+            name = str(target.value)
+            fn = self.program.functions.get(name)
+            if fn is None:
+                return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
+                                        reason="目标函数不在当前输入中", call_kind="indirect")
+            is_recursive = name in stack or (not stack and name == self.entry and current_fn == self.entry and getattr(self, "_in_entry", False))
+            # stack holds the currently inlined caller chain; recursion is detected below in _invoke_named.
+            if name in stack:
+                return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
+                                        reason="递归调用，保留一次外部求值", call_kind="recursive")
+            kind = "direct" if (func_expr is not None and func_expr.tag == "name" and func_expr.name == name) else "callback"
+            # A callback parameter resolved by entry/inlining is still recorded as callback at source.
+            if func_expr is not None and func_expr.tag == "name" and func_expr.name != name:
+                # local variable or parameter name differing from target
+                kind = "indirect"
+                if func_expr.name in [p.name for p in self.program.functions.get(current_fn, FunctionModel("", [], "", "", [], Span(), "", "")).params if p.kind == RULE]:
+                    kind = "callback"
+            call_rec = self._record_call(name, callee_expr, current_fn, state, span, args,
+                                         resolved=True, call_kind=kind, closure="closed",
+                                         result=None, target_kind="local")
+            if len(stack) + 1 > MAX_INLINE_DEPTH:
+                raise EvalError("跨函数展开深度超过上限，未静默裁剪调用路径", span, "analysis_budget")
+            result = self._invoke_named(name, args, state, stack, record_call=False)
+            call_rec["result"] = str(result)
+            return result
+        if target.op == "param":
+            name = str(target.value)
+            return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
+                                    reason="外部回调，目标与副作用未提供", call_kind="callback")
+        if target.op == "result":
+            raise EvalError("不透明的调用结果不能作为调用目标", span, "unknown_target")
+        raise EvalError(f"未建模的调用目标 {target}", span, "unknown_target")
+
+    def _record_call(self, name: str, callee_expr: str, current_fn: str, state: State, span: Span,
+                     args: List[Val], resolved: bool, call_kind: str, closure: str,
+                     result: Optional[str], target_kind: str) -> Dict[str, Any]:
+        when = _guard_strings(state.guards)
+        rec = {
+            "callee_name": name, "callee_expr": callee_expr, "caller": current_fn,
+            "entry": self.entry, "line": span.start_line, "col": span.start_col,
+            "span": span.to_dict(), "guards": when,
+            "chain": list(self._stack_now) + [name] if hasattr(self, "_stack_now") else [name],
+            "args": [str(a) for a in args], "arg_origins": _arg_origins(self.program, args),
+            "resolved": resolved, "call_kind": call_kind, "target_closure": closure,
+            "result": result or "", "effect": False,
+            "op_key": f"{current_fn}:{span.start_line}:{span.start_col}:{callee_expr}",
+            "target_kind": target_kind,
+        }
+        self.session.calls.append(rec)
+        return rec
+
+    def _invoke_named(self, name: str, args: List[Val], state: State, stack: List[str],
+                      record_call: bool = False) -> Val:
+        fn = self.program.functions.get(name)
+        if fn is None:
+            raise EvalError(f"找不到函数 {name}", None, "unknown_function")
+        if len(args) != len(fn.params):
+            raise EvalError(f"调用 {name} 的实参数量不匹配", fn.span, "type_error")
+        if fn.parse_error:
+            raise EvalError(f"{name}: {fn.parse_error}", fn.span, "unsupported_signature")
+        for param, val in zip(fn.params, args):
+            expected = param.kind
+            if expected == NUM and val.kind != NUM:
+                raise EvalError(f"调用 {name} 时参数 {param.name} 需要数值", fn.span, "type_error")
+            if expected == BOOL and val.kind != BOOL:
+                raise EvalError(f"调用 {name} 时参数 {param.name} 需要布尔值", fn.span, "type_error")
+            if expected == RULE and val.kind != RULE:
+                raise EvalError(f"调用 {name} 时参数 {param.name} 需要函数值", fn.span, "type_error")
+            if expected == OBJ and val.kind != OBJ:
+                raise EvalError(f"调用 {name} 时参数 {param.name} 需要对象", fn.span, "type_error")
+        for pre in fn.preconditions:
+            self.add_assumption(pre)
+        for note in fn.assumptions:
+            self.add_assumption(note)
+        local_env = {p.name: v for p, v in zip(fn.params, args)}
+        local_types = {p.name: v.meta[0] for p, v in zip(fn.params, args) if v.kind == OBJ}
+        callee_state = State(local_env, local_types, state.heap, list(state.guards))
+        local_returns: List[Dict[str, Any]] = []
+        new_stack = list(stack) + [name]
+        old_stack = getattr(self, "_stack_now", None)
+        self._stack_now = new_stack
+        try:
+            rest = self.exec_block(fn.body, [callee_state], new_stack, name, local_returns)
+        finally:
+            self._stack_now = old_stack
+        if rest:
+            if fn.return_kind == VOID:
+                for st in rest:
+                    local_returns.append({"value": Val(VOID, "literal", None), "guards": tuple(st.guards), "span": fn.span})
+            else:
+                raise EvalError(f"{name} 存在未返回值就结束的正常路径", fn.span, "missing_return")
+        if not local_returns:
+            raise EvalError(f"{name} 没有正常返回路径（仅异常或不可达）", fn.span, "no_normal_return")
+        return self.merge_returns(local_returns)
+
+    def merge_returns(self, returns: List[Dict[str, Any]]) -> Val:
+        vals = [r["value"] for r in returns]
+        if not vals:
+            raise EvalError("没有可合并的返回值", None, "no_return")
+        # Remove a common guard prefix shared by every return path.
+        guards = [list(r["guards"]) for r in returns]
+        prefix: List[Tuple[Val, bool]] = []
+        if all(guards):
+            for idx in range(min(len(g) for g in guards)):
+                first = guards[0][idx]
+                if all(g[idx] == first for g in guards):
+                    prefix.append(first)
+                else:
+                    break
+        trimmed = [g[len(prefix):] for g in guards]
+        vals_unique: List[Val] = []
+        for v in vals:
+            if not any(v == u for u in vals_unique):
+                vals_unique.append(v)
+        if len(vals_unique) == 1:
+            if len(set(str(v) for v in vals)) > 1:
+                self.session.note("多个返回路径得到相同值", "B09")
+            return vals_unique[0]
+        # All numeric values equivalent under the selected domain.
+        if all(v.kind == NUM for v in vals) and all(polynomial_equivalent(vals[0], v, self.domain) for v in vals[1:]):
+            chosen = min(vals, key=lambda v: (len(str(v)), str(v)))
+            self.session.note("多条返回路径在多项式规范形下相同，只投影数值并保留分支效果", "B09")
+            return chosen
+        if len(returns) == 2:
+            g0, g1 = trimmed[0], trimmed[1]
+            if len(g0) == 1 and len(g1) == 1 and g0[0][0] == g1[0][0] and g0[0][1] != g1[0][1]:
+                cond = g0[0][0]
+                if g0[0][1]:
+                    return self.make_if(cond, vals[0], vals[1], returns[0]["span"])
+                return self.make_if(cond, vals[1], vals[0], returns[1]["span"])
+        # Choose the last return with empty relative guards as fallback; otherwise build
+        # a nested conditional for each earlier path. Conditions are simplified only by
+        # the exact guard values recorded on that path.
+        acc = vals[-1]
+        for idx in range(len(returns) - 2, -1, -1):
+            cond = self.guards_condition(trimmed[idx])
+            if cond is None:
+                continue
+            acc = self.make_if(cond, vals[idx], acc, returns[idx]["span"])
+        return acc
+
+    def guards_condition(self, guards: Sequence[Tuple[Val, bool]]) -> Optional[Val]:
+        if not guards:
+            return None
+        parts: List[Val] = []
+        for test, expected in guards:
+            if expected:
+                parts.append(test)
+            else:
+                parts.append(Val(BOOL, "unary", "not", (test,)))
+        if len(parts) == 1:
+            return parts[0]
+        return Val(BOOL, "and", None, tuple(parts))
+
+    # ---------- branches & execution ----------
+    def with_guard(self, state: State, test: Val, expected: bool) -> Optional[State]:
+        if test.op == "literal":
+            if bool(test.value) == expected:
+                return state
+            return None
+        for old_test, old_expected in state.guards:
+            if old_test == test and old_expected != expected:
+                return None
+        state.guards.append((test, expected))
+        return state
+
+    def record_branch(self, cond: Val, span: Span, state: State, current_fn: str, kind: str = "if") -> None:
+        self.session.branches.append({
+            "span": span.to_dict(), "line": span.start_line, "col": span.start_col,
+            "caller": current_fn, "entry": self.entry, "test": str(cond),
+            "guards": _guard_strings(state.guards), "kind": kind,
+            "op_key": f"{current_fn}:{span.start_line}:{span.start_col}:branch",
+        })
+
+    def exec_block(self, stmts: Sequence[Stmt], states: List[State], stack: List[str],
+                   current_fn: str, frame_returns: List[Dict[str, Any]]) -> List[State]:
+        current = states
+        for stmt in stmts:
+            if not current:
+                break
+            nxt: List[State] = []
+            for st in current:
+                nxt.extend(self.exec_stmt(stmt, st, stack, current_fn, frame_returns))
+            current = nxt
+            if len(current) > MAX_PATHS:
+                raise EvalError(f"条件分叉超过 {MAX_PATHS} 条路径；未合并未知路径，标记为未完成分析",
+                                stmt.span, "analysis_budget")
+        return current
+
+    def exec_stmt(self, stmt: Stmt, state: State, stack: List[str], current_fn: str,
+                  frame_returns: List[Dict[str, Any]]) -> List[State]:
+        self.session.exec_count += 1
+        if self.session.exec_count > MAX_EXEC:
+            raise EvalError("分析预算耗尽（语句步数超限）", stmt.span, "analysis_budget")
+        tag = stmt.tag
+        if tag == "nop":
+            return [state]
+        if tag == "block":
+            return self.exec_block(stmt.body, [state], stack, current_fn, frame_returns)
+        if tag == "unsupported":
+            raise EvalError(stmt.reason or "未建模的语句", stmt.span, "unsupported_stmt")
+        if tag == "loop":
+            raise EvalError(stmt.reason or "循环尚未建模", stmt.span, "unsupported_loop")
+        if tag == "assign":
+            return [self.exec_assign(stmt, state, stack, current_fn)]
+        if tag == "augassign":
+            return [self.exec_augassign(stmt, state, stack, current_fn)]
+        if tag == "return":
+            val = self.eval_expr(stmt.value, state, stack, current_fn) if stmt.value is not None else Val(VOID, "literal", None)
+            frame_returns.append({"value": val, "guards": tuple(state.guards), "span": stmt.span})
+            return []
+        if tag == "expr":
+            if stmt.value is not None:
+                self.eval_expr(stmt.value, state, stack, current_fn)
+            return [state]
+        if tag == "if":
+            test = self.eval_expr(stmt.test, state, stack, current_fn) if stmt.test is not None else val_false()
+            if test.kind not in (BOOL, NUM):
+                raise EvalError("if 条件需要布尔值或数值", stmt.test.span if stmt.test else stmt.span, "type_error")
+            test_span = stmt.test.span if stmt.test is not None else stmt.span
+            if test.op == "literal":
+                self.session.note("条件为常量，只执行可达分支", "B08")
+                branch = stmt.body if bool(test.value) else stmt.orelse
+                return self.exec_block(branch, [state], stack, current_fn, frame_returns)
+            self.record_branch(test, test_span, state, current_fn, kind="if")
+            out: List[State] = []
+            yes_state = self.with_guard(state.copy(), test, True)
+            no_state = self.with_guard(state.copy(), test, False)
+            if yes_state is not None:
+                out.extend(self.exec_block(stmt.body, [yes_state], stack, current_fn, frame_returns))
+            if no_state is not None:
+                out.extend(self.exec_block(stmt.orelse, [no_state], stack, current_fn, frame_returns))
+            return out
+        if tag == "assert":
+            test = self.eval_expr(stmt.test, state, stack, current_fn) if stmt.test is not None else val_false()
+            if test.kind not in (BOOL, NUM):
+                raise EvalError("assert 条件需要布尔值或数值", stmt.span, "type_error")
+            self.add_assumption(f"断言 {test} 成立（正常返回前提）")
+            if test.op == "literal":
+                if bool(test.value):
+                    return [state]
+                raise EvalError("断言恒假，不存在正常返回路径", stmt.span, "assert_false")
+            nxt = self.with_guard(state, test, True)
+            return [nxt] if nxt is not None else []
+        if tag == "raise":
+            self.session.exceptions.append({
+                "span": stmt.span.to_dict(), "line": stmt.span.start_line,
+                "caller": current_fn, "entry": self.entry,
+                "guards": _guard_strings(state.guards), "message": stmt.reason or "显式抛出异常",
+            })
+            return []
+        raise EvalError(f"未建模的语句标签 {tag}", stmt.span, "unsupported_stmt")
+
+    def _assign_name(self, state: State, name: str, val: Val) -> None:
+        state.env[name] = val
+        if val.kind == OBJ and val.meta:
+            state.env_types[name] = str(val.meta[0])
+        else:
+            state.env_types.pop(name, None)
+
+    def exec_assign(self, stmt: Stmt, state: State, stack: List[str], current_fn: str) -> State:
+        target = stmt.target
+        if target is None or stmt.value is None:
+            raise EvalError("赋值缺少目标或值", stmt.span)
+        rhs = self.eval_expr(stmt.value, state, stack, current_fn)
+        if target.kind == "name":
+            self._assign_name(state, target.name or "", rhs)
+            return state
+        if target.kind == "field":
+            base_name = target.base or ""
+            base_val = state.env.get(base_name)
+            if base_val is None or base_val.kind != OBJ:
+                raise EvalError(f"字段赋值基对象 {base_name} 不是已知对象", stmt.span, "unsupported_assign")
+            owner = str(base_val.meta[0]) if base_val.meta else state.env_types.get(base_name, "")
+            field_name = target.field or ""
+            if self._lookup_field_kind(owner, field_name) is None:
+                raise EvalError(f"对象类型 {owner or '未知'} 没有已声明字段 {field_name}", stmt.span, "unknown_field")
+            display = f"{base_name}.{field_name}"
+            loc_key = f"{base_name}:{field_name}"
+            old_val = state.heap.get(loc_key)
+            if old_val is None or old_val.op != "field":
+                old_val = self._field_val(base_val, owner, field_name, display)
+            # Record the write before setting a fresh version for later reads.
+            write_record = {
+                "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
+                "target_span": target.span.to_dict(),
+                "caller": current_fn, "entry": self.entry, "loc_key": loc_key,
+                "display": display, "owner_type": owner, "field": field_name,
+                "field_entity": _field_entity(self.program, owner, field_name),
+                "old_value": str(old_val), "new_value": str(rhs),
+                "guards": _guard_strings(state.guards), "effect": True,
+            }
+            f02 = self.detect_f02(old_val, rhs, state, stmt.span)
+            if f02:
+                write_record["f02"] = f02
+                self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
+            self.session.writes.append(write_record)
+            state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            return state
+        raise EvalError(target.reason or "不支持的赋值目标", target.span, "unsupported_assign")
+
+    def exec_augassign(self, stmt: Stmt, state: State, stack: List[str], current_fn: str) -> State:
+        target = stmt.target
+        if target is None or stmt.value is None:
+            raise EvalError("复合赋值缺少目标或值", stmt.span)
+        rhs = self.eval_expr(stmt.value, state, stack, current_fn)
+        op = stmt.op or "+"
+        if target.kind == "name":
+            name = target.name or ""
+            if name not in state.env:
+                raise EvalError(f"复合赋值前未绑定 {name}", stmt.span, "unbound_name")
+            old = state.env[name]
+            new = self.arithmetic(op, old, rhs, stmt.span)
+            self._assign_name(state, name, new)
+            return state
+        if target.kind == "field":
+            base_name = target.base or ""
+            base_val = state.env.get(base_name)
+            if base_val is None or base_val.kind != OBJ:
+                raise EvalError(f"字段赋值基对象 {base_name} 不是已知对象", stmt.span, "unsupported_assign")
+            owner = str(base_val.meta[0]) if base_val.meta else ""
+            field_name = target.field or ""
+            if self._lookup_field_kind(owner, field_name) is None:
+                raise EvalError(f"对象类型 {owner or '未知'} 没有已声明字段 {field_name}", stmt.span, "unknown_field")
+            display = f"{base_name}.{field_name}"
+            loc_key = f"{base_name}:{field_name}"
+            old_val = state.heap.get(loc_key)
+            if old_val is None or old_val.op != "field":
+                old_val = self._field_val(base_val, owner, field_name, display)
+            self.session.reads.append({
+                "span": target.span.to_dict(), "line": target.span.start_line, "col": target.span.start_col,
+                "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,
+                "owner_type": owner, "field": field_name,
+                "field_entity": _field_entity(self.program, owner, field_name),
+                "value": str(old_val), "guards": _guard_strings(state.guards), "value_kind": old_val.kind,
+            })
+            new = self.arithmetic(op, old_val, rhs, stmt.span)
+            write_record = {
+                "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
+                "target_span": target.span.to_dict(),
+                "caller": current_fn, "entry": self.entry, "loc_key": loc_key,
+                "display": display, "owner_type": owner, "field": field_name,
+                "field_entity": _field_entity(self.program, owner, field_name),
+                "old_value": str(old_val), "new_value": str(new),
+                "guards": _guard_strings(state.guards), "effect": True,
+            }
+            f02 = self.detect_f02(old_val, new, state, stmt.span)
+            if f02:
+                write_record["f02"] = f02
+                self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
+            self.session.writes.append(write_record)
+            state.heap[loc_key] = self._new_field_version(base_val, owner, field_name, display)
+            return state
+        raise EvalError(target.reason or "不支持的复合赋值目标", target.span)
+
+    # ---------- F02: clamped decrement ----------
+    def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span) -> Optional[Dict[str, Any]]:
+        if self.domain != "int":
+            # Wrap-around unsigned subtraction cannot establish decrease from a max() shape alone.
+            return None
+        if new_val.op != "max" or len(new_val.args) != 2:
+            return None
+        a, b = new_val.args
+        zero = None
+        other = None
+        if a.op == "literal" and not isinstance(a.value, bool) and a.value == 0:
+            zero, other = a, b
+        elif b.op == "literal" and not isinstance(b.value, bool) and b.value == 0:
+            zero, other = b, a
+        if zero is None or other.op != "-" or len(other.args) != 2:
+            return None
+        left, dec = other.args
+        if left != old_val:
+            return None
+        if dec.kind != NUM:
+            return None
+        if dec.op == "literal" and not isinstance(dec.value, bool) and dec.value <= 0:
+            # max(0, old - 0) is identity; negative decrement can increase.
+            if dec.value < 0:
+                return None
+        dec_text = str(dec)
+        dec_name = dec.value if (dec.op == "param" and isinstance(dec.value, str)) else None
+        dec_nonneg = (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value >= 0) or (
+            dec_name is not None and self.nonnegative_assumed(dec_name))
+        noninc = ["旧值 ≥ 0"]
+        if not dec_nonneg:
+            noninc.append(f"{dec_text} ≥ 0")
+        strict = ["旧值 > 0"]
+        if not (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value > 0):
+            strict.append(f"{dec_text} > 0")
+        return {
+            "pattern": "clamp_decrement", "lower_bound": 0, "decrement": dec_text,
+            "old_expr": str(old_val), "new_expr": str(new_val),
+            "non_increasing_when": noninc, "strict_decrease_when": strict,
+            "non_increasing_strength": "conditional",
+            "strict_decrease_strength": "conditional",
+            "proof_scope": "数学整数域，扣减前无回绕",
+            "source_span": span.to_dict(), "line": span.start_line,
+        }
+
+    def _poly_signature(self, val: Val, fn: FunctionModel) -> Optional[Dict[str, int]]:
+        """A domain-tagged polynomial normal form over the function's numeric params.
+
+        Returns None for values containing conditions, opaque calls, max/min or other
+        non-polynomial atoms. Constant/zero results yield {"1": c}.
+        """
+        atoms: Dict[Val, int] = {}
+        poly = _poly_terms(val, self.domain, atoms)
+        names: Dict[int, str] = {}
+        numeric_params = {p.name for p in fn.params if p.kind == NUM}
+        for atom, idx in atoms.items():
+            if atom.kind == NUM and atom.op == "param" and atom.value in numeric_params:
+                names[idx] = str(atom.value)
+            elif atom.kind == BOOL and atom.op == "param":
+                # Booleans are treated as 0/1 constants for the normal form only
+                # when they are not part of a conditional; this is a conservative
+                # equality signature, so boolean dependence is rejected.
+                return None
+            else:
+                return None
+        out: Dict[str, int] = {}
+        for mon, coef in poly.items():
+            if not mon:
+                key = "1"
+            else:
+                counts: Dict[str, int] = {}
+                for idx in mon:
+                    nm = names.get(idx)
+                    if nm is None:
+                        return None
+                    counts[nm] = counts.get(nm, 0) + 1
+                key = "*".join(f"{nm}^{counts[nm]}" if counts[nm] > 1 else nm for nm in sorted(counts))
+            if coef:
+                out[key] = coef
+        if not out:
+            out["1"] = 0
+        return out
+
+    # ---------- finalisation ----------
+    def _finish(self, fn: FunctionModel, result_val: Optional[Val], error: Optional[EvalError]) -> Dict[str, Any]:
+        session = self.session
+        # Detect a known proof gap: u32 conditional values that are equal on samples
+        # with a 2^31 factor but not proven by coefficient comparison. We keep the
+        # conditional expression and report the missing theorem instead of claiming equality.
+        if result_val is not None and result_val.kind == NUM and result_val.op == "if" and self.domain == "u32":
+            gap = self._detect_proof_gap(result_val)
+            if gap:
+                session.proof_gaps.append(gap)
+                session.note("32 位模恒等式未由系数规则证明，保留条件并记录证明缺口", "B06")
+        status = "unknown" if error is not None else ("partial" if (session.effects or session.exceptions or session.unknowns) else "modeled")
+        result_str = str(result_val) if result_val is not None else None
+        if error is not None:
+            result_str = None
+        calls = self._serialize_calls()
+        effects = list(session.effects)
+        reads = list(session.reads)
+        writes = list(session.writes)
+        tags = self._behavior_tags(result_val, status, error, calls, effects, reads, writes)
+        metrics = {
+            "cyclomatic": 1 + len({b["op_key"] for b in session.branches}),
+            "branches": len({b["op_key"] for b in session.branches}),
+            "calls": len({c["op_key"] for c in calls}),
+            "external_calls": len(effects),
+            "reads": len({f'{r["caller"]}:{r["span"]["start_line"]}:{r["span"]["start_col"]}:read' for r in reads}),
+            "writes": len({f'{w["caller"]}:{w["span"]["start_line"]}:{w["span"]["start_col"]}:write' for w in writes}),
+            "unknowns": len(session.unknowns), "lines": max(1, fn.span.end_line - fn.span.start_line + 1),
+        }
+        summary = self._summary(result_str, status, error, effects, writes, session.unknowns)
+        poly_sig = self._poly_signature(result_val, fn) if result_val is not None and status != "unknown" else None
+        result_obj: Dict[str, Any] = {
+            "name": fn.name, "path": self.program.path, "language": self.program.language,
+            "domain": self.domain, "span": fn.span.to_dict(), "params": [
+                {"name": p.name, "kind": p.kind, "type": p.type_name or p.kind,
+                 "annotation": p.annotation or p.type_name} for p in fn.params
+            ],
+            "return_kind": fn.return_kind, "signature": fn.signature(),
+            "status": status, "result": result_str, "summary": summary,
+            "reason": error.message if error is not None else None,
+            "effects": effects, "calls": calls, "reads": reads, "writes": writes,
+            "branches": session.branches, "exceptions": session.exceptions,
+            "steps": session.steps, "rules_used": session.rules_used,
+            "assumptions": session.assumptions, "unknowns": session.unknowns,
+            "proof_gaps": session.proof_gaps, "poly_signature": poly_sig,
+            "behavior_tags": tags, "metrics": metrics,
+            "is_entry_candidate": True,
+            "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
+        }
+        return result_obj
+
+    def _serialize_calls(self) -> List[Dict[str, Any]]:
+        # Records are already JSON-friendly. Ensure the call chain is accurate when
+        # `_stack_now` was not set (direct opaque call paths).
+        return list(self.session.calls)
+
+    def _detect_proof_gap(self, val: Val) -> Optional[Dict[str, Any]]:
+        _, yes, no = val.args
+        if yes.kind != NUM or no.kind != NUM:
+            return None
+        atoms: Dict[Val, int] = {}
+        py = _poly_terms(yes, self.domain, atoms)
+        pn = _poly_terms(no, self.domain, atoms)
+        diff: Dict[Tuple[int, ...], int] = dict(py)
+        for m, c in pn.items():
+            diff[m] = (diff.get(m, 0) - c) % (2 ** 32)
+            if diff[m] == 0:
+                diff.pop(m, None)
+        if not diff:
+            return None
+        if not all(c % (2 ** 31) == 0 for c in diff.values()):
+            return None
+        if not any(len(m) >= 2 for m in diff):
+            return None
+        # The gap note is only a hint, never an equality claim. Probe a small set of
+        # values to avoid reporting clearly false differences as possible identities.
+        inv = {idx: atom for atom, idx in atoms.items()}
+        count = len(inv)
+        if count == 0 or count > 2:
+            return None
+        samples = [(0,), (1,), (2,), (3,), (5,)] if count == 1 else [(0, 0), (1, 1), (2, 3), (3, 2), (5, 7)]
+        try:
+            for sample in samples:
+                total = 0
+                for mon, coef in diff.items():
+                    term = coef
+                    for idx in mon:
+                        term *= sample[idx]
+                    total += term
+                if total % (2 ** 32) != 0:
+                    return None
+        except Exception:
+            return None
+        return {
+            "kind": "modular_identity_unproven",
+            "subject": str(val),
+            "message": "在 32 位无符号域中该条件分支的差可能在所有输入上为零（如 x(x-1)·2^31），但当前系数比较规则尚未证明；保留条件，不声称等价。",
+            "retained": str(val), "rule": "B06 限制",
+        }
+
+    def _behavior_tags(self, result_val: Optional[Val], status: str, error: Optional[EvalError],
+                       calls: List[Dict[str, Any]], effects: List[Dict[str, Any]],
+                       reads: List[Dict[str, Any]], writes: List[Dict[str, Any]]) -> List[str]:
+        tags: List[str] = []
+        def add(t: str) -> None:
+            if t not in tags:
+                tags.append(t)
+        if status == "unknown":
+            add("unknown")
+        if effects:
+            add("has_external_call")
+            if any(e.get("when") for e in effects):
+                add("has_conditional_external_call")
+            if any(not e.get("when") for e in effects):
+                add("has_unconditional_external_call")
+        if calls:
+            add("has_calls")
+        if reads:
+            add("has_reads")
+        if writes:
+            add("has_writes")
+        f02_writes = [w for w in writes if w.get("f02")]
+        if f02_writes:
+            add("clamp_decrement")
+            add("strict_decrease")
+            add("conditional_strict_decrease")
+        if result_val is not None and result_val.kind == NUM:
+            if result_val.op == "literal" and not isinstance(result_val.value, bool):
+                add("returns_constant")
+                if result_val.value == 0:
+                    add("returns_zero")
+            if result_val.op == "if":
+                add("conditional_result")
+            # Double relation against any numeric entry parameter named x / first num parameter.
+            num_params = [p for p in self.program.functions.get(self.entry, FunctionModel("", [], "", "", [], Span(), "", "")).params if p.kind == NUM]
+            for p in num_params:
+                pv = Val(NUM, "param", p.name)
+                target = Val(NUM, "*", None, (pv, Val(NUM, "literal", 2)))
+                if polynomial_equivalent(result_val, target, self.domain):
+                    add("returns_double")
+                    break
+                if result_val == pv:
+                    add("returns_input")
+                    break
+            if status == "modeled" and not effects and not reads and not writes and not self.session.exceptions and not self.session.unknowns:
+                add("pure_candidate")
+        if self.session.proof_gaps:
+            add("proof_gap")
+        if self.session.exceptions:
+            add("has_exception_path")
+        if self.program.language == "assembly":
+            add("assembly")
+        return tags
+
+    def _summary(self, result_str: Optional[str], status: str, error: Optional[EvalError],
+                 effects: List[Dict[str, Any]], writes: List[Dict[str, Any]],
+                 unknowns: List[Dict[str, Any]]) -> str:
+        f02_writes = [w for w in writes if w.get("f02")]
+        if status == "unknown":
+            return f"当前规则无法给出正常返回值：{error.message if error else '存在未建模语义'}。"
+        parts: List[str] = []
+        if f02_writes:
+            w = f02_writes[0]
+            f02 = w["f02"]
+            parts.append(f"写回 {w['display']}：{f02['new_expr']}（下界为零的钳位扣减）。")
+            parts.append(f"当 {' 且 '.join(f02['strict_decrease_when'])} 时严格下降；正常返回表达式为 {result_str}。")
+        elif result_str is not None:
+            parts.append(f"正常返回 {result_str}。")
+        if status == "partial":
+            if effects:
+                parts.append("存在未展开调用，结果以这些调用正常返回为前提；外部写入、异常与终止性保持未知。")
+            elif unknowns:
+                parts.append("分析仍有关键缺口，结论仅在已列明的已覆盖范围内成立。")
+        if "pure_candidate" in self._behavior_tags(None, "modeled", None, [], [], [], []):
+            pass
+        if f02_writes:
+            return "".join(parts)
+        if status == "modeled" and result_str is not None:
+            pure = not self.session.effects and not self.session.reads and not self.session.writes and not self.session.exceptions and not self.session.unknowns
+            if pure:
+                parts.append("在已支持的语义范围内，正常返回不依赖外部写入或未知调用。")
+        return "".join(parts)
+
+
+def analyze_entry(program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Analyze one entry and return a JSON-friendly summary with claims inputs."""
+    return _Analyzer(program, entry, bindings).run()
+
+
+def analyze_program(program: ProgramModel, bindings: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, Any]]:
+    """Analyze every function as an entry (general summaries)."""
+    return {name: analyze_entry(program, name, bindings) for name in program.functions}

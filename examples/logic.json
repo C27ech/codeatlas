@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "domain": "int",
+  "assumptions": ["精确整数，函数定义固定"],
+  "functions": {
+    "twice": {"params": [["x", "num"]], "body": ["*", "x", 2]},
+    "add_self": {"params": [["x", "num"]], "body": ["+", "x", "x"]},
+    "same_result": {
+      "params": [["flag", "bool"], ["x", "num"]],
+      "body": ["call", ["if", "flag", "twice", "add_self"], "x"]
+    }
+  }
+}

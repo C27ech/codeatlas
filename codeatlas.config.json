@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "CodeAtlas 示例工作区",
+  "description": "跨语言静态分析、关系图、证据与语义传播的演示工作区：dispatch.c / dispatch.py / JSON IR、健康与护盾状态样例、32 位模恒等回归样例，以及 x86-64 与 ARM64 的 O0/O2 四份真实编译材料。",
+  "sources": [
+    {
+      "path": "dispatch.c",
+      "role": "source"
+    },
+    {
+      "path": "examples/dispatch.py",
+      "role": "example"
+    },
+    {
+      "path": "examples/probe.c",
+      "role": "probe"
+    },
+    {
+      "path": "examples/health/state.py",
+      "role": "health"
+    },
+    {
+      "path": "examples/logic.json",
+      "role": "ir"
+    }
+  ],
+  "assembly_manifest": "fixtures/asm/manifest.json"
+}

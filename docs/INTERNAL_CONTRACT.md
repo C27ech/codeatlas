@@ -1,0 +1,418 @@
+# CodeAtlas 内部接口契约（v1）
+
+本文件是并行开发的唯一数据形状基准。后端、汇编前端、补义引擎和 Web 工作台都按此契约工作；字段名使用 `snake_case`，面向用户的文案使用中文。
+
+## 1. 版本与规则
+
+- 应用版本：`1.0.0`
+- 快照 `schema_version`：`1`
+- 分析器版本：`ca-2026.12.1`
+- 规则版本：`rules-v0.2`
+- 默认数据库：`data/codeatlas.sqlite3`
+- 默认监听：`127.0.0.1:8765`
+
+## 2. 快照（snapshot）形状
+
+`GET /api/bootstrap` 返回的 `snapshot`、`POST /api/rebuild` 返回的 `snapshot` 都遵循此形状。**装饰字段**（`annotations`、`effective_labels`）由 API 层根据当前有效批注实时计算，不写回原始快照。原始快照存于 SQLite，保证原子发布与回滚。
+
+```jsonc
+{
+  "schema_version": 1,
+  "id": "snap_000001_ab12cd34",
+  "seq": 1,
+  "label": "初始完整构建",
+  "status": "published",             // published | failed
+  "is_current": true,
+  "created_at": "2026-12-23T08:00:00+08:00",
+  "published_at": "2026-12-23T08:00:01+08:00",
+  "parent_id": null,
+  "source_hash": "…",
+  "analysis_version": "ca-2026.12.1",
+  "rules_version": "rules-v0.2",
+  "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
+  "stats": {
+    "files": 0, "entities": 0, "functions": 0, "fields": 0, "relations": 0,
+    "claims": 0, "operations": 0, "unknowns": 0, "assembly_builds": 0,
+    "languages": ["python", "c", "assembly", "ir"],
+    "model_requests": 0, "candidate_names": 0
+  },
+  "files": [{
+    "id": "file:examples/dispatch.py", "path": "examples/dispatch.py",
+    "language": "python", "role": "example", "title": "dispatch.py",
+    "lines": 52, "hash": "…", "size": 1234, "content": "…",
+    "build_ids": []
+  }],
+  "builds": [{
+    "id": "arm64-o2", "label": "ARM64 · O2", "architecture": "arm64",
+    "optimization": "O2", "file_id": "file:fixtures/asm/arm64_O2.s",
+    "listing_file_id": "file:fixtures/asm/arm64_O2.lst",
+    "object_hash": "1349ea28647f…", "object_hash_short": "1349ea28647f",
+    "source_file_id": "file:dispatch.c", "source_hash": "aa968b2dd8a1…",
+    "compiler": "Apple clang version 21.0.0 …",
+    "flags": "-std=c17 -target arm64-apple-macos13 -O2",
+    "section": "__TEXT,__text", "is_default": false,
+    "functions": [{"name": "same_result", "entity_id": "asm:arm64-o2:same_result",
+                   "entry_address": 68, "entry_hex": "0x44"}]
+  }],
+  "entities": [
+    // 函数
+    {
+      "id": "fn:examples/dispatch.py:twice", "kind": "function",
+      "name": "twice", "qualified_name": "examples/dispatch.py::twice",
+      "path": "examples/dispatch.py", "file_id": "file:examples/dispatch.py",
+      "language": "python", "domain": "int",
+      "span": {"start_line": 4, "start_col": 1, "end_line": 5, "end_col": 14,
+               "start_offset": 0, "end_offset": 0},
+      "signature": "(x: int) -> int",
+      "params": [{"name": "x", "kind": "num", "type": "int"}],
+      "return_kind": "num", "status": "modeled", "result": "(x * 2)",
+      "normal_return": "(x * 2)", "summary": "正常返回 x * 2。",
+      "behavior_tags": ["returns_double", "pure_candidate", "expression"],
+      "structure_tags": ["arithmetic", "no_branch"],
+      "metrics": {"cyclomatic": 1, "branches": 0, "calls": 0, "external_calls": 0,
+                  "reads": 0, "writes": 0, "unknowns": 0, "lines": 2},
+      "call_count": 0, "caller_count": 2, "is_entry_candidate": true,
+      "build_id": null, "architecture": null, "optimization": null,
+      "entry_address": null, "entry_hex": null
+    },
+    // 汇编函数：id 形如 asm:<build_id>:<symbol>；path 为汇编文件路径；span.address 为十进制字节偏移
+    {
+      "id": "asm:arm64-o2:same_result", "kind": "function", "name": "same_result",
+      "qualified_name": "arm64-o2::same_result", "path": "fixtures/asm/arm64_O2.s",
+      "file_id": "file:fixtures/asm/arm64_O2.s", "language": "assembly", "domain": "u32",
+      "span": {"start_line": 49, "start_col": 1, "end_line": 63, "end_col": 16,
+               "address": 68, "address_hex": "0x44", "section": "__TEXT,__text"},
+      "signature": "(w0, w1) -> w0", "params": [{"name": "flag", "kind": "bool", "register": "w0"},
+                                                {"name": "x", "kind": "num", "register": "w1"}],
+      "return_kind": "num", "status": "modeled", "result": "(x * 2)",
+      "normal_return": "(x * 2)", "summary": "…",
+      "behavior_tags": ["returns_double", "conditional_target", "tail_transfer"],
+      "structure_tags": ["select", "indirect_transfer"],
+      "metrics": {"cyclomatic": 2, "branches": 0, "calls": 0, "external_calls": 0,
+                  "reads": 0, "writes": 0, "unknowns": 0, "lines": 12},
+      "call_count": 0, "caller_count": 0, "is_entry_candidate": true,
+      "build_id": "arm64-o2", "architecture": "arm64", "optimization": "O2",
+      "entry_address": 68, "entry_hex": "0x44"
+    },
+    // 字段
+    {"id": "field:examples/health/state.py:PlayerState.field_18", "kind": "field",
+     "name": "field_18", "qualified_name": "PlayerState.field_18",
+     "owner_type": "PlayerState", "owner_id": "type:examples/health/state.py:PlayerState",
+     "path": "examples/health/state.py", "file_id": "file:examples/health/state.py",
+     "language": "python", "domain": "int", "type": "int", "span": {…},
+     "summary": "PlayerState 的字段声明", "behavior_tags": [], "structure_tags": []},
+    // 类型
+    {"id": "type:examples/health/state.py:PlayerState", "kind": "type", "name": "PlayerState",
+     "qualified_name": "examples/health/state.py::PlayerState", "path": "…", "file_id": "…",
+     "language": "python", "span": {…}, "summary": "…", "fields": ["field:…"], "behavior_tags": [], "structure_tags": []},
+    // 文件与目录（用于 CONTAINS 关系，与函数共享同一套实体编号）
+    {"id": "file:examples/dispatch.py", "kind": "file", "name": "examples/dispatch.py",
+     "qualified_name": "examples/dispatch.py", "path": "examples/dispatch.py", "file_id": "file:examples/dispatch.py",
+     "language": "python", "span": {…}, "summary": "文件", "behavior_tags": [], "structure_tags": []},
+    {"id": "dir:examples", "kind": "directory", "name": "examples", "qualified_name": "examples",
+     "path": "examples", "file_id": null, "language": null, "span": null, "summary": "目录", "behavior_tags": [], "structure_tags": []}
+  ],
+  "relations": [{
+    "id": "rel:…", "type": "CALLS", "source": "op:…", "target": "fn:…:apply",
+    "label": "调用 apply", "certainty": "proved",   // proved | conditional | possible | candidate | unknown
+    "span": {…}, "condition": ["flag"], "scope": {"entry": "fixed", "build_id": null},
+    "qualifiers": {"call_kind": "direct"},
+    "evidence_ids": ["claim:…"]
+  }],
+  "operations": [{
+    "id": "op:examples/dispatch.py:L17:C12:call:1", "kind": "call",
+    "entity_id": "fn:examples/dispatch.py:apply", "function": "apply",
+    "path": "examples/dispatch.py", "file_id": "file:examples/dispatch.py",
+    "language": "python", "span": {…}, "line": 17, "col": 12,
+    "label": "调用 rule(x)", "detail": "外部回调 rule(x)",
+    "condition": [], "strength": "conditional", "evidence_ids": ["claim:…"],
+    // call 专属
+    "callee_name": "rule", "callee_entity": null,
+    "targets": [{"entity_id": "fn:…:twice", "name": "twice", "condition": ["flag"], "certainty": "conditional"}],
+    "target_closure": "conditional",        // closed | conditional | open
+    "call_kind": "direct",                  // direct | callback | indirect | tail_call | unknown
+    "result": "$r1", "effect": true, "args": ["x"], "param_map": {"x": "x"},
+    "binding_scope": {"entry": "fixed", "context": "specialized"},
+    "address": null, "address_hex": null, "build_id": null,
+    // read / write 专属
+    "location": null,                       // {"key": "PlayerState.field_18", "entity_id": "field:…"}
+    "field_entity": null, "value": null, "old_value": null, "new_value": null,
+    "role_labels": []                       // 装饰：如 [{"index": 0, "label": "候选 health（更新前值）", "annotation_ids": ["ann_…"]}]
+  }],
+  "claims": [{
+    "id": "claim:…", "subject": "fn:examples/dispatch.py:keep_effect", "subject_type": "function",
+    "predicate": "normal_return", "predicate_label": "正常返回值",
+    "value": "0", "summary": "正常返回零",
+    "strength": "proved",                  // proved | conditional | observed | candidate | unknown | conflict
+    "quantifier": "all",                   // all | exists | possible | single | unknown
+    "coverage": "closed",                  // closed | partial | unknown
+    "scope": {"entry": "keep_effect", "domain": "int", "preconditions": []},
+    "observables": ["normal_return"],      // normal_return | external_calls | writes | exceptions | termination | machine_state
+    "basis": "rule",                       // source | rule | derivation | contract | observation | annotation | model
+    "evidence": [{"kind": "source", "ref": "examples/dispatch.py:37-48", "label": "入口定义",
+                  "span": {…}, "entity_id": "fn:…"},
+                 {"kind": "rule", "ref": "B03", "label": "乘零消去值依赖，保留求值动作",
+                  "span": null, "entity_id": null}],
+    "assumptions": ["精确整数域"],
+    "unknowns": ["回调 rule 的外部写入、异常与终止性未知"],
+    "counterexamples": [],                 // [{"inputs": "…", "difference": "…"}]
+    "lifecycle": "active", "derived_from": []
+  }],
+  "structure": {
+    "families": [{
+      "id": "family:clamp-decrement", "title": "钳位扣减（下界 0）", "kind": "behavior_pattern",
+      "confidence": "candidate", "rule": "F02/F11",
+      "shared_summary": "读取字段旧值，对非负扣减量做下界为零的截断减法，并写回同一字段。",
+      "members": [{"entity_id": "fn:…:update_health", "name": "update_health", "path": "…",
+                   "line": 14, "shared": ["…"], "differences": ["字段：PlayerState.field_18", "外部线索：health_bar"]}],
+      "notes": "共享的只是计算说明；名称按字段范围分别传播。"
+    }],
+    "similar_pairs": [{"source": "fn:…", "target": "fn:…", "score": 0.82,
+                       "dimensions": {"operations": 0.9, "adjacency": 0.8, "control": 0.7, "effects": 0.9},
+                       "shared": ["…"], "differences": ["…"]}],
+    "hubs": {"functions": [{"entity_id": "fn:…:apply", "name": "apply", "in_degree": 5, "out_degree": 1}],
+             "fields": [{"entity_id": "field:…", "name": "field_18", "readers": 2, "writers": 2}]}
+  },
+  "capabilities": [{"id": "python", "title": "Python 前端", "level": "支持子集",
+                    "supported": ["顶层函数", "局部赋值", "条件返回", "算术/布尔", "对象字段读写"],
+                    "limitations": ["循环、异常处理等仅定位并标未知"]}],
+  "diagnostics": [{"severity": "warning", "code": "unsupported-loop", "path": "…", "line": 12, "message": "…"}],
+  "rebuild": {"mode": "full", "duration_ms": 120, "reused_functions": 0, "analyzed_functions": 62, "cache_hits": 0},
+  // ---- API 装饰字段（不落库）----
+  "annotations": [ /* 对当前快照有效的批注，见 §4 */ ],
+  "effective_labels": {
+    "entities": {
+      "field:…PlayerState.field_18": {
+        "display_name": "health",           // 冲突时为 null
+        "original_name": "field_18", "kind": "candidate", "source": "model",
+        "confirmed": false, "has_conflict": false,
+        "display_name_zh": "生命值", "aliases": ["血量", "生命值"],
+        "annotation_ids": ["ann_…"]
+      }
+    },
+    "operations": {
+      "op:…": {"field_label": "候选 health", "role_labels": [{"index": 0, "label": "候选 health（更新前值）"}], "annotation_ids": ["ann_…"]}
+    }
+  }
+}
+```
+
+### 2.1 实体编号稳定性
+
+- 文件：`file:<workspace 相对路径>`
+- 目录：`dir:<workspace 相对路径>`
+- 源码函数：`fn:<path>:<name>`
+- 汇编函数：`asm:<build_id>:<symbol>`（`symbol` 不含前导下划线）
+- 类型：`type:<path>:<name>`；字段：`field:<path>:<Owner>.<field>`
+- 操作：`op:<path>:L<line>:C<col>:<kind>:<n>`；汇编：`op:asm:<build_id>:<symbol>:<address_hex>:<kind>:<n>`
+- 关系：`rel:<type>:<source>:<target>:<short-hash>`
+- 结论：`claim:<subject>:<predicate>:<scope-entry-or-general>:<short-hash>`
+
+编号不包含显示名、批注或模型结果；显示名变化不能改变实体 ID。
+
+### 2.2 关系类型
+
+`CONTAINS`（容器→成员）、`DECLARES`（文件/类型→声明）、`REFERS_TO`（操作/函数→被引用声明）、`CALLS`（调用点→本地目标）、`MAY_CALL`（调用点→开放候选/未知）、`TRANSFERS_TO`（汇编转移→目标函数）、`READS` / `WRITES`（操作→字段）、`BINDS`（调用点→目标函数，`qualifiers.param_map`）、`RETURNS_TO`（被调函数→调用点）、`MAPS_TO`（汇编函数→源码函数，`scope.build_id`）、`EQUIV_FOR`（成员→代表，限定观察项与域）、`SIMILAR_TO`（相似邻居）、`MEMBER_OF`（成员→结构族）、`OBSERVED_AT`（关系/结论→运行事件，运行时从 observations 叠加，不写入静态快照）。
+
+`scope.entry` 与 `condition` 必须保留；同一调用点在 `fixed` / `choice` / `same_result` 下有不同边时，不能混拼路径。
+
+## 3. 源码分析模块输出（`codeatlas/engine.py`）
+
+`analyze_program(model, entry=None, bindings=None, collect_... )` 留给核心实现；外部只依赖其生成的 `AnalysisResult` 再经快照构建器转成上节形状。
+
+## 4. 批注（annotation）与生效规则
+
+```jsonc
+{
+  "id": "ann_000003", "kind": "name",            // name | role | concept | note
+  "target_id": "field:examples/health/state.py:PlayerState.field_18",
+  "display_name": "health", "display_name_zh": "生命值",
+  "aliases": ["生命值", "血量"],
+  "scope": {"type": "PlayerState", "layout": "V2", "label": "仅 PlayerState 字段"},
+  "note": "依据 read_health_bar 中的健康条线索；不是原始字段名。",
+  "source": "model",                              // user | model | rule
+  "confirmed": false,                             // 人工确认只表示显示偏好，不是数学证明
+  "evidence": [{"kind": "source", "ref": "read_health_bar → health_bar", "label": "独立使用线索"},
+               {"kind": "model", "ref": "task_…", "label": "脚本模型 M02 建议"}],
+  "task_id": "task_…", "status": "active",        // active | conflict（冲突批注仍在表中，但不参与传播）
+  "valid_from_seq": 1, "revoked_at_seq": null,
+  "created_at": "…", "updated_at": "…", "revoked_at": null
+}
+```
+
+- 生效条件：`valid_from_seq <= snapshot.seq` 且（`revoked_at_seq is None` 或 `revoked_at_seq > snapshot.seq`）且目标实体存在于快照。
+- 同一目标上若有两个不同 `display_name` 的 active 批注，则两者均被视为冲突：`effective_labels.entities[target]` 为 `has_conflict: true, display_name: null`，操作上不传播名字。通过 `allow_conflict` 显式创建；撤销其中一个后恢复另一个。
+- `kind="name"` 的批注按字段/实体范围传播：目标实体本身；`REFERS_TO`/`READS`/`WRITES` 指向同一目标的操作，`field_label="候选 …"`；调用点实参来源属于该字段的操作，在 `role_labels` 标出参数角色；**不传播到同名但不同 owner 的字段、不传播到通用函数的全局参数、不传播到同名值或相似结构族**。
+- 撤销：立即失效并从 effective labels 与搜索别名中移除；不删除原始源码词项、数学结论和独立批注。
+
+## 5. 搜索 `search_snapshot(snapshot, query, limit=20, filters=None) -> dict`
+
+```jsonc
+{
+  "query": "哪里会降低生命值",
+  "parsed": {"intent": "decrease_writes", "terms": ["生命值", "降低"], "filters": {...}, "explanation": "…"},
+  "groups": [{"id": "direct", "title": "直接命中", "results": ["res:…"]}],
+  "results": [{
+    "id": "res:…", "kind": "operation",            // function | operation | field | claim | file | family
+    "entity_id": "fn:…:update_health", "operation_id": "op:…", "claim_id": null,
+    "title": "update_health", "original_name": "PlayerState.field_18", "display_name": "候选 health",
+    "location": {"path": "examples/health/state.py", "line": 20, "col": 5,
+                 "end_line": 20, "end_col": 34, "address": null, "address_hex": null,
+                 "label": "examples/health/state.py:20"},
+    "behavior": "写回候选 health；当旧值 > 0 且 d > 0 时严格下降。",
+    "strength": "conditional", "strength_label": "条件成立",
+    "evidence": [{"kind": "source", "ref": "…", "label": "…", "location": {"path": "…", "line": 20}},
+                 {"kind": "rule", "ref": "F02", "label": "…"}],
+    "gaps": ["写入前未证明旧值非负", "外部接收者未知"],
+    "tags": ["write", "strict_decrease", "candidate_name"],
+    "score": 0.93, "matched_by": ["alias", "write", "decrease_claim"],
+    "reason": "别名“生命值”命中 PlayerState.field_18，沿 WRITES 定位到写回点",
+    "highlight": {"location": "examples/health/state.py:20"}
+  }],
+  "total": 1,
+  "coverage": {"scope": "当前快照", "note": "仅返回已分析范围，未分析区域见 diagnostics", "truncated": false},
+  "suggestions": ["哪里调用了 apply", "哪些函数正常返回零但仍有外部调用"]
+}
+```
+
+排序大组：资格筛选后，已证 > 条件成立 > 已观察 > 候选/未知；同组依次比较：直接回答操作类型、目标是否精确绑定、路径证据完整、独立命中渠道数、路径长度、位置稳定顺序。不得把模型相似度当事实。精确原文命中只按原文排序。
+
+必须支持的问题族（自然语言 + 英文/符号）：
+1. 精确词/符号定位：`remaining_health`、`* 2`、`apply`、`flag ? twice : bonus`、文件路径/`file:line`。
+2. 行为筛选：正常返回零且仍调用外部函数；哪些函数对所有支持输入都等于 `x * 2` / 算两倍；哪些有下界为零的扣减 / 严格下降；哪些存在条件分支调用；纯计算候选。
+3. 调用与路径：谁调用 `apply`；经 `apply` 会到 `twice`；给定入口 / `flag` 条件；四个入口（fixed、choice、same_result、external）要分开；`split_same` 与 `same_result` 的编译差异。
+4. 字段写入/读取与业务候选：`where is health written`、`哪里修改生命值`、`生命值下降`；在存在候选别名 `health` 时通过别名/中文同义词召回 `WRITES` 与 F02 结论。若没有候选别名，仅通过“严格下降/下界为零”命中并说明业务名未知。
+5. 结构/相似/未知：哪些地方需要优先研究；未知区域、未闭合调用。
+6. 汇编：限定架构/优化级别（`arm64 O2`、`x86-64 O0`）与入口；`where does arm64 O2 call apply` 必须返回 0 个并解释该优化版本没有 apply 中间调用；值关系仍可命中。
+
+## 6. 汇编分析接口（`codeatlas/asm_frontend.py`）
+
+```python
+def analyze_build(build_meta, asm_text, listing_text=None, signatures=None, source_functions=None) -> dict
+```
+
+- `build_meta`: manifest 中的一条 build（含 `id, architecture, optimization, flags, object_hash, source, source_hash, compiler`）。
+- `asm_text`: `.s` 原文；`listing_text`: `otool -tvV` 输出（可选，用于取真实地址）。
+- `signatures`: `{function_name: {"params":[{"name","kind"}], "result": "…"}}`，来自匹配源码；可为空。`kind` 取 `num` 或 `bool`，`result` 为 `num`。
+- 返回值：
+
+```jsonc
+{
+  "build": {"id": "arm64-o2", "architecture": "arm64", "optimization": "O2",
+            "object_hash": "…", "compiler": "…", "flags": "…", "section": "__TEXT,__text"},
+  "functions": {
+    "same_result": {
+      "name": "same_result", "entry_address": 68, "entry_hex": "0x44",
+      "span": {"start_line": 49, "start_col": 1, "end_line": 62, "end_col": 12,
+               "address": 68, "address_hex": "0x44"},
+      "status": "modeled",                    // modeled | partial | unknown
+      "result": "(x * 2)", "result_kind": "num",
+      "params": [{"name": "flag", "kind": "bool", "register": "w0"},
+                 {"name": "x", "kind": "num", "register": "w1"}],
+      "summary": "…", "steps": ["…"], "assumptions": ["…"], "unknowns": [],
+      "effects": [{"result": "$r1", "call": "blr x8", "when": ["flag"], "reason": "间接调用", "address": 72}],
+      "operations": [
+        {"kind": "select", "address": 88, "address_hex": "0x58", "line": 57, "col": 2,
+         "label": "csel x2, x9, x8, ne", "detail": "条件选择函数地址：非零 → twice，零 → sum",
+         "condition": ["flag"], "value": "twice | sum", "targets": ["twice", "sum"]},
+        {"kind": "transfer", "address": 96, "address_hex": "0x60", "line": 59, "col": 2,
+         "label": "br x2", "detail": "尾转移至所选函数", "condition": ["flag"],
+         "targets": ["twice", "sum"], "target_closure": "conditional", "transfer_kind": "tail_call"}
+      ],
+      "transfers": [{"address": 96, "address_hex": "0x60", "target": "twice", "target_kind": "tail_call",
+                     "condition": ["flag"], "certainty": "conditional", "closure": "conditional"}],
+      "calls": [{"target": "apply", "address": 76, "condition": [], "kind": "direct", "certainty": "proved"}],
+      "reads": [], "writes": [],
+      "tags": ["returns_double", "conditional_target", "tail_transfer"]
+    }
+  },
+  "diagnostics": [{"severity": "info", "path": "fixtures/asm/arm64_O2.s", "line": 1, "message": "…"}],
+  "capabilities": {"architecture": "arm64", "parsed_instructions": 0, "interpreted_instructions": 0, "unsupported": []}
+}
+```
+
+语义要求：
+- 必须保持地址真实：ARM64 O2 `same_result` 的选择在 `+0x58`，转移到 `+0x60`；`split_same` 在 `+0x80` 计算左移；x86-64 O2 `same_result` 的选择在 `+0x74`、转移到 `+0x7B`，`split_same` 在 `+0xB4` 用 `LEA` 计算两倍；O0 的 x86-64/ARM64 `same_result` 都会先调用 `apply` 再经间接转移，不能把路径合并或把 `apply` 从 O2 补回来。
+- 未知指令、未闭合间接目标、超出预算：仅把受影响函数/区域标为 `unknown/partial`，保留已知的 `operations` 和真实地址；不能丢弃未知路径。不得为分析而执行目标程序。
+- 给定三个 32 位无符号/布尔输入函数 `twice(x)=x*2u`, `bonus(x)=x+10u`, `sum(x)=x+x`, `apply(rule,x)=rule(x)`，对 `same_result`/`split_same` 都应得到 `(x * 2)`（u32）；`choice` 为 `(flag ? (x * 2) : (x + 10))`。`same_result` 的选择边带条件：flag 真 → `twice`，假 → `sum`。O2 的 `same_result` 报告 `calls: []`（无 apply 调用），但有两条条件 `transfers`。
+- `external` 的参数 `rule` 为未知回调，应保留对参数目标的外部调用（`status: "partial"`, `result: "$r1"` 或按签名同样表示）而不能凭空定目标。
+- 仅给定独立 `.s`（无源码签名、无符号/重定位说明）时：结果变量命名为 `arg0`/`arg1` 或 `w0`/`w1`，保留可证明的数值关系和选择/转移，不能宣称具体业务名。
+- 对任意未知指令/架构，返回对应的能力缺口与诊断，不抛未处理异常。
+
+## 7. 补义引擎（`codeatlas/enrichment.py`）
+
+```python
+plan_tasks(snapshot) -> list[dict]
+validate_response(task, response, known_evidence_ids) -> dict
+class Provider: name; generate(task, config) -> dict
+class DisabledProvider(Provider)
+class ScriptedProvider(Provider)
+class OpenAICompatibleProvider(Provider)
+```
+
+- 任务类型：`M01` 模块概览、`M02` 实体命名、`M03` 函数与参数角色、`M04` 结构族差异、`M05` 冲突复核、`M06` 搜索解释。
+- 默认 provider=`disabled`，不发出任何模型请求；`scripted` 为确定性演示模型；`openai` 仅在环境变量 `CODEATLAS_LLM_BASE_URL`、`CODEATLAS_LLM_API_KEY`、`CODEATLAS_LLM_MODEL` 齐全时可用。不得在代码或仓库里写入密钥。
+- 脚本模型 M02 场景：目标 `field:examples/health/state.py:PlayerState.field_18` 且可见证据含 `health_bar` → 建议 `display_name:"health"`, `display_name_zh:"生命值"`, `aliases:["生命值","血量"]`；`PlayerState.field_24` 含 `shield_bar` → `shield`/`护盾`；无界面线索的字段（如 `InventoryState.field_18`）→ `abstain`。
+- 响应格式：
+
+```jsonc
+{
+  "task_id": "task_…", "kind": "M02", "target_id": "field:…", "disposition": "suggest",  // suggest | abstain | conflict | need_evidence
+  "summary": "…",
+  "suggestions": [{
+    "kind": "name", "display_name": "health", "display_name_zh": "生命值",
+    "aliases": ["生命值", "血量"], "scope": "仅 PlayerState 字段（布局 V2）",
+    "summary": "玩家当前生命值候选",
+    "evidence_refs": ["E1", "E2"],          // 必须来自本任务可见证据
+    "alternatives": ["某替代解释"], "warnings": ["不能据此命名 InventoryState 的同偏移字段"],
+    "assertions": [{"text": "每次写入都会降低数值", "claim": "always_decrease"}]  // 可选；仅作待核实断言，验证器不得直接发布为事实
+  }],
+  "abstain_reason": null, "missing_evidence": ["…"]
+}
+```
+
+- 验证器必须拒绝：任务号/目标不匹配、引用不存在的证据编号、结构不合法、重复冲突、越权范围。响应中任何形如 `always_decrease`/“每次都会下降”的断言必须经静态核验，不通过则拒绝该断言并保留反例（如 `d=0`）；建议名称可独立保留为候选。虚构位置/实体同样拒绝并记录原因。未知字段缺界面线索时，脚本模型必须弃答；验证器保留弃答状态。
+- 写库由 API 层负责；引擎只返回校验结果，包括 `accepted_suggestions`, `rejected_items`, `assertions` 和 `status`（`answered` / `abstained` / `rejected` / `conflict` / `need_evidence`）。
+
+## 8. HTTP API（`codeatlas/server.py`）
+
+- 所有响应 `application/json; charset=utf-8`；错误 `{"error":{"code":"…","message":"…","details":{…}}}`，状态码 400/404/409/422/500。
+- `GET /api/health` → `{"status":"ok","name":"CodeAtlas","version":"1.0.0"}`
+- `GET /api/bootstrap?snapshot_id=` → `{app, snapshots, current_snapshot_id, snapshot(装饰后), annotations, all_annotations, tasks, llm, observations, activity, acceptance}`。`snapshot` 可为空（尚未构建）。`snapshots` 每项为摘要：`{id, seq, label, created_at, parent_id, is_current, status, stats, rebuild}`。
+- `GET /api/snapshots` → `{snapshots, current_snapshot_id}`
+- `POST /api/rebuild` `{mode?: "incremental"|"full", label?: string}` → `{"snapshot_id", "snapshot"(装饰后), "current_snapshot_id"}`。默认 incremental；`full` 强制清空重算（但仍保留旧快照）。失败不得替换当前已发布快照。
+- `POST /api/snapshots/{id}/activate` → `{"current_snapshot_id": id}`，历史路径保留。
+- `POST /api/annotations` `{target_id, display_name, display_name_zh?, aliases?, scope?, note?, evidence_refs?, source?, allow_conflict?}` → `{annotation, effective_labels, conflicts, warnings}`。普通用户创建时 `source` 强制为 `"user"`，`confirmed: true`；模型任务由引擎写库。证据可引用已有 claim/op id，或字符串依据；不存在的引用返回 422。目标不存在 404。未 `allow_conflict` 且与现有不同名称冲突时返回 409 `candidate_conflict`，`details.existing` 给出已有批注。
+- `POST /api/annotations/{id}/revoke` → `{revoked_id, affected_entities, affected_operations, effective_labels}`
+- `POST /api/annotations/{id}/confirm` → 将 `confirmed` 置 true（用户确认显示偏好）。
+- `GET /api/search?q=…&snapshot_id=&limit=20` → 见 §5。
+- `GET /api/graph?focus=<entity_id>&snapshot_id=&depth=2&entry=<entry>&relations=…` → `{focus, depth, nodes:[{id,label,original_name,kind,language,status,strength,badges:[],is_focus}], edges:[{id,type,source,target,label,certainty,condition,scope}], groups:[{id,label,kind,members:[ids],entry,exit}], truncated:false, note:"…"}`；节点包含一跳邻域、确定/条件/可能/候选/未知线型信息由 `certainty` 给出；支持入口与条件过滤，未选定条件时同时展示可能分支。
+- `GET /api/tasks?snapshot_id=` → `{tasks}`；`POST /api/tasks/plan` `{mode?: "health"|"all"}` → `{tasks, created}`，幂等（同快照+同 cache key 不重复创建）；`POST /api/tasks/{id}/run` → `{task, annotation?, validation, llm}`；`POST /api/tasks/run` `{max?: 3}` → `{tasks, results, llm}`；`POST /api/tasks/{id}/dismiss` → `{task}`。
+- `GET /api/settings/llm` → `{provider, model, available_providers, remote_configured, budget}`；`POST /api/settings/llm` `{provider, model?, budget?}` → 同形。远程不可用而选择 `openai` 时返回 422。
+- `GET /api/observations?snapshot_id=` → `{observations}`；`POST /api/observations` `{run_id?, build_id, entry, target_name?, inputs?, events?:[], note?}` → 写入演示/手工运行记录；`DELETE /api/observations/{id}` 删除自己添加的记录。
+- `GET /api/acceptance?snapshot_id=` → `{items:[{id:"T01", title, group, status:"pass"|"partial"|"fail", evidence, detail}], passed, partial, failed, total}`。可由验收模块基于实时快照/批注计算，并在响应头 `X-CodeAtlas-Acceptance` 写计数。
+- `GET /api/activity?limit=30` → `{activity:[{id, at, kind, title, detail, snapshot_id}]}`。
+- 静态资源：`GET /` 返回 `web/dist/index.html`；`GET /assets/*` 返回构建产物；未知非 `/api/` 路径回退到 `index.html`；`/api/*` 未匹配返回 JSON 404。支持 `--port`，测试可传 `port=0` 由 `ThreadingHTTPServer` 选端口。
+
+前端在 API 不可用时无需 mock（开发脚本里可用本地 `web/dist` 预览）；统一通过 `web/src/api.ts` 调用，错误用 toast + 空态展示。搜索、详情、补义、批注、快照、关系图、验收页均由上述 API 驱动。
+
+## 9. Web 工作台（`web/`）
+
+- React 18 + TypeScript + Vite；`pnpm build` 输出到 `web/dist`；构建产物提交入库，`python3 -m codeatlas serve` 直接可用。
+- 视觉方向：**编辑部级技术观察站 / CodeAtlas**——暖纸色底（`#F5F2EA`）、墨色正文、钴蓝主色、朱红强调，搭配深色墨版面作为重点卡片；等宽字体展示表达式、地址、行号；细网格与 1px 描边；避免通用紫色 SaaS 渐变。中文排版优先，标题可使用有辨识度的衬线字体（系统可用字体降级），细部用无衬线。
+- 页面：总览 Dashboard、搜索 Search、代码/关系图 Explorer、语义命名 Propagation、模型补义 Enrichment、版本与构建 Artifacts、验收 Verification。要求 1440 桌面精致，1024/768 响应式不破版；所有交互有 hover/focus/加载/空态/错误态；键盘可达；不依赖外部 CDN/字体/图片（图标用内联 SVG 或 lucide-react，如需网络字体则用本地系统栈）。
+- 重要交互：全局搜索并跳转详情；高亮关键行；结果证据/缺口展开；关系图可点击节点聚焦、边区分线型、未知/条件/候选清晰；字段命名（应用/撤销/修正）、传播范围预览；运行脚本模型并展示校验/弃答/拒绝；重建/回滚/切换构建与入口条件；验收矩阵。
+- 不把模型候选写成事实，界面固定区分文案：`已证`、`条件成立`、`已观察`、`候选`、`未知`、`冲突`、`反例`。
+
+## 10. 可并行写作用域
+
+| 模块 | 所有者 | 写作用域 |
+|---|---|---|
+| 契约、源码分析、快照构建、存储/API、验收 | lead | `codeatlas/{contracts,engine,frontends/*,pipeline,store,acceptance,server,...}.py`, `tests/test_*.py`（除下述） |
+| 汇编前端 | asm agent | `codeatlas/asm_frontend.py`, `tests/test_asm.py` |
+| 搜索 | search agent | `codeatlas/search.py`, `tests/test_search.py` |
+| 补义引擎/标签传播 | enrichment agent | `codeatlas/enrichment.py`, `codeatlas/labels.py`, `tests/test_enrichment.py` |
+| Web 工作台 | web agent | `web/**`（除 `web/dist` 由构建生成） |
+| QA / 验收 | qa agent | `tests/test_acceptance.py`, `tests/test_e2e.py`, `scripts/verify_all.sh` |
+
+并行期间不要修改他人作用域；需要接口变动先通知 lead。所有模块遵守 Python 3.9+ 语法（系统 `python3` 为 3.9.6）与标准库优先；汇编模块只用标准库；补义模块只用标准库 + `urllib.request`。
