@@ -299,6 +299,28 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
 
     _attach_imported_functions(programs_by_path)
 
+    # Optional logical-ownership manifests (multi-upper DAG / path contexts).
+    # These are declarations, never executable inputs; malformed files are
+    # reported and skipped by the builder without inventing memberships.
+    for item in config.get("ownership_files", []) or config.get("ownership_manifests", []) or []:
+        rel = str(item if isinstance(item, str) else (item or {}).get("path") or "").replace("\\", "/")
+        if not rel:
+            continue
+        full = root / rel
+        if not full.exists():
+            inputs.diagnostics.append({"severity": "error", "code": "ownership-manifest-missing",
+                                       "path": rel, "line": 1,
+                                       "message": "归属清单不存在；未把缺失声明当成没有上层"})
+            continue
+        try:
+            record = _file_record(root, rel, "ownership", "ownership")
+        except OSError as error:
+            inputs.diagnostics.append({"severity": "error", "code": "input-unreadable",
+                                       "path": rel, "line": 1,
+                                       "message": f"无法读取归属清单：{error}"})
+            continue
+        inputs.file_records.setdefault(record["path"], record)
+
     # Assembly builds from manifest (or assembly entries listed explicitly).
     manifest_rel = config.get("assembly_manifest")
     if manifest_rel:

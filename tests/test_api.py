@@ -336,7 +336,7 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(rb3["snapshot"]["rebuild"]["mode"], "full")
         self.assertEqual(rb3["snapshot"]["rebuild"]["reused_functions"], 0)
-        self.assertEqual(rb3["snapshot"]["rebuild"]["analyzed_functions"], 71)
+        self.assertEqual(rb3["snapshot"]["rebuild"]["analyzed_functions"], 72)  # +1 ownership shared-component fixture (request)
         self.assertEqual(rb3["snapshot"]["seq"], 3)
         status, err = self.request("POST", "/api/snapshots/nope/activate", {})
         self.assertEqual(status, 404)

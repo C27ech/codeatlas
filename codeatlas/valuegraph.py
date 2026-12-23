@@ -72,24 +72,22 @@ def _short_ent(ent: Dict[str, Any]) -> Dict[str, Any]:
         "defined_by_operation", "defined_by_line", "summary", "span", "location")}
 
 
-def _find_value(idx: Dict[str, Any], target: str, *, build_id: Optional[str] = None,
-                function: Optional[str] = None, kind: str = "value_version") -> Optional[Dict[str, Any]]:
+def _find_values(idx: Dict[str, Any], target: str, *, build_id: Optional[str] = None,
+                 function: Optional[str] = None, kind: str = "value_version") -> List[Dict[str, Any]]:
     t = str(target or "").strip()
     if not t:
-        return None
-    # Direct entity id wins.
+        return []
+    # A direct entity id is exact and never ambiguous.
     ent = idx["entities"].get(t)
     if ent is not None and ent.get("kind") == kind and _scope_matches(ent, build_id, function):
-        return ent
+        return [ent]
     cands = []
     for e in idx["values"] if kind == "value_version" else idx["states"]:
         if not _scope_matches(e, build_id, function):
             continue
         if str(e.get("token") or "") == t or str(e.get("name") or "") == t:
             cands.append(e)
-    if len(cands) == 1:
-        return cands[0]
-    return cands[0] if cands else None
+    return cands
 
 
 def trace_value(snapshot: Any, target: str, *, build_id: Optional[str] = None,
@@ -103,13 +101,23 @@ def trace_value(snapshot: Any, target: str, *, build_id: Optional[str] = None,
         return {"found": False, "status": status.get("status"), "schema": SCHEMA,
                 "note": status.get("note"), "query": target}
     idx = _index(snapshot)
-    ent = _find_value(idx, target, build_id=build_id, function=function)
-    state_ent = None
-    if ent is None:
-        state_ent = _find_value(idx, target, build_id=build_id, function=function, kind="state_version")
-        if state_ent is not None:
-            content = state_ent.get("content_value_id")
-            ent = idx["entities"].get(str(content)) if content else None
+    value_cands = _find_values(idx, target, build_id=build_id, function=function)
+    if len(value_cands) > 1:
+        return {"found": False, "status": "ambiguous", "schema": SCHEMA, "query": target,
+                "candidates": [_short_ent(e) for e in value_cands],
+                "note": "token %s 在多个值版本间不唯一（%d 个候选）；请给出构建/函数或完整实体 ID，不静默挑选首个。" % (
+                    target, len(value_cands))}
+    state_cands = _find_values(idx, target, build_id=build_id, function=function, kind="state_version")
+    if len(state_cands) > 1:
+        return {"found": False, "status": "ambiguous", "schema": SCHEMA, "query": target,
+                "candidates": [_short_ent(e) for e in state_cands],
+                "note": "token %s 在多个状态版本间不唯一（%d 个候选）；请给出构建/函数或完整实体 ID，不静默挑选首个。" % (
+                    target, len(state_cands))}
+    state_ent = state_cands[0] if state_cands else None
+    ent = value_cands[0] if value_cands else None
+    if state_ent is not None and ent is None:
+        content = state_ent.get("content_value_id")
+        ent = idx["entities"].get(str(content)) if content else None
     if ent is None and state_ent is None:
         return {"found": False, "status": "not_found", "schema": SCHEMA,
                 "note": "未找到值/状态版本 %s%s；需要指定构建/函数或完整 token。" % (
@@ -119,15 +127,18 @@ def trace_value(snapshot: Any, target: str, *, build_id: Optional[str] = None,
     eid = str(anchor.get("id"))
     definitions = []
     uses = []
+    # A state version is defined by STATE_OUT writes and consumed by STATE_IN
+    # reads; a value version is defined by DEFINES and consumed by USES.
+    type_def = "STATE_OUT" if state_ent is not None else "DEFINES"
+    type_use = "STATE_IN" if state_ent is not None else "USES"
     for r in idx["rel_in"].get(eid, []):
-        if r.get("type") == "DEFINES":
+        if r.get("type") == type_def:
             op = idx["ops"].get(str(r.get("source")))
             if op:
                 definitions.append({"relation_id": r.get("id"), "op": _short_op(op),
                                     "qualifiers": r.get("qualifiers") or {}})
-    # USES is stored as op -> value, so consumers are incoming relations.
     for r in idx["rel_in"].get(eid, []):
-        if r.get("type") == "USES":
+        if r.get("type") == type_use:
             op = idx["ops"].get(str(r.get("source")))
             if op:
                 uses.append({"relation_id": r.get("id"), "op": _short_op(op),

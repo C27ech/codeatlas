@@ -332,11 +332,17 @@ def _t10(c: _Ctx) -> Dict[str, Any]:
         # Register versions: the two unrelated loads define distinct value
         # versions with distinct state versions; each add consumes only its
         # own preceding version.
+        x0_state_ids = {s.get("id") for s in x0_states}
+        version_of_ok = all(any(r.get("type") == "VERSION_OF" and r.get("source") == s.get("id")
+                                and r.get("target") == x0_loc for r in rels) for s in x0_states)
+        content_ok = all(any(r.get("type") == "CONTENT" and r.get("source") == s.get("id")
+                             and r.get("target") == s.get("content_value_id") for r in rels)
+                         for s in x0_states if s.get("content_value_id"))
         reg_ok = bool(
             fn_ent.get("status") == "modeled" and fn_ent.get("result") == "3"
             and v_first and v_second and v_first != v_second
             and ents.get(x0_loc, {}).get("kind") == "storage_location"
-            and len(x0_states) >= 3
+            and len(x0_states) >= 3 and version_of_ok and content_ok
             and len({s.get("content_value_id") for s in x0_states}) == len(x0_states)
             and any(s.get("content_value_id") == v_first and s.get("defined_by_line") == 5 for s in x0_states)
             and any(s.get("content_value_id") == v_second and s.get("defined_by_line") == 7 for s in x0_states)
@@ -360,12 +366,18 @@ def _t10(c: _Ctx) -> Dict[str, Any]:
         in11 = [r.get("target") for r in rels if r.get("source") == by_line[11]["id"] and r.get("type") == "STATE_IN"
                 and ents.get(r.get("target"), {}).get("location_id") == stack_loc]
         reads11 = [r for r in rels if r.get("source") == by_line[11]["id"] and r.get("type") == "READS" and r.get("target") == stack_loc]
+        stack_version_of_ok = all(any(r.get("type") == "VERSION_OF" and r.get("source") == s.get("id")
+                                      and r.get("target") == stack_loc for r in rels) for s in stack_states)
+        stack_content_ok = all(any(r.get("type") == "CONTENT" and r.get("source") == s.get("id")
+                                   and r.get("target") == s.get("content_value_id") for r in rels)
+                               for s in stack_states if s.get("content_value_id"))
         loads_ok = bool(
             st_loc.get("kind") == "storage_location" and st_loc.get("space") == "stack" and st_loc.get("offset") == 0 and st_loc.get("size") == 4
             and len(writes9) == 1 and len(writes10) == 1 and len(reads11) == 1
             and len(stack_states) == 2 and out9 and out10 and out9[0] != out10[0]
             and len({s.get("content_value_id") for s in stack_states}) == 2
             and in11 == out10
+            and stack_version_of_ok and stack_content_ok
             and stack_states[0].get("content_value_id") != stack_states[1].get("content_value_id")
             and any(r.get("type") == "FLOWS_TO" and r.get("target") == (stack_states[1].get("content_value_id")) for r in rels)
             and any(ents.get(s.get("content_value_id"), {}).get("kind") == "value_version"
@@ -1349,6 +1361,13 @@ def compute_acceptance(app: Any, raw: Dict[str, Any], decorated: Dict[str, Any],
         out["extended"] = {"matrix": "T27-T40 (v0.3 extended)", "items": [], "passed": 0,
                            "partial": 0, "failed": 0, "not_run": 14, "total": 14,
                            "note": "扩展验收计算异常：%s: %s" % (type(error).__name__, error)}
+    try:
+        from .acceptance_v03 import compute_ownership_acceptance
+        out["ownership_acceptance"] = compute_ownership_acceptance(app, raw, decorated, effective_annotations)
+    except Exception as error:
+        out["ownership_acceptance"] = {"matrix": "T01-M (v0.3 multi-ownership supplement)", "items": [],
+                                       "passed": 0, "partial": 0, "failed": 5, "total": 5,
+                                       "status": "fail", "note": "多重归属补充验收计算异常：%s: %s" % (type(error).__name__, error)}
     if len(_CACHE) > 24:
         _CACHE.clear()
     _CACHE[cache_key] = copy.deepcopy(out)

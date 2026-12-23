@@ -75,3 +75,28 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **查询与验收**：`valuegraph.py` 提供 `trace_value` / `trace_location` / `function_value_graph`；`search_snapshot` 新识别“逻辑摘要 / 原始访问 / 值版本 / 使用了 vN / 来源 / 下游”问法。核心矩阵 **T10 已通过**（26 通过 / 0 部分 / 0 未通过）；v0.3 扩展新增 `acceptance_v03.py`，**T27、T28 通过**，T29–T40 明确 `not_run`（**2 通过 / 0 部分 / 0 失败 / 12 未运行**，不计入 26 项，不计作通过）。`/api/acceptance` 以独立 `extended` 字段返回。
 - **测试**：新增 `tests/test_value_versions.py` 7 项；自动化测试 **303 → 310 项**，全部通过。原始 11 项 independent `recheck.py --check` 在固定 `f89bda4` 输入上仍为 `flags=[]`。快照示例 JSON 约 6.6 MB、构建约 0.2 秒；完整测试约 43 秒；本轮未做大型工程性能优化。
 - **仍未完成（详见 `docs/ACCEPTANCE.md` 的扩展矩阵）**：T29–T34（对象/别名/重叠字节/生命周期/合流/并发与事件）、T35–T37（跨语言共同主题、显式整数假设、改写同义集）、T38–T39（新版本与命名传播/调度联动）、T40（真人/真实模型成本试验）均未实施或未实测；vg-1 仅限入口函数符号路径，不含内联被调函数的跨调用版本、任意指针/堆、循环合流与入口出口净变化。本轮通过只关闭 T10 与 T27/T28，不代表 v0.3 全目标完成。
+
+## 6. v0.3 后续：多直接上层与路径上下文（ca-ownership-1）
+
+设计规范后续补充了「实体身份唯一、归属关系可有多个；上下层相对视图/路径；语义传播按路径区分；严层级为 DAG、调用图允许成环」。本轮已落地并测试：
+
+- 新增 `codeatlas/ownership.py` 与 `examples/ownership/` 共享组件样例（`network/request.py` 的 `request` 同时属于登录、同步两个直接上层，客户端为共同上层）；`codeatlas.config.json` 导入 `login.json`、`sync.json` 两个清单，导入顺序交换不改变实体、关系 ID 或上下文结果。
+- 每条归属是独立 `CONTAINS` 关系（`containment_kind=logical_group`、`view_id`、`category`、`supports`、证据）；实体无单值 `parent_id`，直接上层按上层实体去重；归属边不新增操作/调用点。`request` 只有一个函数实体，两条功能路径 `客户端 → 登录 → request`、`客户端 → 同步 → request` 共享该实体。
+- 路径上下文 `ownership.context_view`：共同证据 `ev:shared-contract` 跨两条路径只计一次（`count=2, shared=true`，仅进 `summary.shared_evidence` 一次）；登录专属说明只在登录路径出现，不进入同步路径或全局摘要；共享说明进入所有路径及摘要。撤销登录归属（移除清单成员或查询排除关系 ID）后，同步路径、共同证据、定义与调用边保留，仅登录专属说明失效。
+- 层级环：只检查严格逻辑分组边；成环候选保留为 `CONTAINS certainty=conflict` + `ownership.conflicts` + `ownership-hierarchy-cycle` 诊断，不进入有效上层/路径；`CALLS/MAY_CALL/REFERS_TO` 包括递归调用不参与该检查。归属清单缺失/成员无法解析时报告诊断，不按名称猜测。
+- 检索：`ownership` 意图支持“request 属于哪些直接上层？”（2 条去重上层）、“从客户端到 request 有几条功能路径？”（2 条路径、同一实体）、“request 的用途说明/功能上下文”（逐路径说明与证据）、“同步有哪些成员”、“登录的直接上层是谁”。旧快照或无归属清单快照返回“未记录”，不等同于没有上层。
+- 验收：`/api/acceptance` 与 `docs/ACCEPTANCE.md` 新增独立 T01 补充 `T01-M1..M5`，**4 通过 / 1 部分 / 0 失败**（`T01-M2` 部分通过：图/查询层可独立保留并定位两条路径，但 Web 树形导航的持久化展开/折叠、面包屑和多路径高亮尚未接入前端）。核心 T01–T26 保持 26/0/0，T27–T40 扩展保持 2 通过 / 12 未运行；自动化测试 **310 → 325 项**全部通过（新增 `tests/test_ownership.py` 9 项）。
+- 仍未完成：归属编辑/撤销的 API/界面与持久化审计流、Web 树导航状态、从目录/调用自动推断职责（设计上明确不从同名/唯一父猜）、以及 `工程框架/10`、T29–T40 的其余状态/内存/评测目标。
+
+## 7. vg-1 独立复测后的修复（本地 `docs/review/vg1-6e74377/`，不上传）
+
+另一侧对 `6e74377` 的 vg-1 做了独立手算/汇编语法复测（24 项测试 + 4 项 clang 汇编语法对照）。修复前多项失败，现已全部通过：`vg_review.py --check` 退出码 0（24/24 通过），`assembly_syntax` 4/4 pass。未修改评审脚本或结果文件；完整命令为 `python3 -B docs/review/vg1-6e74377/vg_review.py --check`（材料仍为本地未提交）。
+
+- **窄位宽访存**：`strb/strh/ldrb/ldrh` 按访问宽度截断/零扩展；32 位宽度网格 27/27 与手算一致；`ldrb` 后的 `w0+w0` 不再被证明为无条件 `2*x`，而是 `((x & 255) * 2)`。
+- **x86 部分写入**：`movb $86,%al` 在 `movl $4660,%eax` 后产生完整 EAX=`4694`（再 `addl $1` = 4695）；未初始化寄存器的 `movb $7,%al; addl $1,%eax` 保持 unknown，不再假定高位为零。新增冻结值 `Partial(low, known_bits, width, reason)`：窄读仍精确（保留条件 `flag/!flag`），宽读为 unknown。`movk w0` 的 W 写现在把 `[32,64)` 标为 `zero`。
+- **栈槽与调用来源**：内存读取队列按实际装入值匹配写入目标，`ldp x0,x1` 两输出分别来自 11/22；x86 `popq %rbp` 的 rsp 更新来自旧 rsp 版本，rbp 来自 `stack:-8:8` 保存内容，不再互相错配。
+- **x86 有符号栈偏移**：负位移不再先经无符号 `_const` 归一化；`-4(%rsp)`/`-12(%rbp)` 得到 S-4/S-12（例如 12(%rsp) 在 sub 后仍读回 11），不产生 2^64 回绕地址。
+- **查询与歧义**：`trace_value` 遇到多个同 token 候选（无构建/函数限定）返回 `status:"ambiguous"` 与候选列表，不静默取第一个；`trace_value` 对 `state_version` 按 `STATE_OUT` 返回定义写操作、按 `STATE_IN` 返回消费读取；“状态版本 s4 的来源”只返回操作行 153，不回传 154/155。
+- **验收变异**：T10 增加 `VERSION_OF`/`CONTENT` 关系族要求；T27 增加逐项关系族（STATE_IN 154/155、STATE_OUT 153、CONTENT、VERSION_OF、DEFINES 154/155、FLOWS_TO、USES 156 两槽）；T28 增加 FLOWS_TO/CONTENT/DEFINES 关系族。删除任一关系族（评审的变异对照）现在均失败。`T28_ASM` 改为可汇编的 `movz w0,#0x5678; movk w0,#0x1234,lsl #16`；clang 汇编语法 4/4 通过。
+- **未使用重读保留历史基准**：`State.unknown_epoch` 按路径递增并由字段读取记录捕获 epoch；F02 从 `max(0, left-d)` 取实际比较的 `left` 作为基准，而非堆中“最新读取”。未使用重读后，旧值比较仍是 `partial + captured_read`；改用重读值比较才是 `closed + pre_store_value`。
+- 新增 `tests/test_vg_review_fixes.py` 6 项，自动化测试 **319 → 325 项**全部通过；原有 26 项验收保持 26/0/0，扩展 T27/T28 与 T01-M 结果不变。仍未解决的是原评审材料中标注的设计性/下游问题（真实效果评测、更多语言/内存/并发范围等），不是本轮已清零的数值/来源缺陷。

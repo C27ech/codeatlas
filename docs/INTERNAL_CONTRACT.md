@@ -6,7 +6,7 @@
 
 - 应用版本：`1.0.0`
 - 快照 `schema_version`：`1`
-- 分析器版本：`ca-2026.12.3`
+- 分析器版本：`ca-2026.12.4`
 - 规则版本：`rules-v0.3`
 - 默认数据库：`data/codeatlas.sqlite3`
 - 默认监听：`127.0.0.1:8765`
@@ -27,7 +27,7 @@
   "published_at": "2026-12-23T08:00:01+08:00",
   "parent_id": null,
   "source_hash": "…",
-  "analysis_version": "ca-2026.12.3",
+  "analysis_version": "ca-2026.12.4",
   "rules_version": "rules-v0.3",
   "workspace": {"name": "CodeAtlas 示例工作区", "root_name": "代码可读性改良", "description": "…"},
   "stats": {
@@ -241,6 +241,34 @@
 - 关系：`DEFINES`(op→value)、`USES`(op→value，`qualifiers.input_slot` 按读取顺序，两个槽分别成边)、`FLOWS_TO`(value→value，`qualifiers.via/segments`)、`READS`(op→location，`qualifiers.state/value/bits`)、`WRITES`(op→location，`qualifiers.state_in/state_out/value/bits`)、`STATE_IN`(op→state)、`STATE_OUT`(op→state)、`VERSION_OF`(state→location)、`CONTENT`(state→value)。`scope` 至少带 `entry/build_id`，读写在 `guards` 下条件成立；`certainty` 为 `proved/conditional/unknown`。
 - 覆盖限制：只发布入口函数自身符号路径上的寄存器与私有定长栈槽；内联被调函数由各自入口记录。无任意指针/堆对象/别名/重叠字节/生命周期/并发/原子/设备/循环合流/异常出口/入口出口净变化。
 - 查询：`codeatlas.valuegraph.trace_value(snapshot, token_or_id, build_id=, function=, direction=)`、`trace_location(...)`、`function_value_graph(...)`、`extension_status(snapshot)`；`search_snapshot` 的 `value_versions` 意图识别“逻辑摘要 / 原始访问 / 值版本 / 使用了 vN / 来源 / 下游”，返回 `kind` 为 `value_version|state_version|storage_location|operation|function` 的结果并带 `token/segments/operation_id` 等扩展字段。
+
+### 2.4 可选扩展：ca-ownership-1 逻辑归属与路径上下文
+
+`snapshot.ownership` 是可选块。旧快照缺失时 `status: "not_recorded"`，查询返回未记录说明，不当作“没有上层/成员”。清单文件通过 `codeatlas.config.json` 的 `ownership_files`（路径字符串或 `{path}`）显式导入，文件以 `role:"ownership"` 记录、不进入源码解析，不执行。
+
+```jsonc
+// 清单 schema=ca-ownership-1（可多文件、任意导入顺序）
+{
+  "schema": "ca-ownership-1",
+  "view": {"id": "function_map", "title": "功能地图"},
+  "groups": [{"id": "client", "name": "客户端"},
+             {"id": "login", "name": "登录", "parent": "client"}],
+  "memberships": [{"id": "login-request", "upper": "login",
+                   "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+                   "category": "功能归属", "evidence": [{"id": "ev:shared-contract", "label": "..."}]}],
+  "context_notes": [{"id": "login-session", "upper": "login",
+                     "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+                     "note": "登录路径：校验并续期会话令牌", "evidence": [{"id": "ev:login-doc", "label": "..."}]}]
+}
+```
+
+- 实体：`kind:"group"`，`id:"group:<view>:<gid>"`，字段 `view_id`、`group_id`、`supports`、`aliases`；`kind:"context_note"`，`id:"note:ownership:<view>:<note_id>"`，字段 `view_id`、`upper_id`（共享为 null）、`member_id`、`context_scope`（`upper|shared`）、`note`、`evidence`、`supports`。无实体的单值 `parent_id`/“主归属”字段。
+- 关系：每个上层→成员/子组一条 `CONTAINS`，`scope={"view_id","category"}`，`qualifiers={"containment_kind":"logical_group","view_id","category","supports":[{manifest,declaration,evidence?}]}`；成员类别默认 `功能归属`、层级类别 `功能分组`。`supports` 合并同一声明的多清单来源并按清单排序；直接上层按上层实体去重。`REFERS_TO`（note→member）`scope` 带 `view_id/context_scope/context_upper`。归属边不生成操作、调用点或执行路径。
+- 环：仅严格层级 `CONTAINS` 检查环；成环候选仍写为关系，`certainty:"conflict"`、`qualifiers.hierarchy_conflict=true`、`reason`，并列入 `ownership.conflicts` 与 `ownership-hierarchy-cycle` 诊断；有效上层/路径查询排除 `conflict`。`CALLS/MAY_CALL/REFERS_TO` 等调用/引用/递归关系不参与。
+- `snapshot.ownership`：`{schema, status:"recorded"|"not_recorded", views:[{id,title,description,manifests}], conflicts:[...], manifest_paths, counts:{groups,hierarchy_edges,memberships,context_notes,hierarchy_conflicts}, note}`。
+- 查询模块 `codeatlas.ownership`：`ownership_info`、`direct_uppers(snapshot, member_id, view_id=, excluded_edge_ids=)`、`group_members`、`paths_to(snapshot, member_id, view_id=, from_id=, excluded_edge_ids=)`、`context_view(...)`、`resolve_node`。`paths_to` 每条路径含 `node_ids/edge_ids/path_key/supports/evidence`，同一成员实体可出现于多条路径。`context_view` 只把 `upper_id` 在路径节点中的说明纳入该路径（`upper_id=null` 为共享）；`evidence[].count` 为经过路径数，跨路径共同证据只计一次并进 `summary.shared_evidence`；`summary.shared_notes` 仅共享说明。`excluded_edge_ids` 用于撤销/排除某条归属边后的预览。
+- 检索：`search_snapshot` 的 `ownership` 意图识别“直接上层 / 成员 / 功能路径 / 用途说明 / 功能上下文 / 共享组件”等线索；结果 `kind` 可为 `group`、`member`、`ownership_path`、`ownership_context`，并带 `edge_ids/path_key/node_ids/notes/evidence`。无归属线索的既有查询不进入该意图。
+- 验收：`/api/acceptance` 额外返回 `ownership_acceptance`，为 T01 补充 `T01-M1..M5`（4 通过 / 1 部分 / 0 失败）；不计入 26 项或 T27–T40 的计数。`T01-M2` partial 因 Web 树形导航的持久化展开/折叠与多路径高亮尚未接入前端；图/查询层已经支持两条路径独立保留。
 
 ## 3. 源码分析模块输出（`codeatlas/engine.py`）
 

@@ -1,0 +1,32 @@
+{
+  "schema": "ca-ownership-1",
+  "view": {"id": "function_map", "title": "功能地图", "description": "按业务功能组织的逻辑归属视图（与目录包含分开）"},
+  "groups": [
+    {"id": "client", "name": "客户端", "summary": "调用多个业务功能的客户端"},
+    {"id": "login", "name": "登录", "parent": "client", "summary": "登录流程"}
+  ],
+  "memberships": [
+    {
+      "id": "login-request",
+      "upper": "login",
+      "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+      "category": "功能归属",
+      "evidence": [{"id": "ev:shared-contract", "label": "request 公共接口契约（两条路径共用）"}]
+    }
+  ],
+  "context_notes": [
+    {
+      "id": "login-session",
+      "upper": "login",
+      "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+      "note": "登录路径：校验并续期会话令牌",
+      "evidence": [{"id": "ev:login-doc", "label": "登录流程说明"}]
+    },
+    {
+      "id": "shared-contract",
+      "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+      "note": "共享契约：只依赖 request 的公共接口，不假设调用方",
+      "evidence": [{"id": "ev:shared-contract", "label": "request 公共接口契约（两条路径共用）"}]
+    }
+  ]
+}

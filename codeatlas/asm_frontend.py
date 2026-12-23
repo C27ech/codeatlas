@@ -105,6 +105,21 @@ class Unknown(Value):
 
 
 @dataclass(frozen=True)
+class Partial(Value):
+    """Low ``known_bits`` are known; higher bits of the register are unknown.
+
+    Created by a narrow x86 write (AL/AX) over an uninitialised/unknown wider
+    register. Reading the narrow part stays precise; reading the wider register
+    must be unknown rather than assuming zero-extended high bits.
+    """
+
+    low: Value
+    known_bits: int
+    width: int = 32
+    reason: str = "部分写入前的高位未知"
+
+
+@dataclass(frozen=True)
 class CallTok(Value):
     token: str
 
@@ -150,6 +165,8 @@ def _value_width(v: Value) -> Optional[int]:
         return v.width
     if isinstance(v, Ext):
         return v.to_bits
+    if isinstance(v, Partial):
+        return v.width
     if isinstance(v, If):
         a = _value_width(v.yes)
         b = _value_width(v.no)
@@ -176,6 +193,8 @@ def fmt(v: Value) -> str:
         return v.token
     if isinstance(v, Unknown):
         return "$unknown"
+    if isinstance(v, Partial):
+        return "%s+未知高位" % fmt(v.low)
     if isinstance(v, Addr):
         return "[sp%+d]" % v.offset if v.offset else "[sp]"
     if isinstance(v, Bin):
@@ -212,6 +231,8 @@ def _same_value(a: Value, b: Value) -> bool:
 
 
 def _poly(v: Value, width: Optional[int] = None) -> Optional[Dict[tuple, int]]:
+    if isinstance(v, Partial):
+        return None
     """Polynomial normal form over Z/(2**w) for +, -, * expressions.
 
     Anything outside the arithmetic fragment (``If``, opaque calls, extension
@@ -358,8 +379,9 @@ def _arith(op: str, a: Value, b: Value, width: int = 32) -> Value:
     w = int(width)
     mask = (1 << w) - 1
 
-    if isinstance(a, Unknown) or isinstance(b, Unknown):
-        reason = a.reason if isinstance(a, Unknown) else b.reason  # type: ignore[union-attr]
+    if isinstance(a, (Unknown, Partial)) or isinstance(b, (Unknown, Partial)):
+        bad = a if isinstance(a, (Unknown, Partial)) else b
+        reason = bad.reason if isinstance(bad, (Unknown, Partial)) else "部分寄存器高位未知"
         return Unknown(reason)
 
     # Frame/address arithmetic: only add/sub of a constant offset is modelled.
@@ -561,6 +583,10 @@ def _try_linear(op: str, a: Value, b: Value, width: int) -> Optional[Value]:
 def _truncate(v: Value, bits: int) -> Value:
     """Model a sub-register read: keep the low ``bits`` bits."""
 
+    if isinstance(v, Partial):
+        if bits <= v.known_bits:
+            return _truncate(v.low, bits)
+        return Unknown(v.reason)
     if bits >= 64:
         if isinstance(v, Const):
             return _const(v.n & ((1 << 64) - 1), 64)
@@ -1543,7 +1569,7 @@ def _make_if(cond: Cond, yes: Value, no: Value) -> Value:
 
 
 def _contains_unknown(v: Value) -> bool:
-    if isinstance(v, Unknown):
+    if isinstance(v, (Unknown, Partial)):
         return True
     if isinstance(v, Bin):
         return _contains_unknown(v.a) or _contains_unknown(v.b)
@@ -1558,9 +1584,12 @@ def _unknown_reasons(v: Value) -> List[str]:
     out: List[str] = []
 
     def walk(x: Value) -> None:
-        if isinstance(x, Unknown):
+        if isinstance(x, (Unknown, Partial)):
             if x.reason not in out:
                 out.append(x.reason)
+            return
+        if isinstance(x, Partial):
+            return
         elif isinstance(x, Bin):
             walk(x.a)
             walk(x.b)
@@ -1649,7 +1678,7 @@ class _Session:
         self._active = {"function": st.func, "line": ins.line, "address": ins.address,
                         "index": ins.index, "text": ins.text}
         self._pending = {"uses": [], "defs": [], "reads": [], "writes": [],
-                         "read_values": [], "last_mem_read": None}
+                         "read_values": [], "last_mem_read": None, "mem_reads": []}
 
     def _guards_now(self, st: _State) -> List[str]:
         return _guard_strings(st.guards)
@@ -1779,7 +1808,27 @@ class _Session:
         # What does this definition consume? Register reads earlier in the same
         # instruction (in slot order), plus an explicit memory-read content.
         use_entries = list(self._pending.get("uses", []))
-        mem_read = self._pending.get("last_mem_read")
+        mem_read = None
+        queue = self._pending.get("mem_reads") or []
+        if queue:
+            pick = None
+            for i, item in enumerate(queue):
+                lv = item.get("value")
+                try:
+                    same = lv is value or (not isinstance(lv, Unknown) and lv == value)
+                except Exception:
+                    same = False
+                if same:
+                    pick = i
+                    break
+            if pick is None and not isinstance(value, (Addr, FnRef)):
+                # A computed result (e.g. add mem, reg) consumed a loaded value
+                # even though the result differs from the raw load; an address
+                # update (pop updating rsp) does not.
+                pick = 0
+            if pick is not None:
+                mem_read = queue.pop(pick)
+                self._pending["last_mem_read"] = queue[-1] if queue else None
         if mem_read:
             # Stack/frame pointers only compute the address; they are not data
             # sources of the loaded value. The memory content is the source.
@@ -1809,7 +1858,20 @@ class _Session:
             kind = "partial_definition"
         vtok = self._make_value(value, kind, phys, segments or [], st, op_info=self._active,
                                 derived_from=sources, note=self._write_note(canon, bits, preserve_ranges))
-        if preserve_ranges:
+        if preserve_ranges and bits == 32:
+            # W-register MOVK: replace selected range(s) within EAX/W0, keep the
+            # other low-32 bits from the old version, and zero-extend high 32.
+            segs32 = _seg_replace(_seg_base(None, 32), 0, 32, vtok, "definition", 32)
+            old32 = _seg_base(old_segments, 32)
+            for lo, hi in preserve_ranges:
+                for oseg in old32:
+                    inter_lo = max(int(lo), int(oseg["start"]))
+                    inter_hi = min(int(hi), int(oseg["end"]))
+                    if inter_hi > inter_lo:
+                        segs32 = _seg_replace(segs32, inter_lo, inter_hi, oseg["source"],
+                                              oseg.get("role") or "preserved", 32)
+            segs = segs32 + [{"start": 32, "end": phys, "source": "zero", "role": "zero_extend"}]
+        elif preserve_ranges:
             segs = _seg_base(old_segments, phys)
             for lo, hi in preserve_ranges:
                 segs = _seg_replace(segs, int(lo), int(hi), vtok, "definition", phys)
@@ -1878,7 +1940,7 @@ class _Session:
 
     def _mem_read_record(self, st: _State, addr: Addr, size: int,
                          content_token: Optional[str], state_token: str,
-                         loc_key: str) -> None:
+                         loc_key: str, loaded_value: Any = None) -> None:
         if not self._tracking(st) or self._active is None:
             return
         rec = {"op": dict(self._active), "location": loc_key, "space": "stack",
@@ -1887,8 +1949,10 @@ class _Session:
                "guards": self._guards_now(st)}
         self._reads.append(rec)
         self._pending["reads"].append(rec)
-        self._pending["last_mem_read"] = {"state": state_token, "content": content_token,
-                                          "location": loc_key, "size": int(size)}
+        entry = {"state": state_token, "content": content_token,
+                 "location": loc_key, "size": int(size), "value": loaded_value}
+        self._pending["last_mem_read"] = entry
+        self._pending.setdefault("mem_reads", []).append(entry)
 
     def _mem_write_record(self, st: _State, addr: Addr, size: int, value: Any,
                           old_state: Optional[str]) -> None:
@@ -2046,7 +2110,8 @@ class _Session:
         return out
 
     def _write_canon(self, st: _State, canon: str, bits: int, value: Value,
-                     preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None) -> None:
+                     preserve_ranges: Optional[Sequence[Tuple[int, int]]] = None,
+                     result_value: Optional[Value] = None) -> None:
         if canon is None:
             return
         old_rv = None
@@ -2058,8 +2123,23 @@ class _Session:
             mask = (1 << bits) - 1
             tv = _truncate(value, bits)
             old = st.regs.get(canon)
-            if old is None or isinstance(old, Unknown):
-                st.regs[canon] = tv
+            reason = "部分写入前的高位未知（%s 只写低 %d 位）" % (canon, bits)
+            if old is None:
+                st.regs[canon] = Partial(tv, bits, max(32, bits), reason)
+            elif isinstance(old, (Unknown, Partial)):
+                if isinstance(old, Partial) and bits <= old.known_bits:
+                    low_old = old.low
+                    if isinstance(low_old, Unknown) or bits == old.known_bits:
+                        merged_low = tv
+                    else:
+                        known_mask = (1 << old.known_bits) - 1
+                        keep = known_mask ^ mask
+                        merged_low = _arith("|", _arith("&", low_old, _const(keep, 32), 32), tv, 32)
+                    st.regs[canon] = Partial(merged_low, old.known_bits, old.width, old.reason)
+                elif isinstance(old, Partial):
+                    st.regs[canon] = Partial(tv, bits, old.width, old.reason)
+                else:
+                    st.regs[canon] = Partial(tv, bits, max(32, bits), old.reason)
             elif isinstance(old, Sym) and old.kind == "bool":
                 st.regs[canon] = tv
             elif isinstance(old, Const) and isinstance(tv, Const):
@@ -2069,7 +2149,9 @@ class _Session:
             else:
                 st.regs[canon] = _arith("|", _arith("&", old, _const(U32_MASK ^ mask)), tv)
         if self._tracking(st) and self._active is not None:
-            self._track_reg_write(st, canon, bits, value, preserve_ranges=preserve_ranges)
+            merged = st.regs.get(canon)
+            self._track_reg_write(st, canon, bits, result_value if result_value is not None else (merged if merged is not None else value),
+                                  preserve_ranges=preserve_ranges)
 
     def _arm_read(self, st: _State, name: str, lazy: bool = True) -> Value:
         parts = _arm_reg_parts(name)
@@ -2232,6 +2314,8 @@ class _Session:
         if out is None:
             out = Unknown("栈槽 [sp%+d] 未初始化" % off if off else "栈槽 [sp] 未初始化")
         if self._tracking(st) and self._active is not None:
+            if out is not None:
+                out = _truncate(out, size * 8)
             if hit_loc is None:
                 hit_loc = self._loc_stack(off, size)
                 mv = st.mem_versions.get(off)
@@ -2260,7 +2344,9 @@ class _Session:
                 if state_tok is None:
                     state_tok = self._make_state(hit_loc, None, "entry", st, op_info=None,
                                                  note="未记录的栈槽状态；内容未知")
-            self._mem_read_record(st, addr, size, content_tok, state_tok, hit_loc)
+            self._mem_read_record(st, addr, size, content_tok, state_tok, hit_loc, out)
+        if out is not None:
+            out = _truncate(out, size * 8)
         return out
 
     def _mem_store(self, st: _State, addr: Addr, size: int, value: Value) -> None:
@@ -2314,13 +2400,20 @@ class _Session:
             parts.append(idx)
         if sym is not None:
             parts.append(FnRef(_symbol_name(sym)))
-        if mem.get("disp"):
-            parts.append(_const(int(mem["disp"]), w))
+        disp = int(mem.get("disp") or 0)
         if not parts:
-            return _const(0, w)
+            return _const(disp, w)
         acc = parts[0]
         for p in parts[1:]:
             acc = _arith("+", acc, p, w)
+        if disp:
+            # Signed byte displacement: never normalize a negative stack offset
+            # through an unsigned _const before adding it to an Addr.
+            if isinstance(acc, Addr):
+                return Addr(acc.offset + disp)
+            if isinstance(acc, Const):
+                return _const(acc.n + disp, w)
+            return _arith("+", acc, _const(disp, w), w)
         return acc
 
     def _x86_read_operand(self, st: _State, tok: str, width: int,

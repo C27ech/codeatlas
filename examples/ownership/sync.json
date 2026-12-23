@@ -1,0 +1,25 @@
+{
+  "schema": "ca-ownership-1",
+  "view": {"id": "function_map", "title": "功能地图"},
+  "groups": [
+    {"id": "sync", "name": "同步", "parent": "client", "summary": "同步流程"}
+  ],
+  "memberships": [
+    {
+      "id": "sync-request",
+      "upper": "sync",
+      "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+      "category": "功能归属",
+      "evidence": [{"id": "ev:shared-contract", "label": "request 公共接口契约（两条路径共用）"}]
+    }
+  ],
+  "context_notes": [
+    {
+      "id": "sync-version",
+      "upper": "sync",
+      "member": {"path": "examples/ownership/network/request.py", "symbol": "request"},
+      "note": "同步路径：比较本地与远端版本后发起请求",
+      "evidence": [{"id": "ev:sync-doc", "label": "同步流程说明"}]
+    }
+  ]
+}

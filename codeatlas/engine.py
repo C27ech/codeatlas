@@ -176,10 +176,14 @@ class State:
     # after the last explicit read/write. A later explicit read clears the mark;
     # an F02 decrease claim cannot treat the stale heap value as the pre-store value.
     stale_locs: set = field(default_factory=set)
+    # Per-path count of opaque calls. Field reads remember the epoch at which
+    # they were captured, so an unused re-read cannot erase the historical
+    # comparison basis of a value captured before an unknown call.
+    unknown_epoch: int = 0
 
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
-                     set(self.stale_locs))
+                     set(self.stale_locs), int(self.unknown_epoch))
 
 
 @dataclass
@@ -328,7 +332,8 @@ class _Analyzer:
             return Val(NUM, "literal", value)
         raise EvalError(f"未建模的常量 {value!r}", span)
 
-    def _next_field_val(self, base: Val, owner: str, field_name: str, display: str) -> Val:
+    def _next_field_val(self, base: Val, owner: str, field_name: str, display: str,
+                        state: Optional[State] = None) -> Val:
         kind = NUM
         try:
             for f in self.program.types[owner].fields:
@@ -341,12 +346,35 @@ class _Analyzer:
         self.session.read_seq += 1
         version = self.loc_versions.get(loc_key, 0) + 1
         self.loc_versions[loc_key] = version
+        epoch = int(getattr(state, "unknown_epoch", 0)) if state is not None else 0
         return Val(kind, "field", loc_key, (base,),
-                   (owner, field_name, display, self.session.read_seq, version))
+                   (owner, field_name, display, self.session.read_seq, version, epoch))
 
-    def _field_val(self, base: Val, owner: str, field_name: str, display: str) -> Val:
+    def _field_val(self, base: Val, owner: str, field_name: str, display: str,
+                   state: Optional[State] = None) -> Val:
         # Backwards-compatible alias used by write registration; always creates a new version.
-        return self._next_field_val(base, owner, field_name, display)
+        return self._next_field_val(base, owner, field_name, display, state)
+
+    @staticmethod
+    def _f02_compared_field(rhs: Val, loc_key: str) -> Optional[Val]:
+        """Return the field value actually compared inside max(0, left - d)."""
+        if rhs.op != "max" or len(rhs.args) != 2:
+            return None
+        a, b = rhs.args
+        other = b if a.op == "literal" and not isinstance(a.value, bool) and a.value == 0 else (
+            a if b.op == "literal" and not isinstance(b.value, bool) and b.value == 0 else None)
+        if other is None or other.op != "-" or len(other.args) != 2:
+            return None
+        left = other.args[0]
+        if left.op == "field" and left.value == loc_key:
+            return left
+        return None
+
+    @staticmethod
+    def _field_read_epoch(val: Val) -> Optional[int]:
+        if val.op == "field" and len(val.meta) > 5 and isinstance(val.meta[5], int):
+            return int(val.meta[5])
+        return None
 
     def _new_field_version(self, base: Val, owner: str, field_name: str, display: str) -> Val:
         return self._next_field_val(base, owner, field_name, display)
@@ -621,7 +649,7 @@ class _Analyzer:
         # A new read is a new value version even without an intervening write;
         # only identical stable locals are reusable, not ambient storage reads.
         if record:
-            val = self._next_field_val(base, owner, field_name, display)
+            val = self._next_field_val(base, owner, field_name, display, state)
             state.heap[loc_key] = val
             # An explicit read observes the current (possibly externally mutated) value.
             state.stale_locs.discard(loc_key)
@@ -719,6 +747,7 @@ class _Analyzer:
         # An unknown callback may write any field visible to it. Values already
         # read into heap are no longer proven to be the current pre-store value.
         state.stale_locs.update(state.heap.keys())
+        state.unknown_epoch = int(getattr(state, "unknown_epoch", 0)) + 1
         return Val(NUM, "result", token)
 
     def invoke_target(self, target: Val, args: List[Val], callee_expr: str, state: State,
@@ -1028,8 +1057,12 @@ class _Analyzer:
             loc_key = f"{base_name}:{field_name}"
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
-                old_val = self._field_val(base_val, owner, field_name, display)
-            intervening_unknown = loc_key in state.stale_locs
+                old_val = self._field_val(base_val, owner, field_name, display, state)
+            compared = self._f02_compared_field(rhs, loc_key)
+            f02_old = compared if compared is not None else old_val
+            basis_epoch = self._field_read_epoch(f02_old)
+            intervening_unknown = (loc_key in state.stale_locs
+                                   or (basis_epoch is not None and basis_epoch < int(state.unknown_epoch)))
             # Record the write before setting a fresh version for later reads.
             write_record = {
                 "span": stmt.span.to_dict(), "line": stmt.span.start_line, "col": stmt.span.start_col,
@@ -1040,7 +1073,7 @@ class _Analyzer:
                 "old_value": str(old_val), "new_value": str(rhs),
                 "guards": _guard_strings(state.guards), "effect": True,
             }
-            f02 = self.detect_f02(old_val, rhs, state, stmt.span, intervening_unknown=intervening_unknown)
+            f02 = self.detect_f02(f02_old, rhs, state, stmt.span, intervening_unknown=intervening_unknown)
             if f02:
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
@@ -1077,8 +1110,10 @@ class _Analyzer:
             loc_key = f"{base_name}:{field_name}"
             old_val = state.heap.get(loc_key)
             if old_val is None or old_val.op != "field":
-                old_val = self._field_val(base_val, owner, field_name, display)
-            intervening_unknown = loc_key in state.stale_locs
+                old_val = self._field_val(base_val, owner, field_name, display, state)
+            basis_epoch = self._field_read_epoch(old_val)
+            intervening_unknown = (loc_key in state.stale_locs
+                                   or (basis_epoch is not None and basis_epoch < int(state.unknown_epoch)))
             self.session.reads.append({
                 "span": target.span.to_dict(), "line": target.span.start_line, "col": target.span.start_col,
                 "caller": current_fn, "entry": self.entry, "loc_key": loc_key, "display": display,

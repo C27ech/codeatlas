@@ -22,7 +22,15 @@
     {
       "path": "examples/logic.json",
       "role": "ir"
+    },
+    {
+      "path": "examples/ownership/network/request.py",
+      "role": "ownership-member"
     }
   ],
-  "assembly_manifest": "fixtures/asm/manifest.json"
+  "assembly_manifest": "fixtures/asm/manifest.json",
+  "ownership_files": [
+    "examples/ownership/login.json",
+    "examples/ownership/sync.json"
+  ]
 }

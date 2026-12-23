@@ -22,6 +22,7 @@ import threading
 from collections import OrderedDict
 
 from . import valuegraph as _valuegraph
+from . import ownership as _ownership
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 __all__ = ["search_snapshot", "parse_query"]
@@ -31,6 +32,9 @@ DEFAULT_LIMIT = 20
 MAX_LIMIT = 500
 VALUE_CUES = ("值版本", "值流", "逻辑摘要", "原始访问", "数据流", "value version", "value versions",
               "value flow", "dataflow", "vg-1", "状态版本")
+OWNERSHIP_CUES = ("直接上层", "功能归属", "功能路径", "共享组件", "功能分组", "归属关系", "逻辑包含",
+                  "属于哪些", "哪些上层", "上层组", "功能地图", "有哪些成员", "成员列表", "多上层", "多归属",
+                  "用途说明", "功能上下文", "路径上下文", "上下文说明", "的用途")
 
 # ---------------------------------------------------------------------------
 # 词表与规范常量
@@ -2930,6 +2934,11 @@ def _build_plan(index: "_Index", query: str, filters: Any) -> Dict[str, Any]:
         if callers_ctx:
             intent = "callers"
             params = {"target": callers_ctx["target"]}
+    # v0.3 多归属与路径上下文：只在出现归属/上层/成员/功能路径线索时进入
+    if not intent and any(cue in low for cue in OWNERSHIP_CUES):
+        intent = "ownership"
+        semantic = False
+        params = {}
     # v0.3 可选扩展：值/状态版本、数据流与原始访问（只在有明确线索或值版本 token 时进入）
     if not intent and (any(cue in low for cue in VALUE_CUES)
                        or re.search(r"(?<![A-Za-z0-9_])[vs]\d+(?![A-Za-z0-9_])", low)):
@@ -3066,6 +3075,7 @@ def _explain_plan(index: "_Index", plan: Dict[str, Any]) -> str:
         "empty": "空查询", "exact": "精确原文/词项与候选别名检索", "location": "文件位置定位",
         "callers": "调用点检索", "path": "经中间函数到目标的入口路径检索",
         "value_versions": "值/状态版本、数据流与原始访问检索（vg-1 可选扩展）",
+        "ownership": "逻辑归属 DAG、多直接上层与路径上下文检索（ca-ownership-1 可选扩展）",
         "field_writes": "字段写入点检索", "field_reads": "字段读取点检索",
         "strict_decrease": "字段严格下降写回点检索", "returns_zero": "正常返回零的行为筛选",
         "zero_return_external": "正常返回零且仍可能调用外部函数的联合筛选",
@@ -5000,6 +5010,218 @@ def _edge_hits(index: "_Index", edge: Dict[str, Any], target: str, target_ids: S
     return _s(edge.get("name")).casefold() == _s(target).casefold()
 
 
+def _run_ownership(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
+    """Queries over logical ownership: direct uppers, paths, members, path contexts."""
+    info = _ownership.ownership_info(index.snapshot)
+    if info.get("status") != "recorded":
+        return ("当前快照未记录逻辑归属扩展（%s）：%s" % (info.get("status"), info.get("note") or ""),
+                "旧协议快照仍可读；未记录不等于节点没有上层或成员。逻辑归属来自显式清单，不由目录或同名猜出。")
+    query = str(plan.get("query") or "")
+    low = query.casefold()
+    views = info.get("views") or []
+    view_id = None
+    for v in views:
+        title = _s(v.get("title"))
+        if title and (title.casefold() in low or _s(v.get("id")).casefold() in low):
+            view_id = _s(v.get("id"))
+            break
+    if view_id is None and len(views) == 1:
+        view_id = _s(views[0].get("id"))
+
+    def _loc(ent: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if not ent:
+            return _Index._make_location(None, None, None)
+        return index.entity_location(ent)
+
+    def _resolve(text: str) -> List[Dict[str, Any]]:
+        return _ownership.resolve_node(index.snapshot, text, view_id=view_id)
+
+    # Parse an explicit "从 X 到 Y" path query.
+    from_text = to_text = None
+    m = re.search(r"从\s*([^\s，,。？?]+)\s*到\s*([^\s，,。？?]+)", query)
+    if m:
+        from_text, to_text = m.group(1).strip(), m.group(2).strip()
+
+    # Resolve mentioned logical groups / functions (longest names first).
+    mentioned: List[Tuple[int, int, Dict[str, Any]]] = []
+    names = []
+    for ent in index.snapshot.get("entities") or []:
+        if not isinstance(ent, dict) or ent.get("kind") not in ("group", "function"):
+            continue
+        if view_id and ent.get("kind") == "group" and _s(ent.get("view_id")) != view_id:
+            continue
+        nm = _s(ent.get("name"))
+        if nm:
+            names.append(nm)
+    for nm in sorted(set(names), key=len, reverse=True):
+        pos = query.casefold().find(nm.casefold())
+        if pos < 0:
+            continue
+        # Skip a match inside an already-claimed longer name at the same span.
+        if any(p0 <= pos < p0 + ln for p0, ln, _e in mentioned):
+            continue
+        for ent in _resolve(nm):
+            if _s(ent.get("kind")) in ("group", "function"):
+                mentioned.append((pos, len(nm), ent))
+                break
+    mentioned.sort(key=lambda x: x[0])
+
+    target_ent: Optional[Dict[str, Any]] = None
+    from_ent: Optional[Dict[str, Any]] = None
+    if to_text:
+        to_candidates = _resolve(to_text)
+        if to_candidates:
+            target_ent = to_candidates[0]
+        if from_text:
+            fc = _resolve(from_text)
+            if fc:
+                from_ent = fc[0]
+        if target_ent is None:
+            for _p, _l, ent in reversed(mentioned):
+                if _s(ent.get("id")) != (_s(from_ent.get("id")) if from_ent else None):
+                    target_ent = ent
+                    break
+    if target_ent is None:
+        # Prefer an explicitly mentioned function for direct-upper/context
+        # queries; for member-list queries prefer a group.
+        wants_members = any(k in low for k in ("成员", "member", "members"))
+        if wants_members:
+            for _p, _l, ent in mentioned:
+                if _s(ent.get("kind")) == "group":
+                    target_ent = ent
+                    break
+        if target_ent is None:
+            for _p, _l, ent in reversed(mentioned):
+                if _s(ent.get("kind")) == "function":
+                    target_ent = ent
+                    break
+        if target_ent is None and mentioned:
+            target_ent = mentioned[-1][2]
+    if target_ent is None:
+        # A bare function/group name may not have been in the query text list.
+        for nm in _known_names_in_order(index, plan.get("cleaned") or query):
+            cands = _resolve(nm)
+            if cands:
+                target_ent = cands[0]
+                break
+    if target_ent is None:
+        return ("未能在逻辑归属视图中解析目标节点：%s" % query,
+                "请写出函数或逻辑组名称；归属来自清单，不能把目录/同名当成成员关系。")
+    tid = _s(target_ent.get("id"))
+    tname = _s(target_ent.get("name")) or tid
+    from_id = _s(from_ent.get("id")) if from_ent else None
+    wants_members = any(k in low for k in ("成员", "member", "members"))
+    wants_paths = any(k in low for k in ("路径", "path", "几条", "经过", "可达", "从")) or bool(from_id)
+    wants_context = any(k in low for k in ("上下文", "用途", "说明", "语境", "context", "purpose"))
+
+    def _result(rid: str, kind: str, entity_id: Optional[str], title: str, behavior: str,
+                loc: Optional[Dict[str, Any]] = None, *, group: Optional[str] = None,
+                extra: Optional[Dict[str, Any]] = None, directness: float = 50.0) -> None:
+        ent = next((e for e in index.snapshot.get("entities") or [] if isinstance(e, dict) and e.get("id") == entity_id), None)
+        extra = dict(extra or {})
+        ev_extra = extra.pop("evidence", None)
+        res = _make_result(
+            rid=rid, kind=kind, entity_id=entity_id, title=title, original_name=title,
+            location=loc or _loc(ent), behavior=behavior, strength="proved",
+            strength_label="清单声明", evidence=ev_extra if ev_extra is not None else [],
+            gaps=[], tags=["ownership", kind],
+            matched_by=["ownership"], reason="由逻辑归属清单的关系记录计算；不是调用点，也不证明运行时执行。",
+            score=directness, **extra,
+        )
+        meta = {"entries": [entity_id] if entity_id else [], "entity_kind": kind,
+                "entity_kinds": [kind], "conditions": [], "paths": [], "builds": []}
+        resp.add(rid=rid, result=res, tier="proved", directness=directness, binding=1.0,
+                 complete=1.0, path_len=0.0, group=group, meta=meta)
+
+    # Member list of one upper group.
+    if wants_members and _s(target_ent.get("kind")) == "group":
+        members = _ownership.group_members(index.snapshot, tid, view_id=view_id)
+        for i, item in enumerate(members):
+            mem = item["member"] or {}
+            mid = item["member_id"]
+            ent = next((e for e in index.snapshot.get("entities") or [] if isinstance(e, dict) and e.get("id") == mid), None)
+            _result("res:owner:member:%s:%s" % (tid, mid), "member", mid, _s(mem.get("name")) or mid,
+                    "逻辑组 %s 的直接成员 %s（%s）；归属=%s；关系 %s。归属边不新增调用点。" % (
+                        tname, _s(mem.get("name")) or mid, _s(mem.get("kind")), item.get("categories"),
+                        "、".join(item.get("edges") and [e["id"] for e in item["edges"]] or [])),
+                    _loc(ent), group=None,
+                    extra={"view_id": view_id, "member_id": mid, "upper_id": tid,
+                           "edge_ids": [e["id"] for e in item["edges"]], "supports": item.get("supports") or []},
+                    directness=100.0 - i)
+        if resp._items:
+            return ("逻辑归属：%s 的直接成员 %d 个（去重后按成员实体计）。" % (tname, len(resp._items)),
+                    "成员列表来自有效归属关系；共享成员只出现一次，路径/说明另查。")
+        return ("逻辑组 %s 在视图 %s 没有直接成员。" % (tname, view_id or "默认"), "0 条成员不代表同名函数或目录子项。")
+
+    if wants_paths:
+        paths = _ownership.paths_to(index.snapshot, tid, view_id=view_id, from_id=from_id)
+        for i, p in enumerate(paths):
+            _result("res:owner:path:%s:%s" % (tid, p["path_key"]), "ownership_path", tid,
+                    p["path_label"],
+                    "逻辑路径 %s（%d 条归属边）；目标实体唯一：%s。归属边不新增调用点。" % (
+                        p["path_label"], len(p["edge_ids"]), tid),
+                    _loc(target_ent), group=None,
+                    extra={"view_id": view_id, "target_id": tid, "from_id": from_id,
+                           "node_ids": p["node_ids"], "edge_ids": p["edge_ids"],
+                           "direct_upper_id": p["direct_upper_id"], "path_key": p["path_key"],
+                           "path_count": len(paths), "supports": p["supports"],
+                           "evidence": p.get("evidence") or []},
+                    directness=100.0 - i)
+        if resp._items:
+            note_txt = ""
+            if wants_context or True:
+                note_txt = "；每条路径保留独立归属边与上下文，登录专属说明不进入同步路径。"
+            return ("逻辑归属：从 %s 到 %s 有 %d 条有效路径。" % (from_id or "根", tname, len(resp._items)),
+                    "路径按关系序列区分，同一目标实体可有多条路径。" + note_txt)
+        return ("没有从 %s 到 %s 的有效逻辑路径。" % (from_id or "根", tname),
+                "层级冲突边（conflict）不纳入有效路径；共享成员可能只由另一条路径到达。")
+
+    if wants_context:
+        cv = _ownership.context_view(index.snapshot, tid, view_id=view_id, from_id=from_id)
+        for i, p in enumerate(cv.get("paths") or []):
+            notes = [n.get("note") for n in p.get("notes") or []]
+            evs = [e.get("id") for e in p.get("all_evidence") or []]
+            _result("res:owner:context:%s:%s" % (tid, p["path_key"]), "ownership_context", tid,
+                    p["path_label"],
+                    "路径上下文 %s；说明：%s；证据：%s；共同证据只计一次（root_evidence_count=%s）。" % (
+                        p["path_label"], "；".join(notes) or "无专属说明",
+                        "、".join(evs) or "无", (cv.get("summary") or {}).get("root_evidence_count")),
+                    _loc(target_ent), group=None,
+                    extra={"view_id": view_id, "target_id": tid, "path_key": p["path_key"],
+                           "path_label": p["path_label"], "notes": p.get("notes") or [],
+                           "evidence": p.get("all_evidence") or [],
+                           "direct_upper_id": p.get("direct_upper_id"),
+                           "summary": cv.get("summary") or {}},
+                    directness=100.0 - i)
+        if resp._items:
+            return ("逻辑归属：%s 有 %d 条路径上下文；全局摘要只列共享说明与多路径共同证据。" % (tname, len(resp._items)),
+                    "上级专属用途只出现在包含该上级的路径；撤销该归属后对应路径与说明失效，其余路径与共同证据保留。")
+        return ("%s 没有可用的路径上下文。" % tname, "缺少有效归属或说明；未记录不等于没有用途。")
+
+    # Default: direct logical uppers (deduped by upper entity).
+    du = _ownership.direct_uppers(index.snapshot, tid, view_id=view_id)
+    for i, item in enumerate(du):
+        upp = item["upper"] or {}
+        uid = item["upper_id"]
+        uent = next((e for e in index.snapshot.get("entities") or [] if isinstance(e, dict) and e.get("id") == uid), None)
+        _result("res:owner:upper:%s:%s" % (tid, uid), "group", uid, _s(upp.get("name")) or uid,
+                "%s 的直接上层：%s（视图 %s）；归属类别 %s；关系 %s；支持来源 %d 条。直接上层按实体去重。" % (
+                    tname, _s(upp.get("name")) or uid, view_id or "默认", "、".join(item.get("categories") or []),
+                    "、".join(e["id"] for e in item.get("edges") or []), len(item.get("supports") or [])),
+                _loc(uent), group=None,
+                extra={"view_id": view_id, "member_id": tid, "upper_id": uid,
+                       "categories": item.get("categories") or [],
+                       "edge_ids": [e["id"] for e in item.get("edges") or []],
+                       "supports": item.get("supports") or [],
+                       "direct_upper_count": len(du)},
+                directness=100.0 - i)
+    if resp._items:
+        return ("逻辑归属：%s 的直接上层 %d 个（按上层实体去重）。" % (tname, len(resp._items)),
+                "一个成员可以有零/一/多个直接上层；返回到上层列表不把某个上层当成全局职责；查路径可继续追溯。")
+    return ("%s 在视图 %s 没有直接逻辑上层。" % (tname, view_id or "默认"),
+            "未找到有效归属边；已撤销/冲突的归属不计入；未记录不等于没有上层。")
+
+
 def _run_value_versions(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
     """Value/state version, dataflow and raw access queries over the vg-1 extension.
 
@@ -5199,6 +5421,29 @@ def _run_value_versions(index: "_Index", plan: Dict[str, Any], resp: _Response) 
         v_ents = [e for e in v_ents if _s(e.get("token")).lower() in {_s(s.get("content_token")).lower() for s in s_ents}]
 
     op_by_id = index.op_by_id
+    # A state-version "来源" query is answered by its defining write(s)
+    # (STATE_OUT) and the definition of its stored content, never by later
+    # consuming reads (STATE_IN / USES).
+    if state_tokens and not value_tokens and not access_mode and not use_mode and not summary_mode:
+        sel_states = list(s_ents)
+        state_ids = {_s(e.get("id")) for e in sel_states}
+        content_ids = {_s(e.get("content_value_id")) for e in sel_states if e.get("content_value_id")}
+        for st in sel_states:
+            _ent_result(st, 97.0)
+        for r in rels:
+            rtype = _s(r.get("type"))
+            src, tgt = _s(r.get("source")), _s(r.get("target"))
+            if src not in op_by_id:
+                continue
+            if (rtype == "STATE_OUT" and tgt in state_ids) or (rtype == "DEFINES" and tgt in content_ids):
+                op = op_by_id.get(src)
+                if op is not None:
+                    _op_result(op, [r], 96.0 - min(int(op.get("line") or 0), 5000) * 0.001)
+        if resp._items:
+            return ("状态版本 %s 的来源：返回定义它的写入操作与内容定义（不包含后续读取）。" % "、".join(state_tokens),
+                    "STATE_OUT 指向该状态的操作是来源；STATE_IN/USES 指向读取方，不作为来源；未记录不等于无写入。")
+        return ("未在指定范围找到状态版本 %s 的定义来源。" % "、".join(state_tokens),
+                "请确认构建与函数限定；同一 token 在不同函数/构建中编号独立。")
     if summary_mode and not value_tokens and not state_tokens and not access_mode and not use_mode:
         if not f_ents:
             return ("未找到符合构建/函数范围的汇编函数（%s）。" % (query,),
@@ -7615,6 +7860,8 @@ def search_snapshot(snapshot: Any, query: Any, limit: int = DEFAULT_LIMIT, filte
             explain, note = _run_callers(index, plan, resp)
         elif intent == "value_versions":
             explain, note = _run_value_versions(index, plan, resp)
+        elif intent == "ownership":
+            explain, note = _run_ownership(index, plan, resp)
         elif intent == "path":
             explain, note = _run_path(index, plan, resp)
         elif intent in ("field_writes", "field_reads", "strict_decrease"):

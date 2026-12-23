@@ -22,7 +22,7 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 | P00 清点 | `pipeline.load_project_inputs`、`scripts/build_assembly.sh` | 文件清单、哈希、角色、构建元数据、对象哈希 | 缺失输入记 `diagnostics`，不视为空库 |
 | P01 解析 | `frontends/python_frontend.py`、`c_frontend.py`、`ir_frontend.py`、`asm_frontend.py`、`python_structure.py` | 带精确位置/地址的局部 IR、符号、类型、函数摘要；全部 Python 定义的语法索引与调用/导入候选 | 语法/预处理/未建模操作局部化并保留原文；语义不支持的函数仍保留结构实体和调用位置 |
 | P02 严格局部化简 | `engine.py` (`arithmetic`, `make_if`, `merge_returns`) | 折叠/消元值、规则编号、步骤记录 | 仅证明值时才投影；保留调用、读写、异常、条件；`and/or` 按顺序短路并返回实际操作数，局部/导入名优先于内建 |
-| P03 结构建图 | `builder.py`、`assembly_adapter.py`、`python_structure.py` | 目录/文件/类型/字段/函数/未知目标、`CONTAINS`/`DECLARES`；语法未建模函数标 `structural_only`；候选 `CALLS`/`MAY_CALL` 标明 `verified=false` 与依据 | 未知目标按未解位置单独建节点；候选绑定只作位置召回，不并入已证结论 |
+| P03 结构建图 | `builder.py`、`assembly_adapter.py`、`python_structure.py`、`ownership.py` | 目录/文件/类型/字段/函数/未知目标、`CONTAINS`/`DECLARES`；语法未建模函数标 `structural_only`；候选 `CALLS`/`MAY_CALL` 标明 `verified=false` 与依据；可选清单编译逻辑组、归属边与路径上下文 | 未知目标按未解位置单独建节点；候选绑定只作位置召回，不并入已证结论；每个逻辑归属独立关系记录，实体无单值 `parent_id` |
 | P04 控制流与路径 | `engine.py` 路径敏感执行、`builder._make_branch_op`、`graphview.py` | 条件分支、按入口 scoped 的调用与转移、递归分量 | 路径超限/未建模循环 → 显式 unknown，不静默丢路径 |
 | P05 值流与版本 | `engine.py` (`Val`, 字段版本, 入口特化)、`builder._make_field_op`；`asm_frontend` + `assembly_adapter` 的 vg-1 值/状态版本 | 字段版本、寄存器/私有定长栈槽的 `value_version`/`state_version`/`storage_location`、`DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT`、`arg_origins` | 环境读取每次产生新版本；未知调用后不复用旧值；vg-1 仅覆盖入口函数自身符号路径，未记录不当作零访问 |
 | P06 存储与效果 | `engine.py` 的 `read/write/effect/exceptions`、`F02` | 字段位置、条件写回、钳位扣减、外部效果 | 未知调用保留 `open` 与外部效果缺口 |
@@ -99,6 +99,15 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **汇编 vg-1 值/状态版本（可选扩展，T10/T27/T28）**：`asm_frontend._Session` 在入口函数自身符号路径上维护 `reg_versions`/`mem_versions` 影子映射与 trace，不改变符号求值结果；每次寄存器写入、部分写入、内存装入结果和调用结果产生独立 `value_version`，每次位置写入产生独立 `state_version`，寄存器与私有定长栈槽为 `storage_location`。位段来源按位记录：ARM64 `mov w`/x86 32 位写将高位标为 `zero`，`movk` 等部分写入保留旧版本来历，未初始化高位保持 `unknown` 绝不当作 0。`assembly_adapter._make_value_graph` 把 trace 映射为实体与关系；`builder._finalize` 写入 `snapshot["value_versions"]`（schema `vg-1`、status `recorded`/`not_recorded`、counts、builds）。
 - `valuegraph.py` 提供只读查询（`trace_value`、`trace_location`、`function_value_graph`、`extension_status`）；`search.py` 增加 `value_versions` 意图，支持“逻辑摘要”“原始访问”“值版本”“使用了 vN”“来源/下游”等问法。旧快照缺少 `value_versions` 时返回 `not_recorded` 说明，不解释为零访问。
 
+### 4.5 多重归属 DAG 与路径上下文（`ca-ownership-1`）
+
+- **身份与归属分离**：逻辑组是 `kind:"group"` 实体（`id: group:<view>:<group_id>`），成员/函数保持唯一实体编号；同组成员关系只由多条 `CONTAINS` 关系表达，每条关系有独立编号、`scope.view_id/category`，`qualifiers.containment_kind="logical_group"`、`supports`（清单路径、声明 ID、证据）。`source` 与 `member` 均为实体 ID；实体上没有 `parent_id`，首个/唯一上层不决定身份。`ownership` 块保存视图、清单路径、计数与冲突；旧快照 `status:not_recorded`。
+- **导入顺序无关**：清单按路径排序后聚合；组名/说明冲突保留确定性首选并记诊断，所有名称保留在 `aliases`；同一上层—成员—类别—视图的多次声明合并 `supports`，直接上层按上层实体去重。归属边只进入 `CONTAINS`，不生成操作、调用点或调用关系；`CALLS` 数量不因导入归属变化。
+- **路径与上下文**：`ownership.paths_to` 反向遍历有效逻辑归属边，保留每条根→成员路径的 `node_ids`、`edge_ids`、`path_key`、`supports`、逐路径证据；同一共享成员的两条路径指向同一实体。`context_view` 将说明按 `upper_id` 限定到包含该上层的路径；共享说明（`upper_id=None`）进入摘要。根证据 ID 跨路径聚合，`count` 为经过路径数、`shared=count>1`，共同证据只计一次；路径专属证据（如登录文档）不进入同步路径或全局摘要。
+- **撤销与保留**：清单重建移除某个上级归属（或查询时传 `excluded_edge_ids`）后，只删该路径及其专属说明/支持；其他路径、共同证据、函数定义、调用边保留。说明自身保留来源但不再适用于已无该上层的路径；`effective` 视图不展示失效说明。归属撤销目前提供重建/查询级语义，未接独立归属编辑 UI 与持久化审计流。
+- **环与 DAG**：仅对严格逻辑分组边（`containment_kind=logical_group`）检查环：按确定顺序加入前测试新父节点能否从子节点可达；成环候选仍保存为 `CONTAINS certainty="conflict"`，`qualifiers.hierarchy_conflict=true`、写入 `ownership.conflicts` 与 `ownership-hierarchy-cycle` 诊断，但不进入 `direct_uppers/paths_to`；`CALLS/MAY_CALL/REFERS_TO`（含递归）不参与该检查且可成环。系统不维护全局单父树。
+- **查询**：`ownership.direct_uppers/group_members/paths_to/context_view/resolve_node` 为只读 API；`search_snapshot` 的 `ownership` 意图支持“直接上层 / 有什么成员 / 从 X 到 Y 的功能路径 / 用途说明 / 功能上下文”等问法，逐条返回 `group`、`ownership_path`、`ownership_context`、`member` 或 `operation` 结果；旧快照或未导入清单返回未记录说明。`ownership` 元数据与关系均可由局部图/API 读取；Web 树形导航的持久化展开状态与多路径高亮尚未接入，T01-M2 因此诚实标为部分通过。
+
 ## 5. 结构、等价与相似
 
 `structure_builder.py` 在快照构建期计算：
@@ -174,9 +183,9 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 
 **验证资产**：
 
-- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）与 vg-1 值版本（`test_value_versions.py`，7 用例）。当前共 **310 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
+- `tests/`：原有 `test_core.py`（旧原型）、`test_observations.py`（8 位穷举）作为回归基线保留；新增引擎/快照/图/API（`test_codeatlas.py`、`test_api.py`）、汇编（`test_asm.py`，47 用例）、检索（`test_search.py`）、传播/补义（`test_enrichment.py`，62 用例）、Python 结构索引（`test_python_structure.py`，23 用例）、验收负对照（`test_acceptance_review.py`，10 用例）、独立评审回归（`test_review_fixes.py`，18 用例）、vg-1 值版本（`test_value_versions.py`，7 用例）、多归属/路径上下文（`test_ownership.py`，9 用例）与 vg-1 独立复测回归（`test_vg_review_fixes.py`，6 用例）。当前共 **325 项**，由 `python3 -B -m unittest discover -s tests -q` 完整列出。
 - `codeatlas/acceptance.py` 实时计算 T01–T26，`docs/ACCEPTANCE.md` 由 `scripts/export_acceptance.py` 在临时库上生成。当前 **26 通过 / 0 部分 / 0 未通过**（T10 已由 vg-1 值/状态版本图通过）。
-- `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28 通过，T29–T40 明确 `not_run`**（2 通过 / 0 部分 / 0 失败 / 12 未运行）；`/api/acceptance` 以 `extended` 字段返回，不混入 T01–T26 计数。
+- `codeatlas/acceptance_v03.py` 单独计算 T27–T40（不计入 26 项）：当前 **T27、T28 通过，T29–T40 明确 `not_run`**（2 通过 / 0 部分 / 0 失败 / 12 未运行）；另计算 T01 多归属补充 `T01-M1..M5`（**4 通过 / 1 部分 / 0 失败**，M2 因 Web 树导航状态未接入而部分通过），`/api/acceptance` 以 `extended` 与 `ownership_acceptance` 字段分别返回，不混入 T01–T26 计数。
 - `experiments/observations.py` 保持原 65,536 输入全量对照结论（值相同/进位不同/日志不同/三项全开）。
 - `scripts/verify_all.sh` 离线复跑全部测试、CLI 与验收。
 - 独立评审脚本（评审方单独提供，本地 `docs/review/`，未随仓库提交）`recheck.py --check` 在固定 `f89bda4` 输入与当前工作区均 `flags=[]`；复测表与修复详情见 [REVIEW_FIXES.md](REVIEW_FIXES.md)。
@@ -189,8 +198,14 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **验收自身**：T16 传播异常不再被吞；T19 校验真实文件行界、实体/操作/结论存在性、真实两倍集合与真实调用边，title 伪造或 9999 行不再通过。
 - **v0.3 第一批值/状态版本（vg-1）**：`asm_frontend` 追踪入口函数自身路径上的寄存器与私有定长栈槽，`assembly_adapter` 发布 `value_version`/`state_version`/`storage_location` 与 `DEFINES/USES/FLOWS_TO/READS/WRITES/VERSION_OF/CONTENT/STATE_IN/STATE_OUT`；`valuegraph.py` 与检索新增值版本/原始访问/使用/来源/下游查询；T10（重开快照后寄存器与栈槽顺序重用、正反查）通过；T27（ARM64 O0 `sum` 栈槽 153 写、154/155 读、加法两个输入槽）与 T28（全写后 `movk` 保留高位 / `mov w` 清零高位 / 未初始化高位保持 unknown）通过；旧快照缺少 `value_versions` 返回未记录；合成 `wide_unknown` 与 T10 反例均有测试。
 
+**v0.3 多归属与路径上下文（`ca-ownership-1`，T01-M）**
+
+- 新增 `ownership.py`、示例共享组件 `examples/ownership/network/request.py` 与清单 `examples/ownership/login.json`、`sync.json`，以及共享组件上下文验证 `tests/test_ownership.py`。`request` 只有一个函数实体，归属边为 `group:function_map:login → request`、`group:function_map:sync → request` 和两条客户端分组边；无 `parent_id`。
+- 导入顺序、清单重建与查询排除均有测试；逻辑组环以 `conflict` 关系保留并从有效上层/路径排除；说明与共同证据按路径作用域计算。`T01-M1/M3/M4/M5` 通过，`T01-M2` 部分通过（查询/图语义可保留两条路径；真正 Web 树形展开状态与多路径高亮尚未接入）。
+
 **仍然保留的缺口与明确不声称**：
 
+- **多归属仅覆盖清单声明**：不从目录、调用或同名自动推断职责；模型/人工新用途尚无独立编辑/撤销 UI 与持久化审计流；树形导航前端状态未实现（T01-M2 partial）。归属路径不是调用路径，不新增调用点；撤销以清单重建或查询排除关系 ID 验证。
 - **vg-1 的边界**：值/状态版本只覆盖入口函数自身符号路径的寄存器与私有定长栈槽；内联被调函数由各自入口另行记录；不含任意指针/堆对象/别名、重叠字节重组、对象生命周期复用、并发/原子/易变/设备访问、循环合流、异常出口与入口出口净变化。T11 仍按属主身份建模，未增加重叠字节/生命周期/未知布局实证；**T29–T34 明确未运行**。
 - **T27–T40 是独立扩展目标**：本轮 T27/T28 通过；T29–T40 在 `acceptance_v03` 中为 `not_run`，不计入通过数。T35–T39 的跨语言共同阅读 / 显式整数假设 / 新传播场景尚未实现；T40 的真实读者/模型成本实验未开展。
 - **语义覆盖仍不通用**：自分析 809 个函数仍全部 `unknown`；结构图只证明语法位置，不证明动态绑定、返回值或副作用。无注解的 9 个两倍函数仍不会被证明（弃答而非误报），尚无“假设参数为内置整数”模式。
@@ -224,7 +239,8 @@ codeatlas/
   assembly_adapter.py    汇编结果 → 关系/结论/未知目标/跨入口调用/vg-1 值状态版本
   python_structure.py    Python 只读语法结构索引与候选调用解析
   valuegraph.py          vg-1 值/状态版本与原始访问只读查询
-  acceptance_v03.py      T27–T40 扩展验收（T27/T28 通过，其余 not_run）
+  ownership.py           多归属清单规范化、直接上层/路径/上下文/证据查询
+  acceptance_v03.py      T27–T40 扩展验收（T27/T28 通过，其余 not_run）与 T01-M 补充
   structure_builder.py   数值等价、行为模式族、相似对、枢纽
   graphview.py           局部关系图（0-1 BFS、入口过滤、递归分量）
   labels.py              命名候选传播、冲突冻结、撤销恢复、证据校验

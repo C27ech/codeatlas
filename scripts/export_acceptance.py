@@ -55,6 +55,17 @@ def main() -> None:
             evidence = str(it.get("evidence", "")).replace("|", "\\|").replace("\n", " ")
             lines.append(f"| {it['id']} | {it['title']} | **{emark.get(it['status'], it['status'])}** | {detail} 依据：{evidence} |")
         lines.append("")
+    own = acc.get("ownership_acceptance") or {}
+    if own.get("items"):
+        lines += ["## T01 补充验收：多重归属与路径上下文（单独记录，不计入 26 项）", "",
+                  f"**结果：{own.get('passed', 0)} 通过 / {own.get('partial', 0)} 部分 / {own.get('failed', 0)} 失败，共 {own.get('total', 0)} 项（状态：{own.get('status')}）。** {own.get('note', '')}", "",
+                  "| 编号 | 检查 | 状态 | 结果与边界 |", "|---|---|---|---|"]
+        omark = {"pass": "通过", "partial": "部分通过", "fail": "未通过", "not_run": "未运行"}
+        for it in own["items"]:
+            detail = str(it.get("detail", "")).replace("|", "\\|").replace("\n", " ")
+            evidence = str(it.get("evidence", "")).replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| {it['id']} | {it['title']} | **{omark.get(it['status'], it['status'])}** | {detail} 依据：{evidence} |")
+        lines.append("")
     lines += [
         "## 如何复跑",
         "",

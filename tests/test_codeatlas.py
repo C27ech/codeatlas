@@ -204,7 +204,7 @@ class SnapshotTests(unittest.TestCase):
         stats = self.snap["stats"]
         self.assertEqual(stats["assembly_builds"], 4)
         self.assertEqual(stats["model_requests"], 0)
-        self.assertEqual(stats["functions"], 71)
+        self.assertEqual(stats["functions"], 72)  # +1 ownership shared-component fixture (request)
         self.assertEqual(stats["fields"], 3)
         self.assertGreater(stats["claims"], 100)
         self.assertEqual(len({e["id"] for e in self.snap["entities"]}), len(self.snap["entities"]))
