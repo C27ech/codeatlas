@@ -98,14 +98,32 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
                     if len(out) >= cap:
                         return out
             return out
+        PER_READER_PATH_BUDGET = 128
+        TOTAL_PATH_BUDGET = 512
         known_chains = []
+        paths_truncated = False
+        path_frontiers: List[Dict[str, Any]] = []
         for rid in reader_ids:
-            for ch in _all_upstream_chains(rid, ()):
+            raw_chains = _all_upstream_chains(rid, (), PER_READER_PATH_BUDGET)
+            if len(raw_chains) >= PER_READER_PATH_BUDGET:
+                paths_truncated = True
+                represented = {ch[0] for ch in raw_chains if ch}
+                missing = [c for c in sorted(rev_callers.get(rid, [])) if c not in represented]
+                path_frontiers.append({"kind": "path_budget_truncated", "reader": rid,
+                                       "per_reader_budget": PER_READER_PATH_BUDGET,
+                                       "missing_callers": missing,
+                                       "continuation": {"reader": rid, "missing_callers": missing}})
+            for ch in raw_chains:
                 if len(ch) > 1 and ch not in known_chains:
                     known_chains.append(ch)
-                if len(known_chains) >= 256:
+                if len(known_chains) >= TOTAL_PATH_BUDGET:
+                    paths_truncated = True
+                    path_frontiers.append({"kind": "total_path_budget_truncated",
+                                           "total_budget": TOTAL_PATH_BUDGET,
+                                           "reader": rid,
+                                           "continuation": {"next_reader": rid}})
                     break
-            if len(known_chains) >= 256:
+            if len(known_chains) >= TOTAL_PATH_BUDGET:
                 break
         known_chains.sort(key=lambda ch: (-len(ch), ch))
         longest_chain = known_chains[0] if known_chains else []
@@ -135,7 +153,7 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
         proved_sites = sorted(dict.fromkeys(proved_sites))
         candidate_sites = sorted(dict.fromkeys(candidate_sites))
         open_sorted = sorted(open_effects, key=lambda x: (x.get("line") or 0, x.get("col") or 0, x.get("op") or ""))
-        closed = not candidate_sites and not open_sorted
+        closed = not candidate_sites and not open_sorted and not paths_truncated
         raw = {
             "read_sites": sorted(_pos(operations[o]) for o in read_ops if o in operations),
             "write_sites": sorted(_pos(operations[o]) for o in write_ops if o in operations),
@@ -171,6 +189,11 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
             "candidate_call_site_ids": sorted(set(candidate_ids)),
             "open_effects": open_sorted,
             "call_coverage_closed": closed,
+            "truncated": bool(paths_truncated),
+            "paths_truncated": bool(paths_truncated),
+            "path_budget": {"per_reader": PER_READER_PATH_BUDGET, "total": TOTAL_PATH_BUDGET,
+                            "known_chains": len(known_chains)},
+            "path_frontiers": path_frontiers,
             "raw_projection": raw,
             "access_refs": sorted(read_ops) + sorted(write_ops),
             "context_refs": read_entry_ids,
@@ -191,7 +214,8 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
                 "scope_closure": "missing" if not closed else "not_proven",
             },
             "frontiers": ([{"kind": "candidate_call", "position": p} for p in candidate_sites]
-                          + [{"kind": "open_effect", "line": e["line"], "op": e["op"]} for e in open_sorted]),
+                          + [{"kind": "open_effect", "line": e["line"], "op": e["op"]} for e in open_sorted]
+                          + list(path_frontiers)),
             "source_set_digest": hashlib.sha256("|".join(sorted(read_ops)).encode()).hexdigest(),
         }
         # Attach published storage-evidence branches (real frontend subset).

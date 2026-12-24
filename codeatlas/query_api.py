@@ -471,20 +471,42 @@ def _scope_error(snapshot: Dict[str, Any], ents: Dict[str, Any], ops: Dict[str, 
                  rels: Dict[str, Any], prep: Dict[str, Any], scope: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     if not scope:
         return None
-    if "entry_id" in scope and scope["entry_id"] not in ents:
-        return "unresolved_id", "scope.entry_id 不存在：%s" % scope["entry_id"]
+    if "entry_id" in scope:
+        eid = scope["entry_id"]
+        if eid not in ents:
+            return "unresolved_id", "scope.entry_id 不存在：%s" % eid
+        if (ents.get(eid) or {}).get("kind") != "function":
+            return "invalid_query", "scope.entry_id 必须是函数入口实体，不能是 %s" % eid
     known_guards = set()
+    def add_guards(x: Any) -> None:
+        if isinstance(x, dict):
+            for g in x.get("guard_ids") or []:
+                known_guards.add(str(g))
+            sc = x.get("scope") if isinstance(x.get("scope"), dict) else {}
+            for g in sc.get("guard_ids") or []:
+                known_guards.add(str(g))
     for c in (prep.get("checks") or []):
-        known_guards.update(str(g) for g in (c.get("guard_ids") or []))
-        sc = c.get("scope") if isinstance(c.get("scope"), dict) else {}
-        known_guards.update(str(g) for g in (sc.get("guard_ids") or []))
+        add_guards(c)
     for cl in snapshot.get("claims") or []:
-        known_guards.update(str(g) for g in (cl.get("guard_ids") or []))
-        sc = cl.get("scope") if isinstance(cl.get("scope"), dict) else {}
-        known_guards.update(str(g) for g in (sc.get("guard_ids") or []))
+        add_guards(cl)
+    se = snapshot.get("storage_evidence") if isinstance(snapshot.get("storage_evidence"), dict) else {}
+    for ent in se.get("entries") or []:
+        for b in ent.get("branches") or []:
+            if isinstance(b, dict):
+                for g in b.get("guard_ids") or []:
+                    known_guards.add(str(g))
+    for u in (prep.get("usage") or {}).values():
+        if isinstance(u, dict):
+            for ent in u.get("storage_evidence") or []:
+                for b in (ent or {}).get("branches") or []:
+                    if isinstance(b, dict):
+                        for g in b.get("guard_ids") or []:
+                            known_guards.add(str(g))
     for g in scope.get("guard_ids") or []:
         gid = str(g)
-        if gid not in ents and gid not in ops and gid not in rels and gid not in known_guards:
+        if gid not in known_guards:
+            if gid in ents or gid in ops or gid in rels:
+                return "invalid_query", "scope.guard_ids 必须是 guard 身份，不能传入实体/操作/关系：%s" % gid
             return "unresolved_id", "scope.guard_ids 不存在：%s" % gid
     own = snapshot.get("ownership") if isinstance(snapshot.get("ownership"), dict) else {}
     own_views = set()
@@ -498,26 +520,31 @@ def _scope_error(snapshot: Dict[str, Any], ents: Dict[str, Any], ops: Dict[str, 
         if not exists:
             return "unresolved_id", "scope.view_id 不存在：%s" % vid
     if "path_edges" in scope:
-        known_edges = set(rels)
-        for ent in ents.values():
-            for eid in (ent.get("path_edges") or []):
-                known_edges.add(str(eid))
-        if isinstance(own, dict):
-            for grp in own.get("groups") or []:
-                if isinstance(grp, dict):
-                    for e in grp.get("edges") or []:
-                        if isinstance(e, dict) and e.get("id"):
-                            known_edges.add(str(e["id"]))
-        for pe in scope.get("path_edges") or []:
-            if str(pe) not in known_edges:
+        pes = scope.get("path_edges")
+        if not isinstance(pes, list) or not pes:
+            return "invalid_query", "scope.path_edges 必须为非空关系 ID 数组"
+        rel_objs: List[Dict[str, Any]] = []
+        vid = scope.get("view_id")
+        for pe in pes:
+            rel = rels.get(str(pe))
+            if rel is None:
                 return "unresolved_id", "scope.path_edges 不存在：%s" % pe
+            rel_objs.append(rel)
+            if vid:
+                sc = rel.get("scope") if isinstance(rel.get("scope"), dict) else {}
+                q = rel.get("qualifiers") if isinstance(rel.get("qualifiers"), dict) else {}
+                rv = str(sc.get("view_id") or q.get("view_id") or "")
+                if rv != str(vid):
+                    return "invalid_query", "path_edges 的关系 %s 不属于视图 %s" % (pe, vid)
+        for a, b in zip(rel_objs, rel_objs[1:]):
+            if str(a.get("target")) != str(b.get("source")):
+                return "invalid_query", "scope.path_edges 不连续：%s 的终点不是下一边 %s 的起点" % (a.get("id"), b.get("id"))
     if "build_id" in scope:
         bid = scope["build_id"]
         builds = {str(b.get("id")) for b in snapshot.get("builds") or [] if isinstance(b, dict)}
         if bid not in builds and not any(e.get("build_id") == bid for e in ents.values()):
             return "unresolved_id", "scope.build_id 不存在：%s" % bid
     return None
-
 
 def _reachable_functions(snapshot: Dict[str, Any], ops: Dict[str, Any], entry_id: str) -> set:
     seen = {entry_id}; queue = [entry_id]
@@ -539,6 +566,67 @@ def _query_hash(req: Dict[str, Any]) -> str:
     base = {k: req.get(k) for k in ("v", "snapshot", "op", "args", "scope", "limit") if k in req}
     return hashlib.sha256(json.dumps(base, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def _scoped_usage_for_entry(u: Dict[str, Any], entry_id: str, entry_name: str) -> Dict[str, Any]:
+    out = dict(u)
+    events = [e for e in (u.get("event_refs") or [])
+              if isinstance(e, dict) and str(e.get("entry_id") or "") in (entry_id, entry_name)]
+    out["event_refs"] = events
+    hit = bool(events)
+    out["read_entries"] = [entry_name] if hit else []
+    out["read_entry_ids"] = [entry_id] if hit else []
+    out["read_events"] = len(events)
+    raw = dict(u.get("raw_projection") or {})
+    raw["read_entries"] = [entry_name] if hit else []
+    raw["read_events"] = len(events)
+    out["raw_projection"] = raw
+    out["direct_reader_ids"] = [entry_id] if hit else []
+    out["direct_reader_callers"] = [entry_name] if hit else []
+    if hit:
+        out["known_chains"] = [[entry_name]]
+        out["known_chain"] = [entry_name]
+    else:
+        out["known_chains"] = []
+        out["known_chain"] = []
+    out["scope"] = {"entry_id": entry_id, "entry_name": entry_name}
+    return out
+
+
+def _filter_storage_entries(entries: List[Dict[str, Any]], guard_req: set) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        bs = []
+        for b in e.get("branches") or []:
+            if not isinstance(b, dict):
+                continue
+            bg = {str(x) for x in (b.get("guard_ids") or [])}
+            if b.get("guard"):
+                bg.add("guard:%s:%s" % (e.get("path") or "", b.get("guard")))
+            if guard_req and not (guard_req <= bg):
+                continue
+            bs.append(b)
+        if bs:
+            ne = dict(e); ne["branches"] = bs; out.append(ne)
+    return out
+
+
+def _provider_consumers(se: Dict[str, Any], op_id: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for entry in se.get("entries") or []:
+        for b in (entry or {}).get("branches") or []:
+            if isinstance(b, dict) and b.get("provider_op") == op_id:
+                out.append({"entry_id": entry.get("entry_id"),
+                            "function": entry.get("function"), "path": entry.get("path"),
+                            "field_id": entry.get("field_id"),
+                            "read_result": b.get("read_result"), "read_op": b.get("read_op"),
+                            "read_line": b.get("read_line"), "read_col": b.get("read_col"),
+                            "guard": b.get("guard"), "guard_ids": b.get("guard_ids") or [],
+                            "provider_state": b.get("provider_state"),
+                            "value": b.get("value"), "context_id": b.get("context_id")})
+    return out
 
 
 def execute_query(snapshot: Dict[str, Any], request: Any,
@@ -679,6 +767,25 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
             side = "target" if direction == "in" else "source"
             candidate_rel_ids.extend(table.get(side, {}).get(sid, []))
         candidate_rel_ids = sorted(set(candidate_rel_ids))
+        if scope.get("path_edges"):
+            allowed_path = {str(x) for x in scope["path_edges"]}
+            last_rel = rels.get(str(scope["path_edges"][-1])) or {}
+            if args["seeds"] and str(last_rel.get("target")) not in args["seeds"] \
+                    and str(last_rel.get("source")) not in args["seeds"]:
+                return _err(snapshot, "invalid_query",
+                            "scope.path_edges 未连接到所查询 seed", req, applied=applied,
+                            gaps=["path_not_connected"])
+            candidate_rel_ids = [rid for rid in candidate_rel_ids if rid in allowed_path]
+        entry_name = ""
+        if "entry_id" in scope:
+            entry_name = str((ents.get(scope["entry_id"]) or {}).get("name") or "")
+            same_name = [eid for eid, e in ents.items()
+                         if e.get("kind") == "function" and e.get("name") == entry_name]
+            if len(same_name) > 1:
+                return _err(snapshot, "invalid_query",
+                            "scope.entry_id %s 的函数短名 %s 在多个文件间存在歧义；无法用短名作用域关系"
+                            % (scope["entry_id"], entry_name), req, applied=applied,
+                            gaps=["ambiguous_entry_scope"])
         exclude = set(args.get("exclude_callers") or [])
         rows: List[Dict[str, Any]] = []
         excluded: List[str] = []
@@ -690,12 +797,15 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
             certainty = str(rel.get("certainty") or "")
             is_proved = certainty in ("proved", "verified")
             src, tgt = str(rel.get("source") or ""), str(rel.get("target") or "")
+            if "entry_id" in scope:
+                rsc = rel.get("scope") if isinstance(rel.get("scope"), dict) else {}
+                rel_entry = str(rsc.get("entry") or rsc.get("function") or rsc.get("entry_id") or "")
+                if rel_entry not in {entry_name, str(scope.get("entry_id") or "")}:
+                    continue
             if edge == "CALLS":
                 op = ops.get(src)
                 owner = str((op or {}).get("entity_id") or "")
-                if "entry_id" in scope and owner != scope["entry_id"]:
-                    continue
-                row_id = src if direction == "in" else ((op or {}).get("entity_id") or tgt)
+                row_id = src if direction == "in" else tgt
                 if exclude and owner in exclude:
                     if direction == "in":
                         excluded.append(src)
@@ -707,8 +817,9 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                 span = [(op or {}).get("path") or (op or {}).get("file_id") or "",
                         (op or {}).get("line") or 0, (op or {}).get("col") or 0]
                 row = {"id": row_id, "kind": "callsite",
-                       "caller": owner, "target": (op or {}).get("callee_entity") or tgt,
-                       "source": src, "span": span, "support": [rid], "relation": rid,
+                       "caller": owner, "target": tgt,
+                       "source": row_id if direction == "out" else src, "span": span,
+                       "support": [rid], "relation": rid,
                        "grade": "verified" if is_proved else "candidate", "certainty": certainty,
                        "context_handle": "%s-row-%s" % (snap_name, rid), "evidence": certainty}
                 rows.append(row)
@@ -718,17 +829,6 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
             # the neighbor object returned for the next hop.
             far = src if direction == "in" else tgt
             near = tgt if direction == "in" else src
-            if "entry_id" in scope:
-                src_op = ops.get(src)
-                tgt_op = ops.get(tgt)
-                if src_op is not None:
-                    if str(src_op.get("entity_id") or "") != scope["entry_id"]:
-                        continue
-                elif tgt_op is not None:
-                    if str(tgt_op.get("entity_id") or "") != scope["entry_id"]:
-                        continue
-                elif far != scope["entry_id"] and near != scope["entry_id"]:
-                    continue
             if evidence == "verified" and not is_proved:
                 candidates.append({"id": far, "relation": rid, "grade": "candidate",
                                    "source": src, "target": tgt})
@@ -800,6 +900,13 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
             if iid not in ents and iid not in ops:
                 return _err(snapshot, "unresolved_id", "inspect id 不存在：%s" % iid, req, applied=applied)
         parts = set(args["parts"])
+        guard_req = {str(g) for g in (scope.get("guard_ids") or [])}
+        if guard_req:
+            gnames = {g.rsplit(":", 1)[-1] for g in guard_req}
+            if {"same_object", "distinct_objects"} <= gnames:
+                return _err(snapshot, "invalid_query",
+                            "互斥 guard 不能同时成立：%s" % ", ".join(sorted(guard_req)),
+                            req, applied=applied, gaps=["conflicting_guards"])
         # Scope entry_id narrows materials/counts to functions reachable from the
         # scoped entry (and only operations owned there); hidden/out-of-scope
         # operation ids are rejected instead of silently shown.
@@ -845,10 +952,17 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                     row["gaps"] = []
                 if "alternatives" in parts:
                     row["alternatives"] = []
+                cons = _provider_consumers(snapshot.get("storage_evidence") or {}, iid)
+                if cons:
+                    row["provider_consumers"] = cons
                 rows.append(row)
                 continue
             ent = ents[iid]
             u = prep_usage.get(iid)
+            if scope.get("entry_id") and isinstance(u, dict) and u.get("subject_kind") == "field":
+                scope_ent = ents.get(scope["entry_id"]) or {}
+                u = _scoped_usage_for_entry(u, str(scope["entry_id"]),
+                                            str(scope_ent.get("name") or ""))
             checks = [c for c in prep_checks if c.get("subject_id") == iid]
             packet = packets.get(iid)
             span_line = int((ent.get("span") or {}).get("start_line") or ent.get("line") or 0)
@@ -906,6 +1020,12 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                         pass
                 if not se_entries:
                     se_entries = list((u or {}).get("storage_evidence") or [])
+                if guard_req:
+                    se_entries = _filter_storage_entries(se_entries, guard_req)
+                    if not se_entries:
+                        return _err(snapshot, "invalid_query",
+                                    "指定 guard 与主体证据无相容分支", req,
+                                    applied=applied, gaps=["guards_incompatible"])
                 # Only this field's branches when inspecting a field; a function
                 # can expose its per-field entries as separate records.
                 if se_entries:
@@ -936,5 +1056,7 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                 out["storage_evidence"] = row0.get("storage_evidence")
             if parts & {"context", "support", "effects", "gaps"} and row0.get("packet") is not None:
                 out["packet"] = row0.get("packet")
+            if row0.get("provider_consumers"):
+                out["provider_consumers"] = row0.get("provider_consumers")
         return out
     return _err(snapshot, "unsupported", "操作 %s 尚未实现" % op, req)

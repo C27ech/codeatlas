@@ -190,3 +190,13 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **只读查询约束（B4）**：执行器严格校验请求快照=发布快照，HTTP 不存在版本直接 `unresolved_id` 无当前回退；`walk` 的 `READS/in` 按范围和 owner 正确返回读取操作、`out` 返回字段，开放 CALLS 出向不报 closed 并给 gaps/candidates；`guard_ids/entry_id` 等 scope 缺项先拒绝；分页游标绑定权限/快照/规范化 op+args+scope+limit，换查询前缀或权限被拒；`inspect` 支持 limit/cursor 和 parts 投影，definition-only 不再携带 usage/checks/packet/storage_evidence，冷读仍返回已发布的完整 usage/checks/packet 且零重算。
 - **自动预处理覆盖、真实批次与多路径（B3/B1）**：移除 120 函数截断，所有函数生成 C01/C03/C05/C07 及函数 packets/usage/impact_base，值/状态/存储实体均生成检查；`workload.py` 实测 1108 函数/1108 有检查与包/6936 条检查（均标 partial 缺口）；`known_chains` 保留 `alpha→via→fetch` 与 `beta→via→fetch`；默认不自动发布唯一性 `only`，通过 `check_requirements` 显式注册并由新增读取反驳；未知调用进入 C03 缺口、C07/impact_base `unknown_frontier`，写操作进入 `write_anchors`；C 前端能力可用/已执行；组装值版本均纳入检查。预处理批处理按主体真实求值（两次 limit=1 不再全量 `derive_checks`），累计前缀 1/2、最终等于全量；`batch_offset` 超界显式 ValueError；配置选中被排除目录输入进入 `selected` 清单。
 - **未完成**：T29/T31 全量真实前端（T31 真实生命周期/布局事件）仍 partial；B5 行为 `match/impact/diff`、变更保护 E/K、B6–B8、查询 UI 接线、外部大样本/真实成本实验仍未实现或未运行；`C01–C07` 覆盖保持 `partial` 与缺口，不宣称全范围闭合。
+
+## 16. context-37bbe1d 执行上下文身份修复（56/56、72/72、18/18）
+
+独立复审 `docs/review/context-37bbe1d/` 针对 `37bbe1d` 的 56 项上下文/续批判定原 21 通过、72 项等价改写原 56 精确（16 矛盾）、18 项发布变异原 5 通过。本轮修复后：**`review.py --check` 56/56；`accessors.py --check` 72/72 exact；`validator.py --check` 18/18；`http_probe.py` 4/4 correct（0 模型调用）**；旧 `preprocess-a983770` 64/64 与 21/21 保持；新增 `tests/test_context_audit.py` 8 项后自动化测试 **417/417**；分析版本 `ca-2026.12.13`。
+
+- **第一批（跨函数返回、别名条件、共享状态身份）**：helper 内联 trace 的所有读取归属当前分析入口并绑定真实提供写；`storage_evidence` 分支带入口/条件/上下文；`get/relay` 0–2 层 72 等价改写全部独立 oracle 精确，零矛盾；函数返回与条件 claim 一致。状态/读取登记纳入入口+条件+调用者+事件序号并检测碰撞，`one/two` 调同一 setter 分别 11/22 且独立 state，同写 11 也独立；短名假设歧义拒绝、规范 ID 隔离；跨文件同名类型局部未决带诊断不阻断构建；三对象参数撤销无条件数值证明。未知回调屏障、常量、多字段等上轮能力保持。
+- **第二批（统一入口、路径、条件与查询范围）**：`walk` 全边按关系 scope 入口过滤，`reads/in` 与 `inspect` 事件在各入口恰一次；CALLS/out 返回被调函数；`path_edges` 校验视图/连续链拒绝断开；scope 类型严格、guard 过滤与互斥拒绝；写操作反查 `provider_consumers`；汇编 FLOWS_TO 作用域与全局一致；同名入口短名歧义拒绝；HTTP 与库层同口径。
+- **第三批（推导感知发布校验）**：发布必须带 storage block；校验真实写操作值/分支/状态/读取副本，协调改全部副本仍被真实操作拒绝；实体结果/claim 值/条件 guard 与 `branch_results` 对齐；packet 主体完整性/防跨主体交换/缺包；impact_base 对照真实调用/写/claim/前沿；owner_by_op、event_refs、known_chains 由真实图与 trace 重算；13 类既有漏检现全部拒绝，正常候选与旧 current 保持。
+- **第四批（恢复、失效、路径预算）**：`prep-resume-1` 游标跨进程携带已完成检查；4 函数 16 检查每页 4 项四页完成（4/8/12/16），实际推导合计 16 次、无第五页、末页等于全量；输入变化拒绝旧游标；只读查询不推进。50 调用者路径全保留，超预算显式截断前沿；新增上游/写入使相关 usage 失效，无关函数不误伤。
+- **保留/未做**：T29/T31 仍 partial；B5 `match/impact/diff` 与修改影响结论未发布（只准备了一致性基础）；查询前端未接线；C01–C07 覆盖保持 partial 缺口；未做真实 LLM 成本/读者实验/外部大型汇编样本。

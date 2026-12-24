@@ -197,6 +197,13 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **只读查询约束**：`execute_query` 校验请求快照与实际发布快照完全一致（`snapshot_mismatch`），`POST /api/query` 对不存在版本直接错误而无回退；`scope` 全键先验证（entry_id/guard_ids/view_id/path_edges/build_id）；`walk` 按实际 owner/方向返回邻居与正确 id/source/span，开放 CALLS 出向不会被报 closed；游标同时绑定权限摘要、快照、规范化 op/args/scope/limit；`inspect` 受 scope/权限与 limit/cursor 约束，仅返回请求 `parts` 对应投影与顶层材料。
 - **工作负载实测**（`docs/review/preprocess-a983770/workload.py`）：1108 个函数全部拥有 C01/C03/C05/C07 与 packets/usage/impact_base，6936 条检查（均为已建模范围 partial，不称全工程闭合）；分析版本 `ca-2026.12.12`。新增 `tests/test_preprocess_audit.py` 14 项。
 
+### 10.7 执行上下文身份（context-37bbe1d）
+
+- **统一身份**：静态实体/操作保留源码身份；分析入口（规范函数 ID + guard）贯穿 engine 求值 trace、`storage_evidence` 分支、usage 事件、关系 `scope.entry` 与查询结果。状态登记 `provider_state` 与读取结果 `read_result` 纳入入口/调用者/事件序号，碰撞显式报错；helper 内联读取全部分配到当前入口并逆查真实提供写。跨 helper 的返回值由入口求值结果决定，等价提取 `p.n`/`get(p)`/`relay(p)` 的 72 个程序与独立 oracle 一致；多对象参数与跨文件同名类型保守未决/局部诊断，不发布错误全称数值。
+- **入口作用域查询**：`walk` 对全部边据关系 `scope.entry`（或汇编 `scope.function`）过滤；`CALLS/out` 的 `id/target` 为被调函数；`path_edges` 校验视图与连续链；`inspect` 按 `entry_id/guard_ids` 过滤 usage/证据，互斥 guard 显式拒绝，写操作返回 `provider_consumers`。同名短名歧义入口拒绝。HTTP `/api/query` 与库层同口径。
+- **恢复、预算与失效**：`next_cursor` 自描述 `prep-resume-1` 状态（快照/输入/版本/模板/假设绑定 + 已完成主体检查记录 + 发布前缀数），跨进程逐页只推导未完成主体，末页直接完成；游标输入变化拒绝。usage 链枚举有显式预算和 frontier，`diff_preprocess` 以使用投影指纹使上游/写入依赖失效。
+- **推导感知发布校验**：`validate_preprocess` 对照真实写操作值、`branch_results`、`normal_return` claims/实体结果、`impact_base` 调用与写锚点、`owner_by_op`、`field_traces` 重算事件与调用图重算 known_chains、packet 主体完整性；所有篡改事务前拒绝。分析版本 `ca-2026.12.13`，新增 `tests/test_context_audit.py` 8 项。
+
 ## 11. 验证与已知边界
 
 **验证资产**：
