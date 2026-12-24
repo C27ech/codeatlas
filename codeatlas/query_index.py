@@ -60,6 +60,19 @@ def build_index(snapshot: Dict[str, Any]) -> Dict[str, Any]:
             if tid:
                 call_edges.setdefault(tid, []).append(oid)
                 call_targets.setdefault(oid, []).append(tid)
+    call_ops_by_caller: Dict[str, List[str]] = {}
+    ops_by_entity: Dict[str, List[str]] = {}
+    claims_by_subject: Dict[str, List[str]] = {}
+    for oid, op in operations.items():
+        ent = str(op.get("entity_id") or "")
+        if ent:
+            ops_by_entity.setdefault(ent, []).append(oid)
+            if op.get("kind") == "call":
+                call_ops_by_caller.setdefault(ent, []).append(oid)
+    for cid, cl in claims.items():
+        subj = str(cl.get("subject") or "")
+        if subj:
+            claims_by_subject.setdefault(subj, []).append(cid)
     incoming: Dict[str, List[str]] = {}
     for rtype, table in by_type.items():
         for tgt, rids in table.get("target", {}).items():
@@ -77,6 +90,9 @@ def build_index(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         "field_reads": field_reads,
         "field_writes": field_writes,
         "call_ops_by_target": {k: sorted(set(v)) for k, v in call_edges.items()},
+        "call_ops_by_caller": {k: sorted(set(v)) for k, v in call_ops_by_caller.items()},
+        "ops_by_entity": {k: sorted(set(v)) for k, v in ops_by_entity.items()},
+        "claims_by_subject": {k: sorted(set(v)) for k, v in claims_by_subject.items()},
         "call_targets_by_op": call_targets,
         "incoming_by_target": {k: sorted(set(v)) for k, v in incoming.items()},
         "endpoint_errors": endpoint_errors,

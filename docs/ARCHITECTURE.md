@@ -189,6 +189,14 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **自动预处理**：`preprocess.py` 在 `build_snapshot` 返回前调用 `query_index.py`、`usage.py`、`checklist.py`，发布 `preprocess`（schema `prep-1`）含 `manifest/capabilities/indexes/usage/checks/impact_base/packets/dependencies/frontiers`；C01–C07 随适用于已建模对象自动执行，`internal_requests=0`；`validate_preprocess` 校验支持/证据端点与检查唯一性；`diff_preprocess` 计算源集合失效与反例位置。
 - **只读查询**：`query_api.py` 仅读已发布快照/预处理，实现 `describe/lookup/walk/inspect`、`ca-query-1` 严格校验、约束保持（`constraint_lost`）、权限过滤与游标作用域绑定；`POST /api/query` 接入，`match/impact/diff` 明确 `unsupported`（B5）。新增 `tests/test_v06_inventory_publish.py`（5）与 `tests/test_v06_query_api.py`（11）；交付报告见 [V06_B01_B04.md](V06_B01_B04.md)。分析版本 `ca-2026.12.11`。
 
+### 10.6 preprocess-a983770 可靠性修复（B1–B4）
+
+- **事实/来源一致**：`storage_frontend` 以各别名分支的实际返回结果决定函数返回与 `normal_return` claim；条件返回发布 `strength=conditional/coverage=partial` 且无无条件 `proved/closed` 归一化数值；`storage_evidence` 按 (entry, field) 发布；提供者按 path+calling function+line+col 定位内联写；未知调用屏障撤销当前 provider（保留 historical/partial/gaps）；`states/read_results` 为独立规范登记，`validate_storage_evidence` 校验根、usage、packet 副本以及真实读写操作/字段，拒绝来源交换、状态/读结果缺失、值篡改与失效操作。
+- **发布校验**：`validate_preprocess` 要求 manifest/capabilities/indexes/usage/checks/packets/impact_base/dependencies 齐全、摘要与版本匹配、双向关系索引无缺边/悬空、packet 检查引用有效、全部 storage 证据副本与根一致；`Store.save_snapshot` 在事务前拒绝损坏候选并保持 current。
+- **批处理与覆盖**：`run_preprocess` 在非批模式统一推导全部适用主体；在 `prep_batch_limit/prep_cursor` 模式按主体顺序只推导累计所需检查并发布累计前缀，最终切片与全量一致；`batch_offset` 超界显式 `ValueError`；配置选中的排除目录输入进入完整清单；`check_requirements` 可显式注册唯一性条件；C01–C07 记录与函数/值/状态/位置主体覆盖；`known_chains` 枚举上游多路径；开放调用进入 C03/C07 缺项与 `impact_base.unknown_frontier`，写操作进入 `write_anchors`；`C` 能力按实际文件/执行登记。
+- **只读查询约束**：`execute_query` 校验请求快照与实际发布快照完全一致（`snapshot_mismatch`），`POST /api/query` 对不存在版本直接错误而无回退；`scope` 全键先验证（entry_id/guard_ids/view_id/path_edges/build_id）；`walk` 按实际 owner/方向返回邻居与正确 id/source/span，开放 CALLS 出向不会被报 closed；游标同时绑定权限摘要、快照、规范化 op/args/scope/limit；`inspect` 受 scope/权限与 limit/cursor 约束，仅返回请求 `parts` 对应投影与顶层材料。
+- **工作负载实测**（`docs/review/preprocess-a983770/workload.py`）：1108 个函数全部拥有 C01/C03/C05/C07 与 packets/usage/impact_base，6936 条检查（均为已建模范围 partial，不称全工程闭合）；分析版本 `ca-2026.12.12`。新增 `tests/test_preprocess_audit.py` 14 项。
+
 ## 11. 验证与已知边界
 
 **验证资产**：

@@ -128,8 +128,12 @@ class StructuredQueryTests(unittest.TestCase):
         cls.k0 = build_src(K0, "calc.py", "K0")
         cls.k2 = build_src(K2, "calc.py", "K2")
         cls.u1 = build_src(U_BASE, "sample.py", "U1")
-        cls.u1_u4 = build_src(U_BASE + '\ndef extra(r: Record) -> int:\n    return r.amount + 1\n',
-                              "sample.py", "U4")
+        cls.u1_u4 = build_src(
+            U_BASE + '\ndef extra(r: Record) -> int:\n    return r.amount + 1\n',
+            "sample.py", "U4",
+            check_requirements=[{"subject_id": "field:sample.py:Record.amount",
+                                 "observation": "direct_reader_functions",
+                                 "only": ["fn:sample.py:read_amount"]}])
 
     def q(self, snap, request, envelope=None):
         return execute_query(snap, request, envelope)

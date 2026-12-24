@@ -217,6 +217,15 @@ class AppState:
             self.ensure_tasks_for_snapshot(snapshot)
         except Exception:
             traceback.print_exc()
+        # Warm the immutable per-snapshot acceptance cache before replying so
+        # the first UI bootstrap/reload does not pay repeated label-copy cost.
+        # Initial seeding adds the demo observation after this rebuild; that
+        # path warms acceptance in ensure_seed once the observation exists.
+        if not initial:
+            try:
+                self.acceptance_view(sid)
+            except Exception:
+                traceback.print_exc()
         raw, decorated, effective, _ = self._snapshot_side(sid)
         return {"snapshot_id": sid, "snapshot": decorated, "current_snapshot_id": self.store.current_snapshot_id()}
 
@@ -991,10 +1000,17 @@ class AppState:
                     anns.append(self._annotation_view(a, raw))
             tv["annotation"] = anns[0] if anns else None
             tasks_out.append(tv)
+        # The legacy workbench bootstrap only needs the analysis graph and
+        # owner/path views; heavy preprocessing/query/evidence blocks stay in
+        # the published snapshot and are served on demand by /api/query or
+        # snapshot detail endpoints.  This keeps large-project UI reloads fast.
+        ui_snapshot = _safe_copy(decorated)
+        for _heavy in ("preprocess", "storage_evidence", "inventory"):
+            ui_snapshot.pop(_heavy, None)
         return {
             "app": {"name": APP_NAME, "version": __version__,
                     "tagline": "跨语言静态语义分析 · 关系图 · 证据化阅读 · 有界语义传播"},
-            "snapshots": summaries, "current_snapshot_id": current, "snapshot": decorated,
+            "snapshots": summaries, "current_snapshot_id": current, "snapshot": ui_snapshot,
             "annotations": effective if raw else [], "all_annotations": all_views if raw else [],
             "tasks": tasks_out, "llm": llm, "observations": obs, "activity": activity,
             "acceptance": acc,
@@ -1214,10 +1230,19 @@ class Handler(BaseHTTPRequestHandler):
             req = body.get("request") if isinstance(body, dict) and isinstance(body.get("request"), dict) else body
             envelope = body.get("envelope") if isinstance(body, dict) and isinstance(body.get("envelope"), dict) else None
             sid = req.get("snapshot") if isinstance(req, dict) else None
-            raw = app.store.get_snapshot_raw(sid if isinstance(sid, str) and app.store.get_snapshot_row(sid) else None)
+            # Exact snapshot binding: never fall back to the current snapshot.
+            if not isinstance(sid, str) or app.store.get_snapshot_row(sid) is None:
+                self._json(200, {"snapshot": sid, "status": "error", "error": "unresolved_id",
+                                 "message": "找不到指定快照；未回退到当前版本", "executed": False,
+                                 "rows": [], "candidates": [], "gaps": ["snapshot_not_found"],
+                                 "applied": {}, "unapplied": {},
+                                 "coverage": {"indexed": False, "closed": False},
+                                 "page": {"complete": False, "cursor": None}})
+                return
+            raw = app.store.get_snapshot_raw(sid)
             if raw is None:
                 self._json(200, {"snapshot": sid, "status": "error", "error": "unresolved_id",
-                                 "message": "找不到指定快照", "executed": False})
+                                 "message": "找不到指定快照", "executed": False, "rows": []})
                 return
             self._json(200, query_api.execute_query(raw, req, envelope))
         else:

@@ -180,13 +180,22 @@ class InventoryAndRecoveryTests(unittest.TestCase):
         self.assertEqual(u3u["candidate_call_sites"], ["29:9"])
         self.assertFalse(u3u["call_coverage_closed"])
         self.assertEqual(u3u["counters"]["read_entries"], 3)
-        u4 = build_u(U4_APPEND, snapshot_id="U4")
+        # Default checks publish only the observed reader set; uniqueness is an
+        # explicit hypothesis registered in a build context (not auto-assumed).
+        default_u4 = build_u(U4_APPEND, snapshot_id="U4-default")
+        self.assertFalse(any(c.get("observation") == "direct_reader_functions"
+                             and "only" in (c.get("requirement") or {})
+                             for c in default_u4["preprocess"]["checks"]))
+        req = [{"subject_id": "field:sample.py:Record.amount",
+                "observation": "direct_reader_functions",
+                "only": ["fn:sample.py:read_amount"]}]
         u1 = build_u("", snapshot_id="U1")
+        u4 = build_u(U4_APPEND, snapshot_id="U4", check_requirements=req)
+        self.assertTrue(any(c.get("observation") == "direct_reader_functions"
+                            and c.get("finding") == "counterexample" for c in u4["preprocess"]["checks"]))
         diff_in = preprocess.diff_preprocess(u1["preprocess"], u4["preprocess"], new_snapshot=u4)
         self.assertTrue(diff_in["source_set_invalidated"])
         self.assertEqual(diff_in["counterexample_line"], 28)
-        self.assertTrue(any(c.get("observation") == "direct_reader_functions"
-                            and c.get("finding") == "counterexample" for c in u4["preprocess"]["checks"]))
         diff_out = preprocess.diff_preprocess(u4["preprocess"], u1["preprocess"], new_snapshot=u1)
         self.assertTrue(diff_out["source_set_invalidated"])
         self.assertFalse(any(c.get("finding") == "counterexample" for c in u1["preprocess"]["checks"]))

@@ -181,3 +181,12 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **B3**：`pipeline.build_snapshot` 在返回前自动执行 `preprocess`（索引、U1–U6 全匹配使用投影、C01–C07 固定检查、包/影响基础/依赖前沿、验证）；零查询构建后禁用求值/预处理/构建入口，首次 `inspect` 仍返回同一材料；U1→U4 源集合失效与反例位置 28；批注与业务候选不改写程序事实。
 - **B4**：`query_api` 与 `POST /api/query` 实现严格 `ca-query-1` 的 `describe/lookup/walk/inspect`、Q01–Q06/Q11–Q12/Q14–Q20、`constraint_lost` 锁定保持、`unresolved_id`、权限裁剪与游标作用域绑定；`match/impact/diff` 明示留给 B5。
 - **未完成（不计通过）**：B2 的 T31 真实事件与 T29 全量前端；B5（`match/impact/diff`、K0–K2、E01–E08、V13–V14）；B6–B8；新查询页面接入；外部不可变分区文件与大工程资源实测。
+
+## 15. preprocess-a983770 复审修复（B1–B4 可靠性；64/64、21/21）
+
+独立复审 `docs/review/preprocess-a983770/`（本地、未提交）针对 `a983770` 的 64 项功能检查原 27 通过 / 37 未达预期；21 项发布变异检查原 6 通过。本轮修复后：**`review.py --check` 64/64 通过；`validator.py --check` 21/21 符合预期**；新增 `tests/test_preprocess_audit.py` 14 项后自动化测试 **409/409 通过**；原 alias-lifetime/byte-origin/storage/temporal/vg-1/ownership 审计与 recheck 保留；分析版本 `ca-2026.12.12`。
+
+- **返回/状态/提供者/来源一致（B2）**：函数返回只取各别名分支实际返回结果，字段读取不再覆盖 `return 77` 等出口；直接读、额外读、表达式、同值、混合未知入口均按分支结果给条件式/未知表达式；条件出口删除无条件 `proved/closed normal_return` claim，改为条件 claim/guard/assumption。提供写按 path/caller/line/col 绑定（内联 `change` 指向真实 L8 写，a/b 同名函数分别指向各自文件）。未知回调/未知调用位于写与读取之间时撤销当前 provider，保留 `historical_provider`、`coverage=partial` 与 gaps。证据按 `(entry, field)` 拆分；等值不同来源保留各自 provider/state；`states/read_results` 规范登记与根/usage/packet 副本校验拒绝 19 种篡改（缺失块/端点、跨文件提供者、读取当写入、缺失状态/读结果、值篡改、等值来源交换、摘要错误、索引缺反向边、悬空 packet 检查等），失败候选不发布且旧 current 保持。
+- **只读查询约束（B4）**：执行器严格校验请求快照=发布快照，HTTP 不存在版本直接 `unresolved_id` 无当前回退；`walk` 的 `READS/in` 按范围和 owner 正确返回读取操作、`out` 返回字段，开放 CALLS 出向不报 closed 并给 gaps/candidates；`guard_ids/entry_id` 等 scope 缺项先拒绝；分页游标绑定权限/快照/规范化 op+args+scope+limit，换查询前缀或权限被拒；`inspect` 支持 limit/cursor 和 parts 投影，definition-only 不再携带 usage/checks/packet/storage_evidence，冷读仍返回已发布的完整 usage/checks/packet 且零重算。
+- **自动预处理覆盖、真实批次与多路径（B3/B1）**：移除 120 函数截断，所有函数生成 C01/C03/C05/C07 及函数 packets/usage/impact_base，值/状态/存储实体均生成检查；`workload.py` 实测 1108 函数/1108 有检查与包/6936 条检查（均标 partial 缺口）；`known_chains` 保留 `alpha→via→fetch` 与 `beta→via→fetch`；默认不自动发布唯一性 `only`，通过 `check_requirements` 显式注册并由新增读取反驳；未知调用进入 C03 缺口、C07/impact_base `unknown_frontier`，写操作进入 `write_anchors`；C 前端能力可用/已执行；组装值版本均纳入检查。预处理批处理按主体真实求值（两次 limit=1 不再全量 `derive_checks`），累计前缀 1/2、最终等于全量；`batch_offset` 超界显式 ValueError；配置选中被排除目录输入进入 `selected` 清单。
+- **未完成**：T29/T31 全量真实前端（T31 真实生命周期/布局事件）仍 partial；B5 行为 `match/impact/diff`、变更保护 E/K、B6–B8、查询 UI 接线、外部大样本/真实成本实验仍未实现或未运行；`C01–C07` 覆盖保持 `partial` 与缺口，不宣称全范围闭合。

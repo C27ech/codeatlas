@@ -18,12 +18,30 @@ def _fn_name(snapshot: Dict[str, Any], fid: Optional[str]) -> str:
 
 def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: str) -> Dict[str, Any]:
     entities = {str(e.get("id")): e for e in snapshot.get("entities") or [] if isinstance(e, dict)}
-    operations = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
-    rels = {str(r.get("id")): r for r in snapshot.get("relations") or [] if isinstance(r, dict)}
     subject = entities.get(subject_id)
     if subject is None:
         return {"subject": subject_id, "found": False, "error": "unresolved_id"}
+    if subject.get("kind") not in ("field", "function"):
+        rel_ids = []
+        for _rtype, table in (index.get("relations_by_type") or {}).items():
+            if not isinstance(table, dict):
+                continue
+            for side, key in (("source", subject_id), ("target", subject_id)):
+                rel_ids.extend((table.get(side) or {}).get(key, []))
+        rel_ids = sorted(set(rel_ids))
+        claim_ids = list(index.get("claims_by_subject", {}).get(subject_id, []))
+        return {
+            "subject": subject_id, "subject_kind": subject.get("kind"),
+            "relation_refs": rel_ids,
+            "incoming_call_ops": [], "outgoing_call_ops": [], "callee_refs": [],
+            "claim_refs": claim_ids,
+            "counters": {"relations": len(rel_ids), "claims": len(claim_ids)},
+            "unresolved": {}, "frontiers": [],
+            "raw_projection": {"proved_call_sites": [], "candidate_call_sites": []},
+        }
     if subject.get("kind") == "field":
+        operations = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
+        rels = {str(r.get("id")): r for r in snapshot.get("relations") or [] if isinstance(r, dict)}
         read_ops = list(index.get("field_reads", {}).get(subject_id, []))
         write_ops = list(index.get("field_writes", {}).get(subject_id, []))
         traces = snapshot.get("field_traces") or {}
@@ -64,20 +82,33 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
                     rev_callers[tid].append(owner)
         direct_caller_ids = sorted({c for rid in reader_ids for c in rev_callers.get(rid, [])})
         # Enumerate simple chains from upstream roots to reader functions (bounded).
-        def _chain_from(fn: str, seen: tuple = ()) -> List[str]:
+        def _all_upstream_chains(fn: str, seen: tuple = (), cap: int = 48) -> List[List[str]]:
+            # Enumerate every bounded simple upstream path (root ... -> fn), not
+            # just the first caller.  Back-edges stay as separate paths bounded
+            # by the visited set.
             if fn in seen:
-                return [fn]
-            callers = sorted(rev_callers.get(fn, []))
+                return [[fn]]
+            callers = [c for c in sorted(rev_callers.get(fn, [])) if c not in seen]
             if not callers:
-                return [fn]
-            return [fn] + _chain_from(callers[0], seen + (fn,))
+                return [[fn]]
+            out: List[List[str]] = []
+            for c in callers:
+                for up in _all_upstream_chains(c, seen + (fn,), cap):
+                    out.append(up + [fn])
+                    if len(out) >= cap:
+                        return out
+            return out
         known_chains = []
         for rid in reader_ids:
-            for c in sorted(rev_callers.get(rid, [])):
-                ch = list(reversed(_chain_from(c))) + [rid]
-                if ch not in known_chains and len(ch) > 1:
+            for ch in _all_upstream_chains(rid, ()):
+                if len(ch) > 1 and ch not in known_chains:
                     known_chains.append(ch)
-        longest_chain = max(known_chains, key=len) if known_chains else []
+                if len(known_chains) >= 256:
+                    break
+            if len(known_chains) >= 256:
+                break
+        known_chains.sort(key=lambda ch: (-len(ch), ch))
+        longest_chain = known_chains[0] if known_chains else []
         # Call sites to direct reader functions, separated by evidence strength.
         proved_sites: List[str] = []
         candidate_sites: List[str] = []
@@ -173,24 +204,20 @@ def collect_usage(index: Dict[str, Any], snapshot: Dict[str, Any], subject_id: s
                 pass
         usage["storage_evidence"] = field_entries
         return usage
-    # Function / other subjects: summarize calls, accesses and behavior claims.
+    # Function subject.
     fn_id = subject_id
     callers = list(index.get("call_ops_by_target", {}).get(fn_id, []))
-    callees = list(index.get("call_targets_by_op", {}).get(fn_id, []))
-    outgoing: List[str] = []
-    for oid, op in operations.items():
-        if op.get("entity_id") == fn_id and op.get("kind") == "call":
-            outgoing.append(oid)
+    outgoing = list(index.get("call_ops_by_caller", {}).get(fn_id, []))
     incoming_calls = sorted(set(callers))
-    claims = [c for c in snapshot.get("claims") or [] if c.get("subject") == fn_id]
+    claim_ids = list(index.get("claims_by_subject", {}).get(fn_id, []))
     return {
         "subject": subject_id, "subject_kind": subject.get("kind"),
         "incoming_call_ops": incoming_calls,
         "outgoing_call_ops": sorted(outgoing),
         "callee_refs": sorted(set(t for oid in outgoing for t in (index.get("call_targets_by_op", {}).get(oid) or []))),
-        "claim_refs": [c.get("id") for c in claims],
+        "claim_refs": claim_ids,
         "counters": {"incoming_call_ops": len(incoming_calls), "outgoing_call_ops": len(outgoing),
-                     "claims": len(claims)},
+                     "claims": len(claim_ids)},
         "unresolved": {}, "frontiers": [],
         "raw_projection": {"proved_call_sites": [], "candidate_call_sites": []},
     }

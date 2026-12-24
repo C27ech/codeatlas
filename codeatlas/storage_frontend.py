@@ -1,10 +1,12 @@
 """Real Python-frontend storage evidence for ordinary integer object fields.
 
-This adapter drives the existing Python evaluator on real source anchors, once
-per alias condition, and publishes conditional values and their actual write
-providers.  It never invents a default field value: read-only entry state stays
-symbolic/unknown.  Frontend evidence is additive (`storage_evidence`) so older
-snapshots remain readable without it.
+Drives the existing evaluator once per alias condition and publishes:
+- conditional return statements grounded in actual branch return results;
+- per-field read observations with actual provider write operations/states;
+- canonical state/read registries used by publication validation.
+
+Older snapshots without the additive block remain readable.  No default field
+value is invented for an uninitialised read.
 """
 from __future__ import annotations
 
@@ -13,22 +15,28 @@ from typing import Any, Dict, List, Optional, Tuple
 from .engine import analyze_entry, OBJ
 
 
-def _first_field_id(result: Dict[str, Any]) -> Optional[str]:
-    for rec in result.get("reads") or []:
-        if rec.get("field_entity"):
-            return str(rec["field_entity"])
-    for rec in result.get("writes") or []:
-        if rec.get("field_entity"):
-            return str(rec["field_entity"])
-    return None
+def _field_id(path: str, owner: Optional[str], field: Optional[str]) -> Optional[str]:
+    if not owner or not field:
+        return None
+    return "field:%s:%s.%s" % (path, owner, field)
 
 
-def _op_for(snapshot: Dict[str, Any], function: str, line: int, col: int, kind: str) -> Optional[str]:
+def _op_for(snapshot: Dict[str, Any], path: str, function: str, line: Any, col: Any,
+            kind: str) -> Optional[str]:
+    try:
+        ln, cl = int(line), int(col)
+    except (TypeError, ValueError):
+        return None
     for op in snapshot.get("operations") or []:
         if (op.get("kind") == kind and op.get("function") == function
-                and op.get("line") == line and op.get("col") == col):
+                and op.get("path") == path and op.get("line") == ln and op.get("col") == cl):
             return str(op.get("id"))
-    return None
+    # Fall back to matching path/function/line/kind only if unique (requested col
+    # is not present in older synthetic operations).
+    cands = [str(op.get("id")) for op in snapshot.get("operations") or []
+             if op.get("kind") == kind and op.get("function") == function
+             and op.get("path") == path and op.get("line") == ln]
+    return cands[0] if len(cands) == 1 else None
 
 
 def _num_or_text(text: Any) -> Any:
@@ -43,92 +51,184 @@ def _num_or_text(text: Any) -> Any:
         return raw
 
 
+def _is_plain_number(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _extract_branches(snapshot: Dict[str, Any], fn_name: str, path: str,
-                      result: Dict[str, Any], guard: str) -> List[Dict[str, Any]]:
+                      result: Dict[str, Any], guard: str,
+                      multi: bool) -> Dict[str, List[Dict[str, Any]]]:
+    """Return field_id -> branches for this evaluation run."""
     trace = result.get("field_trace") or []
     reads_meta = [r for r in result.get("reads") or [] if r.get("caller") == fn_name]
-    writes_meta = [r for r in result.get("writes") or [] if r.get("caller") == fn_name]
     if not trace:
-        return []
+        return {}
     reads = [(i, e) for i, e in enumerate(trace) if e.get("kind") == "read" and e.get("caller") == fn_name]
-    writes = [(i, e) for i, e in enumerate(trace) if e.get("kind") == "write" and e.get("caller") == fn_name]
     if not reads:
-        return []
-    # Evidence for every source read in this branch; the last read is the
-    # return/exit observation used by the branch summary when it is the final read.
-    out: List[Dict[str, Any]] = []
+        return {}
+    writes = [(i, e) for i, e in enumerate(trace) if e.get("kind") == "write"]
+    unknowns = [i for i, e in enumerate(trace) if e.get("kind") == "unknown"]
+    by_field: Dict[str, List[Dict[str, Any]]] = {}
     for ridx, rv in reads:
-        loc = rv.get("location")
-        prev = [(wi, wv) for wi, wv in writes if wi < ridx and wv.get("location") == loc]
-        rmeta = next((m for m in reads_meta if m.get("line") == rv.get("line")
-                      and m.get("col") == rv.get("col") and m.get("loc_key", loc) == loc), None)
-        returned = rmeta.get("returned_value") if rmeta else rv.get("value")
-        storage = rmeta.get("storage_value") if rmeta else None
+        loc = str(rv.get("location") or "")
+        ev_path = str(rv.get("path") or path)
+        line, col = rv.get("line"), rv.get("col")
+        rmeta = next((m for m in reads_meta if m.get("line") == line and m.get("col") == col
+                      and m.get("loc_key", loc) == loc), None)
+        field_id = ((rmeta or {}).get("field_entity")
+                    or _field_id(path, rv.get("owner_type"), rv.get("field")))
+        if not field_id:
+            continue
+        returned = (rmeta or {}).get("returned_value", rv.get("value"))
+        storage = (rmeta or {}).get("storage_value")
+        read_op = _op_for(snapshot, ev_path, fn_name, line, col, "read")
+        read_seq = rv.get("read_seq")
+        read_token = "value:%s:%s:%s:read:%s:%s:%s" % (
+            path, fn_name, guard if multi else "single", read_seq, line, col)
+        prev = [(wi, wv) for wi, wv in writes if wi < ridx and str(wv.get("location")) == loc]
         provider = prev[-1][1] if prev else None
-        provider_line = provider.get("line") if provider else None
-        provider_col = provider.get("col") if provider else None
-        provider_op = (_op_for(snapshot, fn_name, int(provider_line), int(provider_col or 1), "write")
-                       if provider else None)
-        read_op = _op_for(snapshot, fn_name, int(rv.get("line")), int(rv.get("col") or 1), "read")
-        if provider is not None:
-            # The branch value is the actual content written by the provider
-            # (the read result identity above remains its own fresh version).
-            value = _num_or_text(provider.get("value"))
+        provider_idx = prev[-1][0] if prev else None
+        barrier_after = (provider_idx is not None
+                         and any(uk > provider_idx for uk in unknowns if uk < ridx))
+        no_provider_unknown = provider is None and any(uk < ridx for uk in unknowns)
+        if provider is not None and not barrier_after:
+            p_path = str(provider.get("path") or ev_path)
+            p_caller = str(provider.get("caller") or fn_name)
+            provider_op = _op_for(snapshot, p_path, p_caller, provider.get("line"),
+                                  provider.get("col"), "write")
+            p_value = _num_or_text(provider.get("value"))
+            state_token = "state:%s:%s:%s:%s:%s" % (
+                path, guard if multi else "single", provider_idx, p_caller, loc)
             branch = {
                 "guard": guard, "condition": guard,
-                "value": value,
-                "provider_line": provider_line,
-                "provider_col": provider_col,
+                "value": p_value,
+                "provider_line": provider.get("line"),
+                "provider_col": provider.get("col"),
                 "provider_op": provider_op,
-                "provider_event": {"entry_id": result.get("entry_id") or "fn:%s:%s" % (path, fn_name),
-                                   "event_seq": prev[-1][0], "line": provider_line,
-                                   "location": loc, "object_id": provider.get("object_id"),
-                                   "value": _num_or_text(provider.get("value")),
-                                   "post_write_version": provider.get("post_write_version")},
-                "provider_state": "state:%s:%s:%s" % (path, fn_name, prev[-1][0]),
-                "read_line": rv.get("line"), "read_col": rv.get("col"),
+                "provider_event": {
+                    "entry_id": "fn:%s:%s" % (path, p_caller),
+                    "event_seq": provider_idx,
+                    "line": provider.get("line"), "col": provider.get("col"),
+                    "path": p_path, "location": loc,
+                    "object_id": provider.get("object_id"),
+                    "value": p_value,
+                    "post_write_version": provider.get("post_write_version"),
+                },
+                "provider_state": state_token,
+                "read_line": line, "read_col": col,
                 "read_op": read_op,
-                "read_result": "value:%s:%s:read:%s" % (path, fn_name, rv.get("read_seq")),
+                "read_result": read_token,
                 "read_value": returned,
                 "object_id": rv.get("object_id"), "location": loc,
-                "field_id": rmeta.get("field_entity") if rmeta else None,
+                "field_id": field_id,
                 "storage_value": storage,
+                "return_value": result.get("result"),
                 "entry_id": "fn:%s:%s" % (path, fn_name),
                 "context_id": "ctx:%s:%s:%s" % (path, fn_name, guard),
                 "guard_ids": ["guard:%s:%s" % (path, guard)],
                 "assumption_refs": list(result.get("assumptions") or []),
-                "basis": "pre_store_value" if provider else "symbolic_or_unknown",
-                "coverage": "closed" if provider else "partial",
-                "gaps": [] if provider else ["entry_state_unknown"],
+                "basis": "pre_store_value", "coverage": "closed", "gaps": [],
             }
         else:
+            historical = None
+            if provider is not None:
+                p_path = str(provider.get("path") or ev_path)
+                p_caller = str(provider.get("caller") or fn_name)
+                historical = {
+                    "provider_op": _op_for(snapshot, p_path, p_caller, provider.get("line"),
+                                           provider.get("col"), "write"),
+                    "provider_line": provider.get("line"),
+                    "provider_col": provider.get("col"),
+                    "provider_event_seq": provider_idx,
+                    "value": _num_or_text(provider.get("value")),
+                }
+            gaps = []
+            if provider is not None:
+                gaps.append("unknown_call_may_modify_field")
+            else:
+                gaps.append("entry_state_unknown")
+                if no_provider_unknown:
+                    gaps.append("unknown_call_before_read")
+            branch_guard = guard
+            if not multi and provider is None:
+                branch_guard = "symbolic_or_unknown"
+            elif not multi and barrier_after:
+                branch_guard = "unknown_effect"
             branch = {
-                "guard": "symbolic_or_unknown", "condition": "symbolic_or_unknown",
-                "value": None, "provider_line": None, "provider_col": None, "provider_op": None,
+                "guard": branch_guard, "condition": branch_guard,
+                "value": None,
+                "provider_line": None, "provider_col": None, "provider_op": None,
                 "provider_event": None, "provider_state": None,
-                "read_line": rv.get("line"), "read_col": rv.get("col"), "read_op": read_op,
-                "read_result": "value:%s:%s:read:%s" % (path, fn_name, rv.get("read_seq")),
-                "read_value": returned, "object_id": rv.get("object_id"), "location": loc,
-                "field_id": rmeta.get("field_entity") if rmeta else None,
-                "storage_value": storage, "entry": "symbolic_or_unknown",
+                "historical_provider": historical,
+                "read_line": line, "read_col": col, "read_op": read_op,
+                "read_result": read_token, "read_value": returned,
+                "object_id": rv.get("object_id"), "location": loc,
+                "field_id": field_id,
+                "storage_value": None,
+                "return_value": result.get("result"),
+                "entry": "symbolic_or_unknown",
                 "entry_id": "fn:%s:%s" % (path, fn_name),
-                "context_id": "ctx:%s:%s:entry" % (path, fn_name),
-                "guard_ids": [], "assumption_refs": list(result.get("assumptions") or []),
-                "basis": "entry_symbolic", "coverage": "partial",
-                "gaps": ["entry_state_unknown", "no_field_contract"],
+                "context_id": "ctx:%s:%s:%s" % (path, fn_name, branch_guard),
+                "guard_ids": (["guard:%s:%s" % (path, branch_guard)] if branch_guard not in ("symbolic_or_unknown", "unknown_effect") else []),
+                "assumption_refs": list(result.get("assumptions") or []),
+                "basis": ("captured_read" if provider is not None else "entry_symbolic"),
+                "coverage": "partial", "gaps": gaps,
             }
-        out.append(branch)
-    return out
+        by_field.setdefault(str(field_id), []).append(branch)
+    return by_field
+
+
+def _conditional_claims(snapshot: Dict[str, Any], fn_id: str, fn_name: str, path: str,
+                        pair: Tuple[str, str], same_r: Any, distinct_r: Any,
+                        assumption: Optional[Dict[str, Any]] = None) -> None:
+    claims = snapshot.setdefault("claims", [])
+    old = [c for c in claims if c.get("subject") == fn_id and c.get("predicate") == "normal_return"]
+    template = old[0] if old else None
+    claims[:] = [c for c in claims if not (c.get("subject") == fn_id and c.get("predicate") == "normal_return")]
+    entries = []
+    if assumption is not None:
+        entries = [("assumed", assumption.get("assumption") or "assumption",
+                    same_r if assumption.get("assumption") == "same_object" else distinct_r,
+                    [assumption])]
+    else:
+        entries = [("same_object", "same_object", same_r,
+                    [{"entry_id": "fn:%s:%s" % (path, fn_name), "assumption": "same_object",
+                      "params": list(pair), "scope": {"snapshot": snapshot.get("id"), "path": path}}]),
+                   ("distinct_objects", "distinct_objects", distinct_r,
+                    [{"entry_id": "fn:%s:%s" % (path, fn_name), "assumption": "distinct_objects",
+                      "params": list(pair), "scope": {"snapshot": snapshot.get("id"), "path": path}}])]
+    for tag, guard, value, assumptions in entries:
+        base = dict(template or {})
+        cid = "claim:normal:%s:%s:%s" % (fn_id, guard, tag)
+        base.update({
+            "id": cid, "subject": fn_id, "subject_type": "function",
+            "predicate": "normal_return", "predicate_label": "条件正常返回值",
+            "value": value, "summary": "条件返回 %s（%s；仅在具备对应别名/假设条件时成立）" % (value, guard),
+            "strength": "conditional", "strength_label": "条件成立", "quantifier": "all",
+            "coverage": "partial", "lifecycle": "active",
+            "guard_ids": ["guard:%s:%s" % (path, guard)],
+            "scope": {"entry": fn_name, "guard_ids": ["guard:%s:%s" % (path, guard)],
+                      "alias_condition": guard},
+            "observables": ["normal_return"], "basis": "rule",
+            "assumptions": ["alias(%s,%s) == %s" % (pair[0], pair[1], guard)],
+            "unknowns": [], "assertions": [], "counterexamples": [],
+        })
+        if not base.get("evidence"):
+            base["evidence"] = [{"kind": "rule", "ref": "storage-evaluator-1",
+                                 "label": "逐别名分支求值返回结果"}]
+        claims.append(base)
 
 
 def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[str, Any]],
                            alias_assumptions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Evaluate real Python entries under alias conditions and publish branch/provenance evidence."""
+    """Evaluate real Python entries under alias conditions and publish consistent branch evidence."""
     alias_assumptions = alias_assumptions or {}
     entries: List[Dict[str, Any]] = []
     by_entry: Dict[str, List[int]] = {}
     by_field: Dict[str, List[int]] = {}
     assumptions_used: List[Dict[str, Any]] = []
+    states: Dict[str, Dict[str, Any]] = {}
+    read_results: Dict[str, Dict[str, Any]] = {}
     fn_entities = {e.get("id"): e for e in snapshot.get("entities") or []
                    if e.get("kind") == "function"}
     for sp in source_programs:
@@ -141,13 +241,9 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
             if not obj_params:
                 continue
             fn_id = "fn:%s:%s" % (path, name)
-            # Only ordinary declared object fields; methods/unknown signatures stay out.
             field_types = [p.type_name for p in obj_params if p.type_name]
             if not field_types:
                 continue
-            # Determine branch scenarios: two same-typed object params are
-            # treated as an unresolved alias pair (both branches), unless an
-            # explicit per-entry assumption was supplied.
             pair = None
             if len(obj_params) == 2 and obj_params[0].type_name == obj_params[1].type_name:
                 pair = (obj_params[0].name, obj_params[1].name)
@@ -156,80 +252,252 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
                 if key in alias_assumptions:
                     explicit = alias_assumptions[key]
                     break
+            runs: List[Tuple[str, Optional[Dict[Any, str]], Optional[Dict[str, Any]]]] = []
             if explicit is not None:
-                # explicit may be "distinct_objects"/"same_object" or dict constraint.
-                if isinstance(explicit, str):
-                    kind = explicit
-                elif isinstance(explicit, dict) and pair:
+                if isinstance(explicit, dict) and pair:
                     kind = explicit.get(",".join(pair), explicit.get(tuple(pair), ""))
                 else:
-                    kind = ""
+                    kind = explicit if isinstance(explicit, str) else ""
+                assume = {"entry_id": fn_id, "assumption": kind,
+                          "params": list(pair or ()),
+                          "scope": {"entry_id": fn_id, "snapshot": snapshot.get("id"), "path": path}}
                 if kind in ("distinct", "distinct_objects", "separate"):
-                    runs = [("distinct_objects", {pair: "distinct"} if pair else None)]
-                    assumption = {"entry_id": fn_id, "assumption": "distinct_objects",
-                                  "params": list(pair or ()), "scope": {"entry_id": fn_id,
-                                  "snapshot": snapshot.get("id"), "path": path}}
-                    assumptions_used.append(assumption)
+                    runs = [("distinct_objects", {pair: "distinct"} if pair else None, assume)]
                 elif kind in ("same", "same_object"):
-                    runs = [("same_object", {pair: "same"} if pair else None)]
-                    assumption = {"entry_id": fn_id, "assumption": "same_object",
-                                  "params": list(pair or ()), "scope": {"entry_id": fn_id,
-                                  "snapshot": snapshot.get("id"), "path": path}}
-                    assumptions_used.append(assumption)
+                    runs = [("same_object", {pair: "same"} if pair else None, assume)]
                 else:
                     runs = []
+                if runs:
+                    assumptions_used.append(assume)
             elif pair:
-                runs = [("same_object", {pair: "same"}), ("distinct_objects", None)]
+                runs = [("same_object", {pair: "same"}, None),
+                        ("distinct_objects", None, None)]
             else:
-                runs = [("same_object", None)]
-            branches: List[Dict[str, Any]] = []
+                runs = [("same_object", None, None)]
+            # Collect per-field branches and per-guard return results.
+            field_branches: Dict[str, List[Dict[str, Any]]] = {}
             branch_results: List[Dict[str, Any]] = []
-            for guard, constraints in runs:
+            assumption_for_entry: Optional[Dict[str, Any]] = None
+            for guard, constraints, assume in runs:
                 try:
                     res = analyze_entry(program, name, alias_constraints=constraints)
                 except Exception:
                     continue
-                bs = _extract_branches(snapshot, name, path, res, guard)
-                if not bs:
-                    continue
-                branches.extend(bs)
+                if assume is not None:
+                    assumption_for_entry = assume
                 branch_results.append({"guard": guard, "result": res.get("result"),
                                        "status": res.get("status"),
                                        "assumptions": list(res.get("assumptions") or [])})
-            if not branches:
+                grouped = _extract_branches(snapshot, name, path, res, guard, bool(pair))
+                for fid, bs in grouped.items():
+                    field_branches.setdefault(fid, []).extend(bs)
+            if not field_branches:
                 continue
-            field_id = next((b.get("field_id") for b in branches if b.get("field_id")), None)
-            entry = {
-                "entry_id": fn_id, "function": name, "path": path,
-                "field_id": field_id, "params": [p.name for p in fn.params],
-                "object_params": [{"name": p.name, "type": p.type_name} for p in obj_params],
-                "branches": branches,
-                "branch_results": branch_results,
-                "assumptions": [a for a in assumptions_used if a.get("entry_id") == fn_id],
-                "rule": "storage-evaluator-1",
-            }
-            idx = len(entries)
-            entries.append(entry)
-            by_entry.setdefault(fn_id, []).append(idx)
-            if field_id:
-                by_field.setdefault(field_id, []).append(idx)
-            # Publish conditional return only when two branches differ in value;
-            # equal values keep a single value while branch providers remain split.
-            vals = [b.get("value") for b in branches if b.get("value") is not None]
-            if pair and len(runs) > 1 and vals:
-                if len({repr(v) for v in vals}) > 1:
-                    expr = "if(alias(%s,%s), %s, %s)" % (pair[0], pair[1], vals[0], vals[1])
-                    ent = fn_entities.get(fn_id)
-                    if ent is not None:
-                        ent["result"] = expr
+            # Register canonical state/read definitions (independent of copies).
+            for fid, bs in field_branches.items():
+                for b in bs:
+                    if b.get("provider_state"):
+                        states[b["provider_state"]] = {
+                            "entry_id": b["entry_id"], "guard": b["guard"],
+                            "location": b.get("location"), "field_id": fid,
+                            "provider_op": b.get("provider_op"),
+                            "provider_line": b.get("provider_line"),
+                            "provider_col": b.get("provider_col"),
+                            "provider_event": b.get("provider_event"),
+                            "value": b.get("value"),
+                        }
+                    if b.get("read_result"):
+                        read_results[b["read_result"]] = {
+                            "entry_id": b["entry_id"], "guard": b["guard"],
+                            "field_id": fid, "read_op": b.get("read_op"),
+                            "read_line": b.get("read_line"), "read_col": b.get("read_col"),
+                            "location": b.get("location"),
+                            "provider_state": b.get("provider_state"),
+                            "value": b.get("value"),
+                        }
+            # One entry per (function, field) so a multi-field function never
+            # hangs another field's evidence under the first field.
+            for fid, bs in sorted(field_branches.items()):
+                entry = {
+                    "entry_id": fn_id, "function": name, "path": path,
+                    "field_id": fid, "params": [p.name for p in fn.params],
+                    "object_params": [{"name": p.name, "type": p.type_name} for p in obj_params],
+                    "branches": bs,
+                    "branch_results": branch_results,
+                    "assumptions": [a for a in assumptions_used if a.get("entry_id") == fn_id],
+                    "rule": "storage-evaluator-1",
+                }
+                idx = len(entries)
+                entries.append(entry)
+                by_entry.setdefault(fn_id, []).append(idx)
+                by_field.setdefault(fid, []).append(idx)
+            # Entity result/claims are governed by actual branch RETURN values,
+            # never by the list of intermediate field reads.
+            ent = fn_entities.get(fn_id)
+            if ent is not None and pair and branch_results:
+                by_guard = {b["guard"]: b.get("result") for b in branch_results}
+                same_r = by_guard.get("same_object")
+                distinct_r = by_guard.get("distinct_objects")
+                if assumption_for_entry is not None:
+                    kind = assumption_for_entry.get("assumption")
+                    chosen = same_r if kind == "same_object" else distinct_r
+                    if chosen is not None:
+                        ent["result"] = chosen
+                        ent["status"] = "conditional"
+                        ent["summary"] = "在显式别名假设 %s 下返回 %s；默认视图不采用该假设。" % (kind, chosen)
+                        ent["condition"] = "alias(%s,%s) == %s" % (pair[0], pair[1], kind)
+                        _conditional_claims(snapshot, fn_id, name, path, pair,
+                                            same_r if same_r is not None else chosen,
+                                            distinct_r if distinct_r is not None else chosen,
+                                            assumption=assumption_for_entry)
+                elif same_r is not None and distinct_r is not None and same_r == distinct_r:
+                    ent["result"] = same_r
+                    ent.pop("condition", None)
+                else:
+                    if same_r is not None or distinct_r is not None:
+                        ent["result"] = "if(alias(%s,%s),%s,%s)" % (
+                            pair[0], pair[1], same_r, distinct_r)
                         ent["status"] = "conditional"
                         ent["condition"] = "alias(%s,%s)" % pair
-                    entry["conditional_result"] = expr
-                else:
-                    ent = fn_entities.get(fn_id)
-                    if ent is not None:
-                        ent["result"] = str(vals[0])
+                        ent["summary"] = (
+                            "条件返回 if(alias(%s,%s), %s, %s)；同址与分离假设下结果不同或含未知入口值，"
+                            "无别名前提时不能发布为无条件单一数值。" % (pair[0], pair[1], same_r, distinct_r))
+                        _conditional_claims(snapshot, fn_id, name, path, pair, same_r, distinct_r)
+            elif ent is not None and pair and not branch_results:
+                pass
     return {"schema": "storage-evidence-1", "status": "recorded",
             "entries": entries, "by_entry": by_entry, "by_field": by_field,
             "assumptions": assumptions_used,
-            "note": "真实 Python 入口逐别名分支求值；provider 指向实际写操作/写后状态；无初始契约的读取保留 symbolic_or_unknown，不继承模型默认值。"}
+            "states": states, "read_results": read_results,
+            "note": "真实 Python 入口逐别名分支求值；函数返回值仅由分支返回结果决定；provider 指向实际写操作/写后状态；无初始契约读取保留 symbolic_or_unknown。"}
+
+
+def validate_storage_evidence(snapshot: Dict[str, Any]) -> List[str]:
+    """Validate root storage evidence and every usage/packet copy against canonical
+    state definitions and real operation endpoints."""
+    errors: List[str] = []
+    se = snapshot.get("storage_evidence")
+    if not isinstance(se, dict):
+        return ["missing storage_evidence block"]
+    ents = {str(e.get("id")): e for e in snapshot.get("entities") or [] if isinstance(e, dict)}
+    ops = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
+    states = se.get("states") if isinstance(se.get("states"), dict) else {}
+    reads = se.get("read_results") if isinstance(se.get("read_results"), dict) else {}
+    entries = se.get("entries") if isinstance(se.get("entries"), list) else []
+    if not isinstance(se.get("states"), dict) or not isinstance(se.get("read_results"), dict):
+        errors.append("storage_evidence missing canonical states/read_results registry")
+    view = {"states": se.get("states"), "read_results": se.get("read_results")}
+    canonical: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append("storage_evidence entry #%d not object" % idx); continue
+        eid = str(entry.get("entry_id") or "")
+        fid = str(entry.get("field_id") or "")
+        path = str(entry.get("path") or "")
+        if eid not in ents or ents[eid].get("kind") != "function":
+            errors.append("storage_evidence entry #%d missing function %s" % (idx, eid))
+        if fid not in ents or ents[fid].get("kind") != "field":
+            errors.append("storage_evidence entry #%d missing field %s" % (idx, fid))
+        elif ents[fid].get("path") != path:
+            errors.append("storage_evidence entry #%d field path mismatch" % idx)
+        canonical[(eid, fid)] = entry
+        if not isinstance(entry.get("branches"), list):
+            errors.append("storage_evidence entry %s missing branches" % eid)
+            continue
+        for bi, b in enumerate(entry.get("branches") or []):
+            where = "storage_evidence[%s/%s#%d]" % (eid, fid, bi)
+            if not isinstance(b, dict):
+                errors.append(where + " not object"); continue
+            if b.get("field_id") != fid:
+                errors.append(where + " field_id mismatch")
+            # Read endpoint and canonical read-result identity.
+            rop = b.get("read_op")
+            op = ops.get(str(rop))
+            if not rop or op is None or op.get("kind") != "read":
+                errors.append(where + " read_op missing/wrong-kind")
+            else:
+                if (op.get("path") != path or op.get("line") != b.get("read_line")
+                        or op.get("col") != b.get("read_col")):
+                    errors.append(where + " read endpoint path/line/col mismatch")
+                if op.get("field_entity") != fid:
+                    errors.append(where + " read operation field mismatch")
+            rr = reads.get(str(b.get("read_result")))
+            if rr is None:
+                errors.append(where + " read_result not in canonical registry")
+            else:
+                for k, bk in (("guard", "guard"), ("field_id", "field_id"),
+                              ("read_op", "read_op"), ("read_line", "read_line"),
+                              ("read_col", "read_col"), ("location", "location")):
+                    if rr.get(k) != b.get(bk):
+                        errors.append(where + " read-result registry mismatch: %s" % k)
+                        break
+            pstate = b.get("provider_state")
+            pop = b.get("provider_op")
+            if pop is not None:
+                wop = ops.get(str(pop))
+                if wop is None or wop.get("kind") != "write":
+                    errors.append(where + " provider_op missing or not a write")
+                else:
+                    if (wop.get("path") != path or wop.get("line") != b.get("provider_line")
+                            or wop.get("col") != b.get("provider_col")):
+                        errors.append(where + " provider endpoint mismatch")
+                    if wop.get("field_entity") != fid:
+                        errors.append(where + " provider field mismatch")
+                st = states.get(str(pstate))
+                if st is None:
+                    errors.append(where + " provider_state not in canonical registry")
+                else:
+                    for k in ("guard", "field_id", "location", "provider_op", "provider_line",
+                              "provider_col", "provider_event", "value"):
+                        if st.get(k) != b.get(k):
+                            errors.append(where + " canonical state mismatch: %s" % k)
+                            break
+                    if st.get("entry_id") != eid:
+                        errors.append(where + " canonical state entry mismatch")
+                if b.get("value") is None:
+                    errors.append(where + " confident provider branch has no value")
+            else:
+                if pstate is not None:
+                    errors.append(where + " provider_state without provider_op")
+                if b.get("coverage") == "closed":
+                    errors.append(where + " branch without provider cannot be closed")
+                if b.get("historical_provider") is not None:
+                    h = b["historical_provider"]
+                    hop = ops.get(str(h.get("provider_op")))
+                    if hop is None or hop.get("kind") != "write":
+                        errors.append(where + " historical provider op invalid")
+                    if h.get("provider_line") != (hop or {}).get("line"):
+                        errors.append(where + " historical provider line mismatch")
+            if not b.get("gaps") and (pop is None):
+                errors.append(where + " unknown/blocked branch lacks gap reason")
+    # by_field/by_entry indexes agree with entries and actual entities.
+    bf = se.get("by_field") if isinstance(se.get("by_field"), dict) else {}
+    be = se.get("by_entry") if isinstance(se.get("by_entry"), dict) else {}
+    rebuilt_bf: Dict[str, List[int]] = {}
+    rebuilt_be: Dict[str, List[int]] = {}
+    for idx, (eid, fid) in enumerate(canonical):
+        rebuilt_bf.setdefault(fid, []).append(idx)
+        rebuilt_be.setdefault(eid, []).append(idx)
+    if {k: list(v) for k, v in bf.items()} != rebuilt_bf:
+        errors.append("storage_evidence.by_field index mismatch")
+    if {k: list(v) for k, v in be.items()} != rebuilt_be:
+        errors.append("storage_evidence.by_entry index mismatch")
+    # Usage copies and packet copies must equal the canonical per-field entries.
+    prep = snapshot.get("preprocess") if isinstance(snapshot.get("preprocess"), dict) else {}
+    def expected_for(fid: str) -> List[Dict[str, Any]]:
+        return [canonical[(e.get("entry_id"), fid)] for e in entries if e.get("field_id") == fid]
+    for sid, u in (prep.get("usage") or {}).items():
+        if not isinstance(u, dict) or u.get("subject_kind") != "field":
+            continue
+        got = u.get("storage_evidence") if isinstance(u.get("storage_evidence"), list) else []
+        want = expected_for(sid) if sid in ents else []
+        if got != want:
+            errors.append("usage[%s].storage_evidence diverges from canonical field entries" % sid)
+    for fid, pk in (prep.get("packets") or {}).items():
+        if not isinstance(pk, dict) or "storage_evidence" not in pk:
+            continue
+        got = pk.get("storage_evidence") if isinstance(pk.get("storage_evidence"), list) else []
+        want = expected_for(fid) if fid in ents else []
+        if got != want:
+            errors.append("packets[%s].storage_evidence diverges from canonical field entries" % fid)
+    return errors

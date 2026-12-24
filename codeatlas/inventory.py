@@ -61,6 +61,18 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
     selected_by_config: Optional[set] = None
     cfg_sources = config.get("sources")
     cfg_assembly = config.get("assembly_files") or []
+    # Config-selected inputs may live inside default-excluded directories
+    # (e.g. tests/tiny.py); they must appear in the manifest as selected paths.
+    if not include:
+        for item in list(cfg_sources or []) + list(cfg_assembly or []):
+            rel = item if isinstance(item, str) else (
+                (item or {}).get("path") if isinstance(item, dict) else None)
+            if not rel:
+                continue
+            rel = str(rel).replace("\\", "/")
+            if (rootp / rel).is_file() and rel not in paths:
+                paths.append(rel)
+        paths = sorted(dict.fromkeys(paths))
     if include:
         selected_scope = set(str(p).replace("\\", "/") for p in include)
         scope_kind = "include"

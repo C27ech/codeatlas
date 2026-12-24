@@ -526,7 +526,8 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
                    created_at: Optional[str] = None,
                    batch_limit: Optional[int] = None, batch_offset: int = 0,
                    alias_assumptions: Optional[Dict[str, Any]] = None,
-                   prep_batch_limit: Optional[int] = None, prep_cursor: int = 0) -> Dict[str, Any]:
+                   prep_batch_limit: Optional[int] = None, prep_cursor: int = 0,
+                   check_requirements: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Load inputs, analyse, attach inventory/storage evidence/preprocessing and return raw snapshot.
 
     ``batch_limit``/``batch_offset`` process a slice of the complete input inventory
@@ -544,6 +545,11 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     batch_paths = list(inventory.get("batch_paths") or [])
     analysis_include = None
     if batch_limit is not None:
+        if not batch_paths:
+            # Never let an empty batch fall through to auto-discovery of the
+            # whole workspace; an exhausted/empty batch is explicitly rejected.
+            raise ValueError("batch_offset %d is beyond the %d selected inputs (empty batch)" % (
+                batch_offset, len(selected_paths)))
         analysis_include = batch_paths
     elif include is not None:
         analysis_include = include
@@ -576,7 +582,8 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     snapshot["storage_evidence"] = build_storage_evidence(
         snapshot, inputs.source_programs, alias_assumptions=alias_assumptions)
     # P11a-d: indexes, automatic fixed checks, usage packets and validation.
-    preprocess = run_preprocess(snapshot, batch_limit=prep_batch_limit, cursor=prep_cursor)
+    preprocess = run_preprocess(snapshot, batch_limit=prep_batch_limit, cursor=prep_cursor,
+                                requirements=check_requirements)
     snapshot["preprocess"] = preprocess
     inventory["batch_state"] = dict(inventory.get("batch") or {})
     if batch_limit is not None:
