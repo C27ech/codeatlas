@@ -1,0 +1,46 @@
+{
+  "auto_discovery_files": 0,
+  "check_summary": {
+    "blocked": 0,
+    "closed": 0,
+    "counterexamples": 0,
+    "finished": 8248,
+    "partial": 8248,
+    "pending": 0,
+    "total": 8248
+  },
+  "files": 37,
+  "fn_any_checks": 1186,
+  "fn_by_template": {
+    "C01": 1186,
+    "C02": 0,
+    "C03": 1186,
+    "C04": 0,
+    "C05": 1186,
+    "C06": 0,
+    "C07": 1186
+  },
+  "fn_impact_base": 1186,
+  "fn_packet": 1186,
+  "fn_status": {
+    "partial": 9,
+    "unknown": 1177
+  },
+  "fn_usage": 1186,
+  "functions": 1186,
+  "input_digest": "ad36e2b170955bc26123e3579ef64c96c668a67333294d01617d579a2d9e336e",
+  "manifest_state": "published",
+  "operations": 24581,
+  "packet_count": 1624,
+  "paths": 37,
+  "relations": {
+    "CALLS": 5051,
+    "CONTAINS": 39,
+    "DECLARES": 1180,
+    "MAY_CALL": 67,
+    "SIMILAR_TO": 12
+  },
+  "scope": "codeatlas/**/*.py",
+  "selection": "explicit include of all source paths",
+  "version": "ca-2026.12.14"
+}

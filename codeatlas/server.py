@@ -166,6 +166,13 @@ class AppState:
             return None, None, [], []
         anns = self.store.list_annotations()
         decorated = self._decorate(raw, anns)
+        # Old library copies remain readable, but proof-bearing projections are
+        # quarantined so families/search/bootstrap cannot present them as new proof.
+        try:
+            from .proof_policy import isolate_snapshot_for_current_use
+            decorated, _legacy_view = isolate_snapshot_for_current_use(decorated)
+        except Exception:
+            pass
         effective, all_views = self._annotation_views(raw, anns, decorated)
         decorated["annotations"] = effective
         decorated["is_current"] = raw.get("id") == current

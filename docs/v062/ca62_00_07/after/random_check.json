@@ -1,0 +1,72 @@
+{
+  "seed": 261226,
+  "int": {
+    "generated": 500,
+    "distinct": 384,
+    "eq_returned_true": 174,
+    "wrong_with_witness": 0,
+    "examples": [],
+    "shared_table_wrong": [],
+    "missed_commute": 0,
+    "commute_examples": []
+  },
+  "u32": {
+    "generated": 500,
+    "distinct": 384,
+    "eq_returned_true": 174,
+    "wrong_with_witness": 0,
+    "examples": [],
+    "shared_table_wrong": [],
+    "missed_commute": 0,
+    "commute_examples": []
+  },
+  "syntax": [
+    [
+      "g()()",
+      2,
+      2,
+      1
+    ],
+    [
+      "g(),g()",
+      2,
+      2,
+      2
+    ],
+    [
+      "z(g(),g())",
+      3,
+      3,
+      3
+    ],
+    [
+      "(lambda: g())()",
+      2,
+      2,
+      2
+    ],
+    [
+      "g(g(g(x)))",
+      3,
+      3,
+      3
+    ],
+    [
+      "g()()()",
+      3,
+      3,
+      1
+    ],
+    [
+      "g(1) if x else g(1)",
+      2,
+      2,
+      2
+    ]
+  ],
+  "partial": [
+    "published",
+    "partial",
+    true
+  ]
+}

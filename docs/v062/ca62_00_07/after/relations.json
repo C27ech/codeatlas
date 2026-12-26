@@ -1,0 +1,240 @@
+{
+  "demo": {
+    "by_type": {
+      "READS": 13,
+      "STATE_IN": 13,
+      "TRANSFERS_TO": 18
+    },
+    "different": {
+      "certainty": 2,
+      "evidence": 0,
+      "label": 18,
+      "qualifiers": 18,
+      "span": 0
+    },
+    "examples": [
+      {
+        "key": [
+          "TRANSFERS_TO",
+          "op:asm:x86_64-o0:apply:0x36:call:1",
+          "asm:x86_64-o0:twice",
+          {
+            "build_id": "x86_64-o0",
+            "entry": "fixed",
+            "via": [
+              "apply"
+            ]
+          },
+          []
+        ],
+        "registrations": [
+          {
+            "accepted_id": "rel:transfers_to:deab3080da2dd725",
+            "at": "assembly_adapter.py:1082",
+            "certainty": "proved",
+            "evidence": [],
+            "label": "回调至 twice",
+            "qualifiers": {
+              "call_address": 21,
+              "call_address_hex": "0x15",
+              "caller": "fixed",
+              "caller_function": "apply",
+              "target_kind": "callback",
+              "via": [
+                "apply"
+              ]
+            },
+            "span": "{'start_line': 37, 'start_col': 2, 'end_line': 37, 'end_col': 13, 'start_offset': 0, 'end_offset': 0, 'address': 54, 'address_hex': '0x36', 'section': '__TEXT,__text'}"
+          },
+          {
+            "accepted_id": null,
+            "at": "assembly_adapter.py:1001",
+            "certainty": "conditional",
+            "evidence": [],
+            "label": "转移至 twice",
+            "qualifiers": {
+              "address": 54,
+              "address_hex": "0x36",
+              "caller": "apply",
+              "callsites": [
+                {
+                  "address": 21,
+                  "address_hex": "0x15",
+                  "entry": "fixed"
+                }
+              ],
+              "closure": "conditional",
+              "target_kind": "callback",
+              "via": [
+                "apply"
+              ]
+            },
+            "span": "{'start_line': 37, 'start_col': 2, 'end_line': 37, 'end_col': 13, 'start_offset': 0, 'end_offset': 0, 'address': 54, 'address_hex': '0x36', 'section': '__TEXT,__text'}"
+          }
+        ]
+      },
+      {
+        "key": [
+          "TRANSFERS_TO",
+          "op:asm:arm64-o0:apply:0x48:call:1",
+          "asm:arm64-o0:twice",
+          {
+            "build_id": "arm64-o0",
+            "entry": "fixed",
+            "via": [
+              "apply"
+            ]
+          },
+          []
+        ],
+        "registrations": [
+          {
+            "accepted_id": "rel:transfers_to:a440fb1907b0293a",
+            "at": "assembly_adapter.py:1082",
+            "certainty": "proved",
+            "evidence": [],
+            "label": "回调至 twice",
+            "qualifiers": {
+              "call_address": 28,
+              "call_address_hex": "0x1c",
+              "caller": "fixed",
+              "caller_function": "apply",
+              "target_kind": "callback",
+              "via": [
+                "apply"
+              ]
+            },
+            "span": "{'start_line': 38, 'start_col': 2, 'end_line': 38, 'end_col': 8, 'start_offset': 0, 'end_offset': 0, 'address': 72, 'address_hex': '0x48', 'section': '__TEXT,__text'}"
+          },
+          {
+            "accepted_id": null,
+            "at": "assembly_adapter.py:1001",
+            "certainty": "conditional",
+            "evidence": [],
+            "label": "转移至 twice",
+            "qualifiers": {
+              "address": 72,
+              "address_hex": "0x48",
+              "caller": "apply",
+              "callsites": [
+                {
+                  "address": 28,
+                  "address_hex": "0x1c",
+                  "entry": "fixed"
+                }
+              ],
+              "closure": "conditional",
+              "target_kind": "callback",
+              "via": [
+                "apply"
+              ]
+            },
+            "span": "{'start_line': 38, 'start_col': 2, 'end_line': 38, 'end_col': 8, 'start_offset': 0, 'end_offset': 0, 'address': 72, 'address_hex': '0x48', 'section': '__TEXT,__text'}"
+          }
+        ]
+      }
+    ],
+    "old_identity_groups": 5190,
+    "published_relations": 5190,
+    "registrations": 5234,
+    "repeated_groups": 44
+  },
+  "records": {
+    "different_slots": [
+      [
+        {
+          "certainty": "candidate",
+          "condition": [],
+          "evidence_ids": [
+            "ev:1"
+          ],
+          "id": "rel:reads:faddf3a6e7f28efb",
+          "label": "read n",
+          "qualifiers": {
+            "slot": 1
+          },
+          "scope": {
+            "entry": "foo"
+          },
+          "source": "op:r",
+          "span": null,
+          "target": "field:n",
+          "type": "READS"
+        }
+      ],
+      [
+        {
+          "certainty": "proved",
+          "condition": [],
+          "evidence_ids": [
+            "ev:2"
+          ],
+          "id": "rel:reads:faddf3a6e7f28efb",
+          "label": "read n",
+          "qualifiers": {
+            "slot": 2
+          },
+          "scope": {
+            "entry": "foo"
+          },
+          "source": "op:r",
+          "span": null,
+          "target": "field:n",
+          "type": "READS"
+        }
+      ]
+    ],
+    "same_fact": [
+      [
+        {
+          "certainty": "proved",
+          "condition": [],
+          "evidence_ids": [
+            "ev:1"
+          ],
+          "id": "rel:reads:faddf3a6e7f28efb",
+          "label": "read n",
+          "qualifiers": {
+            "slot": 0
+          },
+          "scope": {
+            "entry": "foo"
+          },
+          "source": "op:r",
+          "span": null,
+          "target": "field:n",
+          "type": "READS"
+        }
+      ],
+      [
+        {
+          "certainty": "proved",
+          "condition": [],
+          "evidence_ids": [
+            "ev:2"
+          ],
+          "id": "rel:reads:faddf3a6e7f28efb",
+          "label": "read n",
+          "qualifiers": {
+            "slot": 0
+          },
+          "scope": {
+            "entry": "foo"
+          },
+          "source": "op:r",
+          "span": null,
+          "target": "field:n",
+          "type": "READS"
+        }
+      ]
+    ]
+  },
+  "synthetic": {
+    "both_supports": false,
+    "distinct_order": false,
+    "fact_order": false,
+    "grades_retained": false,
+    "idempotent": true
+  },
+  "version": "ca-2026.12.14"
+}

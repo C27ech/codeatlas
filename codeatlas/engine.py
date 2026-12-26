@@ -13,6 +13,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import ANALYSIS_VERSION, RULES_VERSION
 from .ir import Expr, FunctionModel, ProgramModel, Span, Stmt, Target
+from .polynomial import (
+    PolyBudget, PolyError, PolyLimits, RESOURCE_REASONS, compare_polynomials,
+    evaluate_polynomial, is_zero_polynomial, polynomial_equivalent as _canonical_equivalent,
+    _terms as _canonical_terms,
+)
 
 NUM, BOOL, RULE, OBJ, VOID = "num", "bool", "rule", "obj", "void"
 BUILTINS = {"max", "min", "abs"}
@@ -110,53 +115,42 @@ def is_one(v: Val) -> bool:
 
 
 def _poly_terms(val: Val, domain: str, atoms: Dict[Val, int]) -> Dict[Tuple[int, ...], int]:
-    """Polynomial normal form. Atoms (including opaque results) are independent."""
-    modulus = 2 ** 32 if domain == "u32" else None
+    """Compatibility helper: bounded canonical terms using the caller's atom table.
 
-    def add(poly: Dict[Tuple[int, ...], int], key: Tuple[int, ...], delta: int) -> None:
-        nv = poly.get(key, 0) + delta
-        if modulus is not None:
-            nv %= modulus
-        if nv:
-            poly[key] = nv
-        else:
-            poly.pop(key, None)
-
-    def expand(v: Val) -> Dict[Tuple[int, ...], int]:
-        if v.op == "literal":
-            if v.kind != NUM:
-                idx = atoms.setdefault(v, len(atoms))
-                return {(idx,): 1}
-            return {(): _norm(v.value)} if v.value else {}
-        if v.op in ("+", "-", "*") and len(v.args) == 2:
-            a, b = expand(v.args[0]), expand(v.args[1])
-            if v.op == "*":
-                out: Dict[Tuple[int, ...], int] = {}
-                for m, x in a.items():
-                    for n, y in b.items():
-                        add(out, tuple(sorted(m + n)), x * y)
-                return out
-            out = dict(a)
-            for m, c in b.items():
-                add(out, m, c if v.op == "+" else -c)
-            return out
-        idx = atoms.setdefault(v, len(atoms))
-        return {(idx,): 1}
-
-    def _norm(x: int) -> int:
-        return x % modulus if modulus is not None else x
-
-    return expand(val)
+    Internal callers that need to distinguish unsupported/over-budget from a
+    true zero polynomial use :func:`compare_polynomials`; this legacy helper is
+    retained for diagnostics and returns an empty table only for an actual zero.
+    """
+    if domain not in ("int", "u32"):
+        return {}
+    try:
+        return _canonical_terms(val, domain, atoms, PolyBudget())
+    except PolyError:
+        return {}
 
 
 def polynomial_equivalent(a: Val, b: Val, domain: str) -> bool:
-    if a.kind != NUM or b.kind != NUM:
-        return False
-    return _poly_terms(a, domain, {}) == _poly_terms(b, domain, {})
+    """Backward-compatible boolean: True only with a canonical equality proof."""
+    return _canonical_equivalent(a, b, domain)
 
 
 def _is_zero_poly(val: Val, domain: str) -> bool:
-    return _poly_terms(val, domain, {}) == {}
+    return is_zero_polynomial(val, domain)
+
+
+def polynomial_certificate(a: Any, b: Any, domain: str,
+                           limits: Optional[PolyLimits] = None) -> Dict[str, Any]:
+    """Structured equality certificate/unknown reason with bounded witness search."""
+    return compare_polynomials(a, b, domain, limits=limits, search_witness=True).as_dict()
+
+
+def verify_polynomial_witness(a: Any, b: Any, domain: str, bindings: Dict[str, int]) -> Optional[Dict[str, Any]]:
+    """Independently evaluate a supplied concrete input in the product evaluator."""
+    lv = evaluate_polynomial(a, domain, bindings)
+    rv = evaluate_polynomial(b, domain, bindings)
+    if lv is None or rv is None or lv == rv:
+        return None
+    return {"bindings": dict(bindings), "left": lv, "right": rv}
 
 
 def _shortest(a: Val, b: Val) -> Val:
@@ -652,6 +646,25 @@ class _Analyzer:
                 return a
         return Val(NUM, op, None, (a, b))
 
+    def _poly_outcome(self, a: Val, b: Val, *, record: bool = True):
+        outcome = compare_polynomials(a, b, self.domain, search_witness=False)
+        if record and outcome.status == "unknown" and outcome.reason in RESOURCE_REASONS:
+            gap = {
+                "kind": "polynomial_" + str(outcome.reason),
+                "reason": outcome.reason,
+                "message": outcome.message,
+                "limits": dict(outcome.limits),
+                "usage": dict(outcome.budget),
+                "domain": outcome.domain,
+            }
+            if gap not in self.session.proof_gaps:
+                self.session.proof_gaps.append(gap)
+            self.session.note("多项式判等超出预算/不支持：%s；保留原分支与未决原因" % outcome.reason, "B09")
+        return outcome
+
+    def _poly_equal(self, a: Val, b: Val, *, record: bool = True) -> bool:
+        return self._poly_outcome(a, b, record=record).status == "equal"
+
     def make_if(self, cond: Val, yes: Val, no: Val, span: Span) -> Val:
         if cond.op == "literal":
             chosen = yes if bool(cond.value) else no
@@ -662,7 +675,7 @@ class _Analyzer:
         if yes.kind != no.kind:
             raise EvalError("条件分支类型不同", span, "type_error")
         kind = yes.kind
-        if kind == NUM and polynomial_equivalent(yes, no, self.domain):
+        if kind == NUM and self._poly_equal(yes, no):
             chosen = _shortest(yes, no)
             self.session.note("两个分支在多项式规范形下相同，只投影数值并保留分支效果", "B09")
             return chosen
@@ -985,7 +998,7 @@ class _Analyzer:
                 self.session.note("多个返回路径得到相同值", "B09")
             return vals_unique[0]
         # All numeric values equivalent under the selected domain.
-        if all(v.kind == NUM for v in vals) and all(polynomial_equivalent(vals[0], v, self.domain) for v in vals[1:]):
+        if all(v.kind == NUM for v in vals) and all(self._poly_equal(vals[0], v) for v in vals[1:]):
             chosen = min(vals, key=lambda v: (len(str(v)), str(v)))
             self.session.note("多条返回路径在多项式规范形下相同，只投影数值并保留分支效果", "B09")
             return chosen
@@ -1466,8 +1479,18 @@ class _Analyzer:
         Returns None for values containing conditions, opaque calls, max/min or other
         non-polynomial atoms. Constant/zero results yield {"1": c}.
         """
+        if self.domain not in ("int", "u32"):
+            return None
         atoms: Dict[Val, int] = {}
-        poly = _poly_terms(val, self.domain, atoms)
+        try:
+            poly = _canonical_terms(val, self.domain, atoms, PolyBudget())
+        except PolyError as error:
+            gap = {"kind": "polynomial_" + str(error.reason), "reason": error.reason,
+                   "message": error.message, "detail": dict(error.detail),
+                   "domain": self.domain}
+            if gap not in self.session.proof_gaps:
+                self.session.proof_gaps.append(gap)
+            return None
         names: Dict[int, str] = {}
         numeric_params = {p.name for p in fn.params if p.kind == NUM}
         for atom, idx in atoms.items():
@@ -1715,8 +1738,12 @@ class _Analyzer:
         if yes.kind != NUM or no.kind != NUM:
             return None
         atoms: Dict[Val, int] = {}
-        py = _poly_terms(yes, self.domain, atoms)
-        pn = _poly_terms(no, self.domain, atoms)
+        try:
+            budget = PolyBudget()
+            py = _canonical_terms(yes, self.domain, atoms, budget)
+            pn = _canonical_terms(no, self.domain, atoms, budget)
+        except PolyError:
+            return None
         diff: Dict[Tuple[int, ...], int] = dict(py)
         for m, c in pn.items():
             diff[m] = (diff.get(m, 0) - c) % (2 ** 32)
@@ -1796,7 +1823,7 @@ class _Analyzer:
             for p in num_params:
                 pv = Val(NUM, "param", p.name)
                 target = Val(NUM, "*", None, (pv, Val(NUM, "literal", 2)))
-                if polynomial_equivalent(result_val, target, self.domain):
+                if self._poly_equal(result_val, target):
                     add("returns_double")
                     break
                 if result_val == pv:

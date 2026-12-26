@@ -1,0 +1,645 @@
+{
+  "original_baseline": "8c27cc9c01a0e78c492523ae9dc57d45a8c7bdfe",
+  "version": "ca-2026.12.14",
+  "passed": 48,
+  "failed": 11,
+  "groups": {
+    "M": {
+      "pass": 22,
+      "fail": 0
+    },
+    "P": {
+      "pass": 14,
+      "fail": 0
+    },
+    "L": {
+      "pass": 7,
+      "fail": 1
+    },
+    "C": {
+      "pass": 1,
+      "fail": 1
+    },
+    "V": {
+      "pass": 2,
+      "fail": 5
+    },
+    "S": {
+      "pass": 2,
+      "fail": 4
+    }
+  },
+  "failed_ids": [
+    "L-finite",
+    "C-if",
+    "V-normal-return",
+    "V-alias-tags",
+    "V-alias-signature",
+    "V-references",
+    "V-slot-map",
+    "S-no-wrong-closed",
+    "S-reads-unique",
+    "S-ternary",
+    "S-twice"
+  ],
+  "checks": [
+    {
+      "id": "M-int-no-contradiction",
+      "expected": 0,
+      "actual": 0,
+      "pass": true
+    },
+    {
+      "id": "M-int-same",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-int-different",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-int-times-two",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-int-order",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-int-opaque",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-int-commute",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-int-cancel",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-int-expand",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-int-same-name-meta",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-u32-no-contradiction",
+      "expected": 0,
+      "actual": 0,
+      "pass": true
+    },
+    {
+      "id": "M-u32-same",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-u32-different",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-u32-times-two",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-u32-order",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-u32-opaque",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-u32-commute",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-u32-cancel",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-u32-expand",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "M-u32-same-name-meta",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-domain-int",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "M-domain-u32-raw",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "P-pick",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "(flag ? x : y)",
+        "status": "modeled",
+        "tags": [
+          "conditional_result",
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "(flag ? x : y)",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "P-select",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "(flag ? x : y)",
+        "status": "modeled",
+        "tags": [
+          "conditional_result",
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "(flag ? x : y)",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "P-rev",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "(flag ? (x - y) : (y - x))",
+        "status": "modeled",
+        "tags": [
+          "conditional_result",
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "(flag ? (x - y) : (y - x))",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "P-choose",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "((flag ? x : y) * 2)",
+        "status": "modeled",
+        "tags": [
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "((flag ? x : y) * 2)",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "P-commute",
+      "expected": "(x + y)",
+      "actual": "(x + y)",
+      "pass": true
+    },
+    {
+      "id": "P-double-twice",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "P-double-equal",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "P-double-other",
+      "expected": true,
+      "actual": true,
+      "pass": true
+    },
+    {
+      "id": "P-badtag-choose",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "P-badtag-absolute",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "P-badtag-negate",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "P-reopen",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "(flag ? x : y)",
+        "status": "modeled",
+        "tags": [
+          "conditional_result",
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "(flag ? x : y)",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "L-no-choose",
+      "expected": "not proved",
+      "actual": null,
+      "pass": true
+    },
+    {
+      "id": "L-no-absolute",
+      "expected": "not proved",
+      "actual": null,
+      "pass": true
+    },
+    {
+      "id": "L-true-double",
+      "expected": "proved",
+      "actual": "proved",
+      "pass": true
+    },
+    {
+      "id": "P-opaque",
+      "expected": "retain a conditional result with flag, $r1, $r2",
+      "actual": {
+        "result": "(flag ? $r1 : $r2)",
+        "status": "partial",
+        "tags": [
+          "has_external_call",
+          "has_unconditional_external_call",
+          "has_calls",
+          "conditional_result"
+        ],
+        "claims": [
+          [
+            "(flag ? $r1 : $r2)",
+            "conditional",
+            "partial"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "P-zero-effect",
+      "expected": [
+        "0",
+        true
+      ],
+      "actual": [
+        "0",
+        true
+      ],
+      "pass": true
+    },
+    {
+      "id": "L-no-callback",
+      "expected": "not proved",
+      "actual": null,
+      "pass": true
+    },
+    {
+      "id": "L-no-clamp",
+      "expected": "not proved",
+      "actual": null,
+      "pass": true
+    },
+    {
+      "id": "L-no-tag",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "L-finite",
+      "expected": "no universal double proof",
+      "actual": {
+        "hits": {
+          "twice": "proved",
+          "poly": "proved"
+        },
+        "formula": "((x * 2) + (((((((((x * (x - 1)) * (x - 2)) * (x - 3)) * (x - 5)) * (x - 7)) * (x - 11)) * (x - 100)) * (x - 1000)) * (x - 65535)))",
+        "counterexample": {
+          "x": 4,
+          "expected_double": 8,
+          "actual": 3157969296392
+        }
+      },
+      "pass": false
+    },
+    {
+      "id": "L-negative-control",
+      "expected": false,
+      "actual": false,
+      "pass": true
+    },
+    {
+      "id": "C-ternary",
+      "expected": "retain a conditional result with flag, x, y",
+      "actual": {
+        "result": "(flag ? x : y)",
+        "status": "modeled",
+        "tags": [
+          "conditional_result",
+          "pure_candidate"
+        ],
+        "claims": [
+          [
+            "(flag ? x : y)",
+            "proved",
+            "closed"
+          ]
+        ]
+      },
+      "pass": true
+    },
+    {
+      "id": "C-if",
+      "expected": "no exception and retain both operands",
+      "actual": "AttributeError(\"'If' object has no attribute 'if_true'\")",
+      "pass": false
+    },
+    {
+      "id": "V-alias-result",
+      "expected": "if(alias(p,q),7,0)",
+      "actual": "if(alias(p,q),7,0)",
+      "pass": true
+    },
+    {
+      "id": "V-alias-claims",
+      "expected": [
+        "0",
+        "7"
+      ],
+      "actual": [
+        "0",
+        "7"
+      ],
+      "pass": true
+    },
+    {
+      "id": "V-normal-return",
+      "expected": "same conditional result or omitted",
+      "actual": "0",
+      "pass": false
+    },
+    {
+      "id": "V-alias-tags",
+      "expected": [],
+      "actual": [
+        "returns_constant",
+        "returns_zero"
+      ],
+      "pass": false
+    },
+    {
+      "id": "V-alias-signature",
+      "expected": "no unconditional polynomial",
+      "actual": {
+        "1": 0
+      },
+      "pass": false
+    },
+    {
+      "id": "V-references",
+      "expected": [
+        "claim:normal:fn:a.py:pair:distinct_objects:distinct_objects",
+        "claim:normal:fn:a.py:pair:same_object:same_object"
+      ],
+      "actual": [
+        "claim:f9181b450ff01038"
+      ],
+      "pass": false
+    },
+    {
+      "id": "V-slot-map",
+      "expected": "no unqualified equivalence between reordered arguments",
+      "actual": [
+        "family:value:int:10606c42"
+      ],
+      "pass": false
+    },
+    {
+      "id": "S-correct-return",
+      "expected": "flag ? 9 : 2",
+      "actual": "(flag ? 9 : 2)",
+      "pass": true
+    },
+    {
+      "id": "S-no-wrong-closed",
+      "expected": "two guarded values {2,9}, or explicit unresolved branches",
+      "actual": [
+        {
+          "read_value": "b.n#v4",
+          "read_result": "value:a.py:p:single:read:4:10:12:p",
+          "guard_ids": [
+            "guard:a.py:same_object"
+          ],
+          "provider_line": 9,
+          "value": 9,
+          "coverage": "closed"
+        },
+        {
+          "read_value": "b.n#v4",
+          "read_result": "value:a.py:p:single:read:5:10:12:p",
+          "guard_ids": [
+            "guard:a.py:same_object"
+          ],
+          "provider_line": 9,
+          "value": 9,
+          "coverage": "closed"
+        }
+      ],
+      "pass": false
+    },
+    {
+      "id": "S-reads-unique",
+      "expected": 2,
+      "actual": 1,
+      "pass": false
+    },
+    {
+      "id": "S-direct",
+      "expected": "9",
+      "actual": "9",
+      "pass": true
+    },
+    {
+      "id": "S-ternary",
+      "expected": "9",
+      "actual": "预处理校验失败，拒绝发布：storage_evidence[fn:a.py:probe/field:a.py:Box.n#0] storage_value diverges from real write operation",
+      "pass": false
+    },
+    {
+      "id": "S-twice",
+      "expected": "9",
+      "actual": "预处理校验失败，拒绝发布：storage_evidence[fn:a.py:probe/field:a.py:Box.n#1] storage_value diverges from real write operation",
+      "pass": false
+    }
+  ],
+  "matrix": {
+    "int": {
+      "compared_pairs": 153,
+      "wrong_with_witness": 0,
+      "shared_table_with_witness": 0,
+      "examples": []
+    },
+    "u32": {
+      "compared_pairs": 153,
+      "wrong_with_witness": 0,
+      "shared_table_with_witness": 0,
+      "examples": []
+    }
+  },
+  "query": {
+    "functions": {
+      "twice": "proved",
+      "equal": "proved",
+      "other": "proved"
+    },
+    "other_inputs": {}
+  },
+  "families": [
+    {
+      "id": "family:value:int:10606c42",
+      "title": "数值等价 · x - y（int 域）",
+      "kind": "value_equivalence",
+      "confidence": "proved",
+      "rule": "B06/F12",
+      "observables": [
+        "normal_return"
+      ],
+      "domain": "int",
+      "expression": "x - y",
+      "representative": "fn:a.py:first",
+      "shared_summary": "在 int 域内且正常返回时，数值结果对任意输入均为 `x - y`。仅共享 normal_return 数值结论；调用路径、次数、异常与外部效果不因此相同。",
+      "members": [
+        {
+          "entity_id": "fn:a.py:first",
+          "name": "first",
+          "path": "a.py",
+          "line": 1,
+          "build_id": null,
+          "entry_hex": null,
+          "shared": [
+            "正常返回值在 int 域中满足 `x - y`",
+            "观察项仅 normal_return"
+          ],
+          "differences": []
+        },
+        {
+          "entity_id": "fn:a.py:swapped",
+          "name": "swapped",
+          "path": "a.py",
+          "line": 4,
+          "build_id": null,
+          "entry_hex": null,
+          "shared": [
+            "正常返回值在 int 域中满足 `x - y`",
+            "观察项仅 normal_return"
+          ],
+          "differences": []
+        }
+      ],
+      "notes": "由多项式规范形核对；EQUIV_FOR 只在声明的数值域与 normal_return 观察项下成立。名称、实体身份与业务角色不合并。"
+    }
+  ],
+  "reads": [
+    {
+      "read_value": "b.n#v4",
+      "read_result": "value:a.py:p:single:read:4:10:12:p",
+      "guard_ids": [
+        "guard:a.py:same_object"
+      ],
+      "provider_line": 9,
+      "value": 9,
+      "coverage": "closed"
+    },
+    {
+      "read_value": "b.n#v4",
+      "read_result": "value:a.py:p:single:read:5:10:12:p",
+      "guard_ids": [
+        "guard:a.py:same_object"
+      ],
+      "provider_line": 9,
+      "value": 9,
+      "coverage": "closed"
+    }
+  ]
+}

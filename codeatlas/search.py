@@ -7912,7 +7912,14 @@ def _cached_index(snapshot: Any) -> "_Index":
         if entry is not None and entry[0] is snapshot:
             _INDEX_CACHE.move_to_end(key)
             return entry[1]
-    index = _Index(snapshot)
+    # Legacy snapshots stay readable, but old rule outputs are quarantined in
+    # the read view before search can classify them as current proof.
+    try:
+        from .proof_policy import isolate_snapshot_for_current_use
+        view, _isolation = isolate_snapshot_for_current_use(snapshot)
+    except Exception:
+        view = snapshot
+    index = _Index(view)
     with _INDEX_CACHE_LOCK:
         _INDEX_CACHE[key] = (snapshot, index)
         _INDEX_CACHE.move_to_end(key)

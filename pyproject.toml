@@ -17,3 +17,6 @@ codeatlas = "codeatlas.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["codeatlas*"]
+
+[tool.setuptools.package-data]
+codeatlas = ["assertion_schema.json"]

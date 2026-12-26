@@ -1,0 +1,139 @@
+{
+  "original_baseline": "37bbe1da2f878444265491398f036bc3f750274c",
+  "analysis_version": "ca-2026.12.14",
+  "llm_calls": 0,
+  "cases": [
+    {
+      "request": {
+        "v": "ca-query-1",
+        "snapshot": "S404",
+        "op": "walk",
+        "scope": {
+          "entry_id": "fn:a.py:alpha"
+        },
+        "args": {
+          "seeds": [
+            "field:a.py:Box.n"
+          ],
+          "edge": "READS",
+          "direction": "in",
+          "evidence": "verified"
+        }
+      },
+      "status": "error",
+      "error": "unresolved_id",
+      "coverage": {
+        "indexed": false,
+        "closed": false
+      },
+      "expected": [],
+      "observed": [],
+      "correct": true
+    },
+    {
+      "request": {
+        "v": "ca-query-1",
+        "snapshot": "S",
+        "op": "walk",
+        "scope": {
+          "entry_id": "fn:a.py:other"
+        },
+        "args": {
+          "seeds": [
+            "field:a.py:Box.n"
+          ],
+          "edge": "READS",
+          "direction": "in",
+          "evidence": "verified"
+        }
+      },
+      "status": "ok",
+      "error": null,
+      "coverage": {
+        "scope": [
+          "entry:fn:a.py:other"
+        ],
+        "indexed": true,
+        "input_closed": false,
+        "closed": true
+      },
+      "expected": [
+        "rel:reads:6200ce271cf47929"
+      ],
+      "observed": [
+        "rel:reads:6200ce271cf47929"
+      ],
+      "correct": true
+    },
+    {
+      "request": {
+        "v": "ca-query-1",
+        "snapshot": "S",
+        "op": "walk",
+        "scope": {
+          "entry_id": "fn:a.py:alpha"
+        },
+        "args": {
+          "seeds": [
+            "field:a.py:Box.n"
+          ],
+          "edge": "READS",
+          "direction": "in",
+          "evidence": "verified"
+        }
+      },
+      "status": "ok",
+      "error": null,
+      "coverage": {
+        "scope": [
+          "entry:fn:a.py:alpha"
+        ],
+        "indexed": true,
+        "input_closed": false,
+        "closed": true
+      },
+      "expected": [
+        "rel:reads:af01a43874a94404"
+      ],
+      "observed": [
+        "rel:reads:af01a43874a94404"
+      ],
+      "correct": true
+    },
+    {
+      "request": {
+        "v": "ca-query-1",
+        "snapshot": "S",
+        "op": "walk",
+        "scope": {
+          "entry_id": "fn:a.py:fetch"
+        },
+        "args": {
+          "seeds": [
+            "field:a.py:Box.n"
+          ],
+          "edge": "READS",
+          "direction": "in",
+          "evidence": "verified"
+        }
+      },
+      "status": "ok",
+      "error": null,
+      "coverage": {
+        "scope": [
+          "entry:fn:a.py:fetch"
+        ],
+        "indexed": true,
+        "input_closed": false,
+        "closed": true
+      },
+      "expected": [
+        "rel:reads:228a3f26e95a5433"
+      ],
+      "observed": [
+        "rel:reads:228a3f26e95a5433"
+      ],
+      "correct": true
+    }
+  ]
+}

@@ -200,3 +200,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 - **第三批（推导感知发布校验）**：发布必须带 storage block；校验真实写操作值/分支/状态/读取副本，协调改全部副本仍被真实操作拒绝；实体结果/claim 值/条件 guard 与 `branch_results` 对齐；packet 主体完整性/防跨主体交换/缺包；impact_base 对照真实调用/写/claim/前沿；owner_by_op、event_refs、known_chains 由真实图与 trace 重算；13 类既有漏检现全部拒绝，正常候选与旧 current 保持。
 - **第四批（恢复、失效、路径预算）**：`prep-resume-1` 游标跨进程携带已完成检查；4 函数 16 检查每页 4 项四页完成（4/8/12/16），实际推导合计 16 次、无第五页、末页等于全量；输入变化拒绝旧游标；只读查询不推进。50 调用者路径全保留，超预算显式截断前沿；新增上游/写入使相关 usage 失效，无关函数不误伤。
 - **保留/未做**：T29/T31 仍 partial；B5 `match/impact/diff` 与修改影响结论未发布（只准备了一致性基础）；查询前端未接线；C01–C07 覆盖保持 partial 缺口；未做真实 LLM 成本/读者实验/外部大型汇编样本。
+
+
+## 17. v0.6.2 首批 CA62-00–07（M1 / M6a / M10a / M0）
+
+按 `工程框架/v0.6.2/` 开工单与第 19/20/25/26 章完成首批，分析版本 `ca-2026.12.14`。独立验收：`scripts/v062_acceptance.py` 输出 `pass`（algebra 6320/6320、500×2 变形 0 误证/0 漏证、19/19 断言 shape+资格、12/12 gate probes、旧库隔离通过；其余六表与 core59 显式 `not_run`）。旧参考适配器偏差 561→441，algebra 各 3160/3160；identity 复审 21→48/59（余 11 留 M3/M4/M6b/M7）；旧 gate 33→39/110 仍红；原 417 项与新增 12 项共 429/429 通过；旧 context/preprocess/alias/byte-origin/storage/temporal/vg-1/ownership 独立审计全部保持。详细前后差异、规则卡、资源预算与残余见 [V062_CA62_00_07_DELIVERY.md](V062_CA62_00_07_DELIVERY.md) 与 [v062/CA62_M1_RULES.md](v062/CA62_M1_RULES.md)。不宣称 v0.6.2 正式放行。

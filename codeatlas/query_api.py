@@ -637,6 +637,13 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
         return _err(snapshot, "invalid_query", shape_error, request if isinstance(request, dict) else None)
     req: Dict[str, Any] = request
     op = req["op"]
+    # Old snapshots are readable, but their legacy proof-bearing projections
+    # are quarantined; query never promotes them to current facts.
+    try:
+        from .proof_policy import isolate_snapshot_for_current_use
+        snapshot, _legacy_view = isolate_snapshot_for_current_use(snapshot)
+    except Exception:
+        _legacy_view = None
     args = req.get("args") or {}
     scope = req.get("scope") or {}
     snap_name = req.get("snapshot")

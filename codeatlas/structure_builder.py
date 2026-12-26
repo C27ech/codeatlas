@@ -105,6 +105,8 @@ class _Structure:
     def value_families(self) -> List[Dict[str, Any]]:
         buckets: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
         for ent in self.functions:
+            if ent.get("legacy_rule_unverified") or ent.get("proof_eligible") is False:
+                continue
             sig = ent.get("poly_signature")
             if not isinstance(sig, dict) or not sig:
                 continue

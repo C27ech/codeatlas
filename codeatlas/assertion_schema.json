@@ -1,0 +1,857 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeAtlas v0.6.2 首批结构化断言交换格式，仅校验结构与局部约束",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "\\S",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "run_id",
+    "subject_id",
+    "scope",
+    "predicate",
+    "observation",
+    "domain",
+    "conversion_profile",
+    "exit",
+    "quantifier",
+    "decision",
+    "coverage",
+    "lifecycle",
+    "support_group_ids",
+    "counter_group_ids",
+    "witness_ids",
+    "closure_ids",
+    "gaps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ca-assertion-1"
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "run_id": {
+      "$ref": "#/$defs/id"
+    },
+    "subject_id": {
+      "$ref": "#/$defs/id"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "project",
+        "snapshot",
+        "build",
+        "entry",
+        "context",
+        "guard",
+        "assumptions"
+      ],
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/id"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/id"
+        },
+        "build": {
+          "$ref": "#/$defs/id"
+        },
+        "entry": {
+          "$ref": "#/$defs/id"
+        },
+        "context": {
+          "$ref": "#/$defs/id"
+        },
+        "guard": {
+          "$ref": "#/$defs/id"
+        },
+        "assumptions": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "predicate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "expr_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "normal_return"
+            },
+            "expr_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "input_slot",
+            "factor",
+            "slot_map_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "return_scale"
+            },
+            "input_slot": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "factor": {
+              "type": "integer",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "slot_map_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "basis",
+            "location_id",
+            "before_id",
+            "after_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "strict_decrease"
+            },
+            "basis": {
+              "enum": [
+                "captured_read",
+                "pre_store_value",
+                "entry_exit"
+              ]
+            },
+            "location_id": {
+              "$ref": "#/$defs/id"
+            },
+            "before_id": {
+              "$ref": "#/$defs/id"
+            },
+            "after_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "polarity",
+            "reach",
+            "boundary_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "external_call"
+            },
+            "polarity": {
+              "enum": [
+                "present",
+                "absent"
+              ]
+            },
+            "reach": {
+              "enum": [
+                "direct",
+                "transitive"
+              ]
+            },
+            "boundary_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "observation": {
+      "enum": [
+        "return",
+        "writes",
+        "calls",
+        "net_state"
+      ]
+    },
+    "domain": {
+      "enum": [
+        "math_int",
+        "u32_mod",
+        "u64_mod",
+        "events"
+      ]
+    },
+    "conversion_profile": {
+      "$ref": "#/$defs/id"
+    },
+    "exit": {
+      "enum": [
+        "normal",
+        "event",
+        "all_executions"
+      ]
+    },
+    "quantifier": {
+      "enum": [
+        "forall",
+        "exists",
+        "conditions"
+      ]
+    },
+    "decision": {
+      "enum": [
+        "proved",
+        "refuted",
+        "unknown",
+        "conflict",
+        "infeasible"
+      ]
+    },
+    "coverage": {
+      "enum": [
+        "closed",
+        "partial",
+        "open",
+        "not_recorded"
+      ]
+    },
+    "lifecycle": {
+      "enum": [
+        "active",
+        "quarantined",
+        "retracted",
+        "superseded"
+      ]
+    },
+    "support_group_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "counter_group_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "witness_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "closure_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "normal_return"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "const": "return"
+          },
+          "exit": {
+            "const": "normal"
+          },
+          "domain": {
+            "enum": [
+              "math_int",
+              "u32_mod",
+              "u64_mod"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "return_scale"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "const": "return"
+          },
+          "exit": {
+            "const": "normal"
+          },
+          "domain": {
+            "enum": [
+              "math_int",
+              "u32_mod",
+              "u64_mod"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "strict_decrease"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "domain": {
+            "enum": [
+              "math_int",
+              "u32_mod",
+              "u64_mod"
+            ]
+          },
+          "observation": {
+            "enum": [
+              "writes",
+              "net_state"
+            ]
+          },
+          "exit": {
+            "enum": [
+              "event",
+              "normal"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "external_call"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "domain": {
+            "const": "events"
+          },
+          "observation": {
+            "const": "calls"
+          },
+          "exit": {
+            "const": "all_executions"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "strict_decrease"
+              },
+              "basis": {
+                "const": "entry_exit"
+              }
+            },
+            "required": [
+              "basis"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "const": "net_state"
+          },
+          "exit": {
+            "const": "normal"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "strict_decrease"
+              },
+              "basis": {
+                "enum": [
+                  "captured_read",
+                  "pre_store_value"
+                ]
+              }
+            },
+            "required": [
+              "basis"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "observation": {
+            "const": "writes"
+          },
+          "exit": {
+            "const": "event"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "proved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "support_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "counter_group_ids": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "coverage": {
+            "enum": [
+              "closed",
+              "partial",
+              "open"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "refuted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "counter_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "support_group_ids": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "coverage": {
+            "enum": [
+              "closed",
+              "partial",
+              "open"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "conflict"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "support_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "counter_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "infeasible"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "support_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "unknown"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "coverage": {
+            "const": "closed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "closure_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "gaps": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "coverage": {
+            "const": "partial"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "coverage": {
+            "const": "open"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "coverage": {
+            "const": "not_recorded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "proved"
+          },
+          "quantifier": {
+            "const": "forall"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "coverage": {
+            "const": "closed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "refuted"
+          },
+          "quantifier": {
+            "const": "exists"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "coverage": {
+            "const": "closed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "proved"
+          },
+          "quantifier": {
+            "const": "exists"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "witness_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "decision": {
+            "const": "refuted"
+          },
+          "quantifier": {
+            "const": "forall"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "witness_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "properties": {
+              "kind": {
+                "const": "external_call"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quantifier": {
+            "enum": [
+              "exists",
+              "forall"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "required": [
+              "polarity"
+            ],
+            "properties": {
+              "kind": {
+                "const": "external_call"
+              },
+              "polarity": {
+                "const": "absent"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quantifier": {
+            "const": "forall"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "predicate": {
+            "required": [
+              "polarity"
+            ],
+            "properties": {
+              "kind": {
+                "const": "external_call"
+              },
+              "polarity": {
+                "const": "present"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quantifier": {
+            "const": "exists"
+          }
+        }
+      }
+    }
+  ]
+}

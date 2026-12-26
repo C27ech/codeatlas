@@ -204,6 +204,12 @@ CodeAtlas 是一款**本地优先的跨语言静态语义分析工作台**：给
 - **恢复、预算与失效**：`next_cursor` 自描述 `prep-resume-1` 状态（快照/输入/版本/模板/假设绑定 + 已完成主体检查记录 + 发布前缀数），跨进程逐页只推导未完成主体，末页直接完成；游标输入变化拒绝。usage 链枚举有显式预算和 frontier，`diff_preprocess` 以使用投影指纹使上游/写入依赖失效。
 - **推导感知发布校验**：`validate_preprocess` 对照真实写操作值、`branch_results`、`normal_return` claims/实体结果、`impact_base` 调用与写锚点、`owner_by_op`、`field_traces` 重算事件与调用图重算 known_chains、packet 主体完整性；所有篡改事务前拒绝。分析版本 `ca-2026.12.13`，新增 `tests/test_context_audit.py` 8 项。
 
+### 10.8 v0.6.2 首批（CA62-00–07：M1 判等、证明契约、旧规则隔离、独立验收）
+
+- **M1 数值判等**：`polynomial.py` 为一次比较建共享绑定原子表，白名单 `int/u32`；u32 字面量先模归一再消零；规范项表相同才出 `equal` 证书，项表不同需有具体可复核输入才报 `different`，否则 `unknown(normal_forms_differ)`；资源上限（深度/项/乘积对/次数/系数位/展示）超限给 reason/usage。engine 的 `make_if/merge_returns/_behavior_tags/_poly_signature` 改用该结果；超限记录 `polynomial_*` proof gap。参考 6320 对全匹配、每域 500 变形 0 误证/0 漏证。
+- **证明契约与隔离**：`proof_types.py` 定义 `ca-assertion-1` 四谓词（normal_return/return_scale/strict_decrease/external_call）、形状/引用/语义分层校验与独立根支持结算；`proof_policy.py` 对旧 `.13` 快照生成只读隔离投影（claims/tags/poly_signature/等价族/搜索证明均不得作当前证明，历史值保留为 `legacy_original_*`），搜索/查询/bootstrap/结构构建共用。旧库原文不修改。
+- **独立验收**：`scripts/v062_acceptance.py` 校验冻结身份、七表摘要/行数、19 样本、12 个 gate probe 单点变异、M1 实际适配与旧库隔离；未接通项显式 `not_run`。当前分析版本 `ca-2026.12.14`，新增 `tests/test_v062_first_batch.py` 12 项。
+
 ## 11. 验证与已知边界
 
 **验证资产**：

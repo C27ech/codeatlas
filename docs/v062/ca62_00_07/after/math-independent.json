@@ -1,0 +1,315 @@
+{
+  "version": "ca-2026.12.14",
+  "python": "3.9.6",
+  "guards": {
+    "count": {
+      "pairs": 729,
+      "asymmetric_ordered": 336,
+      "fn": 84,
+      "fp": 204
+    },
+    "examples": {
+      "fn": [
+        [
+          "c"
+        ],
+        [
+          "!b"
+        ],
+        true,
+        false
+      ],
+      "fp": [
+        [
+          "b",
+          "!c"
+        ],
+        [
+          "c"
+        ],
+        false,
+        true
+      ]
+    }
+  },
+  "real_queries": {
+    "charge": {
+      "哪些函数有外部调用": {
+        "intent": "external_calls",
+        "hits": [
+          [
+            "charge",
+            "proved",
+            "无条件调用未绑定到本地已知实现的外部/回调 hook。外部调用发生强度：已证；目标未绑定，不能当作调用本地已知函数。"
+          ]
+        ]
+      },
+      "哪些函数没有外部调用": {
+        "intent": "external_calls",
+        "hits": [
+          [
+            "charge",
+            "proved",
+            "无条件调用未绑定到本地已知实现的外部/回调 hook。外部调用发生强度：已证；目标未绑定，不能当作调用本地已知函数。"
+          ]
+        ]
+      },
+      "返回零且不调用外部函数": {
+        "intent": "zero_return_external",
+        "hits": [
+          [
+            "charge",
+            "conditional",
+            "正常返回值为零（条件成立：0）；无条件调用未绑定到本地已知实现的外部/回调 hook。整体结论为条件成立：回调实现未提供，仍可能产生外部副作用/抛错/不返回；不能据此认为正常路径没有外部影响。"
+          ]
+        ]
+      }
+    },
+    "extra_work": {
+      "哪些函数有外部调用": {
+        "intent": "external_calls",
+        "hits": [
+          [
+            "extra_work",
+            "proved",
+            "无条件调用未绑定到本地已知实现的外部/回调 hook。外部调用发生强度：已证；目标未绑定，不能当作调用本地已知函数。"
+          ]
+        ]
+      },
+      "哪些函数没有外部调用": {
+        "intent": "external_calls",
+        "hits": [
+          [
+            "extra_work",
+            "proved",
+            "无条件调用未绑定到本地已知实现的外部/回调 hook。外部调用发生强度：已证；目标未绑定，不能当作调用本地已知函数。"
+          ]
+        ]
+      },
+      "返回零且不调用外部函数": {
+        "intent": "zero_return_external",
+        "hits": [
+          [
+            "extra_work",
+            "conditional",
+            "正常返回值为零（条件成立：0）；无条件调用未绑定到本地已知实现的外部/回调 hook。整体结论为条件成立：回调实现未提供，仍可能产生外部副作用/抛错/不返回；不能据此认为正常路径没有外部影响。"
+          ]
+        ]
+      }
+    }
+  },
+  "c": {
+    "copy": {
+      "source": "typedef struct {unsigned x;} S; unsigned change(S b){b.x=9;return 0;} unsigned f(S b){b.x=1;change(b);return b.x;}",
+      "clang_ir_return": 1,
+      "claims": [
+        {
+          "strength": "proved",
+          "value": "9",
+          "coverage": "closed"
+        }
+      ]
+    },
+    "pointer": {
+      "source": "typedef struct {unsigned x;} S; unsigned change(S* b){b->x=9;return 0;} unsigned f(S* b){b->x=1;change(b);return b->x;}",
+      "clang_ir_return": 9,
+      "claims": [
+        {
+          "strength": "proved",
+          "value": "9",
+          "coverage": "closed"
+        }
+      ]
+    }
+  },
+  "incremental": {
+    "original": {
+      "one": "(x * 2)",
+      "two": "((x * 2) + 1)",
+      "helper": "(x * 2)",
+      "independent": "(x + 10)"
+    },
+    "nochange": {
+      "result": {
+        "one": "(x * 2)",
+        "two": "((x * 2) + 1)",
+        "helper": "(x * 2)",
+        "independent": "(x + 10)"
+      },
+      "warm_equals_cold": true,
+      "reused": 4,
+      "changed_formula": [],
+      "calls": [
+        [
+          "one",
+          "helper"
+        ],
+        [
+          "two",
+          "helper"
+        ]
+      ],
+      "invalid": []
+    },
+    "shared": {
+      "result": {
+        "one": "(x * 3)",
+        "two": "((x * 3) + 1)",
+        "helper": "(x * 3)",
+        "independent": "(x + 10)"
+      },
+      "warm_equals_cold": true,
+      "reused": 1,
+      "changed_formula": [
+        "helper",
+        "one",
+        "two"
+      ],
+      "calls": [
+        [
+          "one",
+          "helper"
+        ],
+        [
+          "two",
+          "helper"
+        ]
+      ],
+      "invalid": []
+    },
+    "remove_edge": {
+      "result": {
+        "one": "(x * 3)",
+        "two": "((x * 3) + 1)",
+        "helper": "(x * 3)",
+        "independent": "(x + 10)"
+      },
+      "warm_equals_cold": true,
+      "reused": 3,
+      "changed_formula": [],
+      "calls": [
+        [
+          "two",
+          "helper"
+        ]
+      ],
+      "invalid": []
+    },
+    "restore": {
+      "result": {
+        "one": "(x * 3)",
+        "two": "((x * 3) + 1)",
+        "helper": "(x * 3)",
+        "independent": "(x + 10)"
+      },
+      "warm_equals_cold": true,
+      "reused": 4,
+      "changed_formula": [],
+      "calls": [
+        [
+          "one",
+          "helper"
+        ],
+        [
+          "two",
+          "helper"
+        ]
+      ],
+      "invalid": []
+    }
+  },
+  "flags": {
+    "arm64": {
+      "total": 300,
+      "clang_assembled": true,
+      "errors": "",
+      "counts": {
+        "match": 240,
+        "wrong": 60
+      },
+      "nonmatches": {
+        "lt": 12,
+        "ge": 12,
+        "le": 12,
+        "gt": 12,
+        "mi": 6,
+        "pl": 6
+      },
+      "examples": [
+        [
+          0,
+          2147483648,
+          "lt",
+          0,
+          "1"
+        ],
+        [
+          0,
+          2147483648,
+          "ge",
+          1,
+          "0"
+        ],
+        [
+          0,
+          2147483648,
+          "le",
+          0,
+          "1"
+        ],
+        [
+          0,
+          2147483648,
+          "gt",
+          1,
+          "0"
+        ]
+      ]
+    },
+    "x86_64": {
+      "total": 250,
+      "clang_assembled": true,
+      "errors": "",
+      "counts": {
+        "match": 202,
+        "wrong": 48
+      },
+      "nonmatches": {
+        "l": 12,
+        "ge": 12,
+        "le": 12,
+        "g": 12
+      },
+      "examples": [
+        [
+          0,
+          2147483648,
+          "l",
+          0,
+          "1"
+        ],
+        [
+          0,
+          2147483648,
+          "ge",
+          1,
+          "0"
+        ],
+        [
+          0,
+          2147483648,
+          "le",
+          0,
+          "1"
+        ],
+        [
+          0,
+          2147483648,
+          "g",
+          1,
+          "0"
+        ]
+      ]
+    }
+  }
+}

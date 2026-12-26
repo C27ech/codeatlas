@@ -1,0 +1,526 @@
+{
+  "schema": "v062-acceptance-1",
+  "analysis_version": "ca-2026.12.14",
+  "commit": "8c27cc9c01a0e78c492523ae9dc57d45a8c7bdfe",
+  "scope": "CA62-00..07 first delivery: frozen identities, assertion contract, M0 isolation, M1 bounded algebra",
+  "status": "pass",
+  "frozen": {
+    "valid": true,
+    "errors": [],
+    "suite_count": 22,
+    "sources_checked": [
+      {
+        "suite": "Q",
+        "source": "工程框架/查询与维护-固定样例.json",
+        "sha256": "31da49016ac256b43732f65552b6e5f1396a43c521e0a6a66a2ddda7c70c16be",
+        "match": true
+      },
+      {
+        "suite": "U",
+        "source": "工程框架/字段使用与待办-固定样例.json",
+        "sha256": "fae78e1d35807014e5d85e4d4931049880e1fba468165daf9be52eb282d71fb7",
+        "match": true
+      },
+      {
+        "suite": "V",
+        "source": "工程框架/v0.6预处理验收.json",
+        "sha256": "04e6c069bdb821027e2c7ec8190b1fb929ad32a18318f320960f2e6c8e42cf1e",
+        "match": true
+      },
+      {
+        "suite": "asm-additional",
+        "source": "audit-full/asm/results.json",
+        "sha256": "57702d31c04e1eb80358598c127d28d505a81272dd4b5e70a8c897b07edf8950",
+        "match": true
+      },
+      {
+        "suite": "asm-groups",
+        "source": "audit-full/asm/results.json",
+        "sha256": "57702d31c04e1eb80358598c127d28d505a81272dd4b5e70a8c897b07edf8950",
+        "match": true
+      },
+      {
+        "suite": "baseline-unittest",
+        "source": "audit-full/03-测试断言.csv",
+        "sha256": "6a5a46d5aa470adad6e8cbcdfca5d132716f677e891b85fe467744c2c5459af3",
+        "match": true
+      },
+      {
+        "suite": "call-sites",
+        "source": "audit-full/evidence/random.json",
+        "sha256": "ba73e9040246aca47ab516b788170a3d01983246c0add9cbbc1a97566606b05a",
+        "match": true
+      },
+      {
+        "suite": "core-observation",
+        "source": "audit-full/core/result.json",
+        "sha256": "9a9ba13c64c1cf8a133f4ff28552b2be59766a597274bb5add112f33d167f91e",
+        "match": true
+      },
+      {
+        "suite": "grader-probes",
+        "source": "docs/review/math-full-8c27cc9/observations/gate_probe.json",
+        "sha256": "350f857c1d16a34b9460007a25341b4e1026a449e3fa956c72114306e6921688",
+        "match": true
+      },
+      {
+        "suite": "graph",
+        "source": "audit-full/graph/results.json",
+        "sha256": "ad313c43659cf6bf293aefccb023758a69b3ed031debdac668b8b9343f2ec8eb",
+        "match": true
+      },
+      {
+        "suite": "history",
+        "source": "docs/review/math-full-8c27cc9/crosswalk.csv",
+        "sha256": "959f23a118c5b18e03c62ea236558e0d6e696205f062c4b8d03afe7ab344e43e",
+        "match": true
+      },
+      {
+        "suite": "independent-identity",
+        "source": "audit-full/reference/identity.json",
+        "sha256": "9bc88cd71b82901c43a8da9f8b3af7f55c1281f65ae651e9b3894e1f3654203a",
+        "match": true
+      },
+      {
+        "suite": "legacy-gate",
+        "source": "audit-full/run.py",
+        "sha256": "523e1f1b57f43a4cd4476cb82bce3b233b6f26d572c081c0f431a9d35aabac8f",
+        "match": true
+      },
+      {
+        "suite": "legacy-mutants",
+        "source": "audit-full/acceptance/result.json",
+        "sha256": "a66ccc30e619e41deb35293b471763ee6177845d3bdca313883d5c570cb7bba2",
+        "match": true
+      },
+      {
+        "suite": "maintenance",
+        "source": "工程框架/v0.6.2/维护对照.json",
+        "sha256": "06b6206c0755fe26237b0d721674dfdc66cdebf75d3ab313620d9cc773a6b1ba",
+        "match": true
+      },
+      {
+        "suite": "math-reference",
+        "source": "工程框架/v0.6.2/验算表/目录.json",
+        "sha256": "fcf817562f783a0f85ad7e96d11dede54095d78870fc8e1c56c0ff287043b9f5",
+        "match": true
+      },
+      {
+        "suite": "model",
+        "source": "audit-full/model/results.json",
+        "sha256": "47793ff36c46077f1d1bb4bd115e8906d73c67e57bf91dd27ae657c800f77329",
+        "match": true
+      },
+      {
+        "suite": "pipeline-variants",
+        "source": "audit-full/pipeline/result.json",
+        "sha256": "8dd3afbeb301b2f1cd45383699766a0a4a1b784f44eb8360ce2972f52c81b9b7",
+        "match": true
+      },
+      {
+        "suite": "plan",
+        "source": "工程框架/语义调度-固定样例.json",
+        "sha256": "8d5237da409d4d38fd1830610f512e958fa63479ebb228a96219afad1f10ea9b",
+        "match": true
+      },
+      {
+        "suite": "product-acceptance",
+        "source": "audit-full/07-验收敏感性.csv",
+        "sha256": "2352f41a41a731954e899908b0ce5eb6ae2fee099f4a67e02196b17cb5266abb",
+        "match": true
+      },
+      {
+        "suite": "rule",
+        "source": "audit-full/05-识别规则.csv",
+        "sha256": "7e42ba4192a8e476739d868573754adaa2b3d2b03631901dd7ba701acc997929",
+        "match": true
+      },
+      {
+        "suite": "task-rows",
+        "source": "工程框架/v0.6.2/逐批验收.csv",
+        "sha256": "a9c46763b5fc3a849f22f9cdeb433497b058b984f5aced92d1efb57258fe091c",
+        "match": true
+      }
+    ],
+    "missing_sources": []
+  },
+  "math_reference_integrity": {
+    "valid": true,
+    "errors": [],
+    "rows": 26276,
+    "tables": {
+      "algebra": 6320,
+      "guards": 729,
+      "aliases": 27,
+      "temporal": 250,
+      "machine": 1030,
+      "bytes": 13824,
+      "graph": 4096
+    },
+    "catalog_sha256": "fcf817562f783a0f85ad7e96d11dede54095d78870fc8e1c56c0ff287043b9f5"
+  },
+  "adapters": {
+    "algebra": {
+      "status": "pass",
+      "evaluated": 6320,
+      "domains": {
+        "int": {
+          "match": 3160,
+          "false_equal": 0,
+          "missed_equal": 0,
+          "certificate_status": {
+            "different": 2608,
+            "equal": 201,
+            "unknown": 351
+          }
+        },
+        "u32": {
+          "match": 3160,
+          "false_equal": 0,
+          "missed_equal": 0,
+          "certificate_status": {
+            "different": 2608,
+            "equal": 201,
+            "unknown": 351
+          }
+        }
+      },
+      "certificates_checked": 402,
+      "independent_witnesses_checked": 5918,
+      "failures": [],
+      "failure_count": 0
+    },
+    "guards": {
+      "status": "not_run",
+      "rows_integrity_checked": 729,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    "aliases": {
+      "status": "not_run",
+      "rows_integrity_checked": 27,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    "temporal": {
+      "status": "not_run",
+      "rows_integrity_checked": 250,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    "machine": {
+      "status": "not_run",
+      "rows_integrity_checked": 1030,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    "bytes": {
+      "status": "not_run",
+      "rows_integrity_checked": 13824,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    "graph": {
+      "status": "not_run",
+      "rows_integrity_checked": 4096,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    }
+  },
+  "metamorphic_500": {
+    "seed": 261226,
+    "generated": 500,
+    "distinct": 384,
+    "fonts": {
+      "int": {
+        "generated": 500,
+        "returned_true": 174,
+        "false_equal": 0,
+        "missed_equal": 0,
+        "commutativity_missed": 0,
+        "examples": []
+      },
+      "u32": {
+        "generated": 500,
+        "returned_true": 174,
+        "false_equal": 0,
+        "missed_equal": 0,
+        "commutativity_missed": 0,
+        "examples": []
+      }
+    },
+    "status": "pass"
+  },
+  "assertion_samples": {
+    "status": "pass",
+    "cases": 19,
+    "schema_matches": 19,
+    "eligibility_matches": 19,
+    "mismatches": []
+  },
+  "core59": {
+    "status": "not_run",
+    "reason": "M2-M5 semantic adapters connect in their own first-repair batches; M1 algebra connected",
+    "frozen_cases": 59,
+    "input_integrity": true,
+    "errors": [],
+    "by_batch": {
+      "M1": 2,
+      "M2": 7,
+      "M3": 38,
+      "M4": 12
+    },
+    "not_run": [
+      "CF01a",
+      "CF01b",
+      "CF02a",
+      "CF02b",
+      "CF02c",
+      "CF02d",
+      "CF03a",
+      "CF03b",
+      "CF03c",
+      "E01",
+      "E02a",
+      "E02b",
+      "E03a",
+      "E03b",
+      "E04a",
+      "E04b",
+      "E050",
+      "E051",
+      "E05assert",
+      "E05label",
+      "E05scope",
+      "E06default",
+      "E06distinct",
+      "E06same",
+      "E07",
+      "E08False",
+      "E08True",
+      "E09",
+      "E10",
+      "E12",
+      "E13",
+      "E14",
+      "E15",
+      "N_alias0",
+      "N_alias1",
+      "N_alias2",
+      "N_crFalse",
+      "N_crTrue",
+      "N_dupargFalse",
+      "N_dupargTrue",
+      "N_dupe",
+      "N_ident",
+      "N_irtype",
+      "N_is",
+      "N_lex",
+      "N_loop",
+      "N_nested",
+      "N_octal",
+      "N_oldguard",
+      "N_oldprefix",
+      "N_opaque",
+      "N_raise",
+      "N_read",
+      "N_rec",
+      "N_signed",
+      "N_twocalls",
+      "N_unknown",
+      "N_value",
+      "N_wide"
+    ]
+  },
+  "identity59": {
+    "status": "reference_observation",
+    "role": "historical independent review; not a replacement for future M10b semantic judges",
+    "frozen_ids": 59,
+    "collection_valid": true,
+    "passed": 48,
+    "failed": [
+      "C-if",
+      "L-finite",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice",
+      "V-alias-signature",
+      "V-alias-tags",
+      "V-normal-return",
+      "V-references",
+      "V-slot-map"
+    ],
+    "errors": [],
+    "note": "after M1 canonical polynomial fix; remaining 11 are assigned to M3/M4/M6b/M7 per v0.6.2"
+  },
+  "gate_probes": {
+    "status": "pass",
+    "archived_probes": [
+      "Q02_wrong_ids_and_empty_rows",
+      "no_constants_count",
+      "C_by_value_wrong_to_correct",
+      "empty_K_series",
+      "alias_reference_loses_all_observations",
+      "quotient_paths_empty",
+      "same_negative_result_renamed",
+      "malformed_replay_empty",
+      "no_graph_checks",
+      "no_model_checks",
+      "positive_control_bytes_mismatch",
+      "positive_control_U_missing"
+    ],
+    "archive_errors": [],
+    "independent": {
+      "schema": "gate-probes-1",
+      "fixture_errors": [],
+      "trials": [
+        {
+          "name": "Q02_wrong_ids_and_empty_rows",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:Q02_wrong_ids_and_empty_rows",
+            "probe:Q02_wrong_ids_and_empty_rows"
+          ]
+        },
+        {
+          "name": "no_constants_count",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:no_constants_count"
+          ]
+        },
+        {
+          "name": "C_by_value_wrong_to_correct",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:C_by_value_wrong_to_correct:N_value"
+          ]
+        },
+        {
+          "name": "empty_K_series",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:empty_K_series:window"
+          ]
+        },
+        {
+          "name": "alias_reference_loses_all_observations",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:alias_reference_loses_all_observations"
+          ]
+        },
+        {
+          "name": "quotient_paths_empty",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:quotient_paths_empty"
+          ]
+        },
+        {
+          "name": "same_negative_result_renamed",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:same_negative_result_renamed"
+          ]
+        },
+        {
+          "name": "malformed_replay_empty",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:malformed_replay_empty"
+          ]
+        },
+        {
+          "name": "no_graph_checks",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:no_graph_checks"
+          ]
+        },
+        {
+          "name": "no_model_checks",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:no_model_checks"
+          ]
+        },
+        {
+          "name": "positive_control_bytes_mismatch",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:positive_control_bytes_mismatch"
+          ]
+        },
+        {
+          "name": "positive_control_U_missing",
+          "rejected": true,
+          "targeted": true,
+          "error_codes": [
+            "probe:positive_control_U_missing"
+          ]
+        }
+      ],
+      "clean_after_evidence": true,
+      "pass": true,
+      "passed": 12
+    }
+  },
+  "legacy_isolation": {
+    "status": "pass",
+    "checks": {
+      "applies": true,
+      "claim_readable": true,
+      "claim_quarantined": true,
+      "tags_stripped": true,
+      "poly_stripped": true,
+      "family_quarantined": true,
+      "input_unmodified": true,
+      "two_roots_one_removed_keeps_conclusion": true,
+      "cyclic_groups_cannot_self_prove": true
+    }
+  },
+  "not_run": [
+    {
+      "suite": "guards",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "aliases",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "temporal",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "machine",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "bytes",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "graph",
+      "rows": null,
+      "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"
+    },
+    {
+      "suite": "core59",
+      "rows": 59,
+      "reason": "M2-M5 semantic adapters connect in their own first-repair batches; M1 algebra connected"
+    }
+  ]
+}
