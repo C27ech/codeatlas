@@ -1,0 +1,142 @@
+{
+  "schema": "r1-dedc9e3-repair-summary-1",
+  "start_commit": "dedc9e3df0c603f64610f91f3db76f0151562605",
+  "code_commit": "f6df154ee73d58ab5ad435f6707d9a5076224e24",
+  "code_tree_sha": "732758b3290d378a9108d0018374711abf21c3a7",
+  "parent_commit": "dedc9e3df0c603f64610f91f3db76f0151562605",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "graph_schema": "proof-graph-2",
+  "binding_schema": "proof-binding-2",
+  "rule_versions": {
+    "return.direct_poly": 3,
+    "return.compose_call": 3,
+    "call.count_exact": 3
+  },
+  "new_31": {
+    "original_passed": 21,
+    "original_failed": 10,
+    "reviewer_local_fix_passed": 26,
+    "reviewer_local_fix_failed": 5,
+    "final_passed": 31,
+    "final_failed": [],
+    "exact_binding_paths": 132,
+    "count_cases": {
+      "exact_programs": 18,
+      "cap7_abstained": 1,
+      "observe_no_determinate_claim": 2
+    },
+    "r_cases": {
+      "total": 10,
+      "withdraw_and_restore_exact": 10
+    },
+    "groups": {
+      "R": 10,
+      "B": 21
+    }
+  },
+  "clean_suite": {
+    "passed": 478,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/r1_dedc9e3/clean-suite.log"
+  },
+  "local_suite": {
+    "passed": 478,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/r1_dedc9e3/local-suite.log"
+  },
+  "old_48": {
+    "passed": 48,
+    "failed": []
+  },
+  "old_48_http": [
+    [
+      "direct",
+      true
+    ],
+    [
+      "fixed",
+      true
+    ],
+    [
+      "if_else",
+      true
+    ]
+  ],
+  "old_50": {
+    "passed": 50,
+    "failed": []
+  },
+  "old_114": {
+    "review": [],
+    "algebra": [],
+    "validator": []
+  },
+  "proof_graph_576": {
+    "status": "match",
+    "counts": {
+      "M": {
+        "pass": 64
+      },
+      "L": {
+        "pass": 512
+      }
+    },
+    "identical_bytes_to_reference": true
+  },
+  "r1_evidence": {
+    "schema": "r1-revocation-playback-1",
+    "steps": 6,
+    "restore_from_saved_revocation": true,
+    "incremental_matches_fresh_closure": true
+  },
+  "ca62_08_guards": {
+    "checker_status": "pass",
+    "ordered": 729,
+    "asymmetric_ordered": 0,
+    "compatible": {
+      "match": 729
+    },
+    "compatible_expected_true": 343,
+    "left_implies_right": {
+      "match": 729
+    },
+    "left_implies_right_expected_true": 125,
+    "adapter_rows": 729,
+    "adapter_sha256": "0258e5ef3a08cdb476eb7ab72f9cd5fc017573b5465bb317554ce02fb02f717b",
+    "fixture_sha256": "82772a5a6fbb977fbdf31cc4d51a717fe2a210264323e6fc5384ff8c8cd996df",
+    "guard_unit_tests": 32,
+    "explain_rows": 729
+  },
+  "reference": {
+    "deviations": 441,
+    "unchanged": true
+  },
+  "identity": {
+    "passed": 49,
+    "total": 59,
+    "failed_ids": [
+      "C-if",
+      "V-normal-return",
+      "V-alias-tags",
+      "V-alias-signature",
+      "V-references",
+      "V-slot-map",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice"
+    ]
+  },
+  "webkit_this_round": "not_run_to_pass: local WebKit DOM wait at final rebuild timed out (return 4, last step 11) on this host; independent report also did not rerun WebKit; bootstrap/API/http unit tests included in 478 pass.",
+  "not_run": [
+    "full CA62-08 mathematical tables beyond guard compatibility/entailment",
+    "span/equivalence/put/get semantics",
+    "core59",
+    "real LLM/external large samples/automatic edits"
+  ]
+}

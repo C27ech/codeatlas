@@ -1,0 +1,32 @@
+﻿检查编号,类别,dedc9e3原始基线符合,独立复审本地修复后符合,f6df154最终符合,最终判定或观测,说明,证据路径
+B0-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/0
+B0-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/1
+B1-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/2
+B1-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/3
+B2-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/4
+B2-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/5
+B3-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/6
+B3-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/7
+B4-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/8
+B4-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/9
+B5-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/10
+B5-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/11
+B6-single,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/12
+B6-both,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/13
+B-copy,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/14
+B-order,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/15
+B-nested,exact,True,True,True,"""refuted""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/16
+B-cap6,exact,True,True,True,"""proved""",精确事件计数与反例绑定核对,docs/v062/r1_dedc9e3/review.json#/tests/17
+B-cap7,cap,True,True,True,null,超 6 布尔形参上限：明确未决（不猜零）,docs/v062/r1_dedc9e3/review.json#/tests/18
+B-and-call,observe,True,True,True,null,调用结果出现在短路条件但值未用/未完整纳入：观察项，不给确定计数（无错误的确定判断）,docs/v062/r1_dedc9e3/review.json#/tests/19
+B-or-call,observe,True,True,True,null,调用结果出现在短路条件但值未用/未完整纳入：观察项，不给确定计数（无错误的确定判断）,docs/v062/r1_dedc9e3/review.json#/tests/20
+R-direct,撤销和恢复,False,True,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/21
+R-local,撤销和恢复,False,True,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/22
+R-ternary,撤销和恢复,False,False,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/23
+R-one,撤销和恢复,False,False,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/24
+R-local-branch,撤销和恢复,False,False,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/25
+R-if,撤销和恢复,False,False,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/26
+R-expression,撤销和恢复,False,False,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/27
+R-unused,撤销和恢复,False,True,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent"", ""outer""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/28
+R-unused-branch,撤销和恢复,False,True,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent"", ""outer""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/29
+R-pure,撤销和恢复,False,True,True,"{""restore_ok"": true, ""restored_proved"": [""independent"", ""outer"", ""scale""], ""revoked_proved"": [""independent"", ""outer""], ""withdraw_ok"": true}",依赖仅撤销资格、不授予证明；HTTP/搜索/检查视图一致；恢复来自保存的撤销态,docs/v062/r1_dedc9e3/review.json#/tests/30

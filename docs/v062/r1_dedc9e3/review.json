@@ -1,0 +1,1711 @@
+{
+  "total": 31,
+  "passed": 31,
+  "failed": [],
+  "exact_paths": 132,
+  "tests": [
+    {
+      "id": "B0-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if a and b:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 0,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "truth": {
+        "00": 0,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": false
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a and b",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a and b=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B0-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if a and b else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B1-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if a or b:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": false
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a or b",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a or b=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B1-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if a or b else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B2-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if a == b:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": true
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a == b",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a == b=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B2-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if a == b else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B3-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if a != b:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 0
+      },
+      "truth": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 0
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": false
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a != b",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a != b=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B3-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if a != b else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B4-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if not (a or b):\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 0
+      },
+      "truth": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 0
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": true
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "not (a or b)",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:not (a or b)=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B4-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if not (a or b) else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B5-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if (a or b) and not (a and b):\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 0
+      },
+      "truth": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 0
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": false
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "(a or b) and (not (a and b))",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:(a or b) and (not (a and b))=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B5-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if (a or b) and not (a and b) else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B6-single",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if (a if b else not a):\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 0,
+        "10": 0,
+        "11": 1
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": true
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a if b else not a",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a if b else not a=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B6-both",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(x) if (a if b else not a) else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B-copy",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    c = a\n    a = not a\n    if c:\n        scale(x)\n    if a:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B-order",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    if a:\n        return scale(x)\n    if b:\n        scale(x)\n    return 2*x\n",
+      "counts": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "truth": {
+        "00": 0,
+        "01": 1,
+        "10": 1,
+        "11": 1
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 0,
+        "bindings": {
+          "a": false,
+          "b": false
+        },
+        "branch_trace": [
+          {
+            "line": 5,
+            "condition": "a",
+            "value": false
+          },
+          {
+            "line": 7,
+            "condition": "b",
+            "value": false
+          }
+        ],
+        "conditions": [
+          "L5:a=false",
+          "L7:b=false"
+        ],
+        "event_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "B-nested",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "refuted",
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    return scale(scale(x)) if a else scale(x)\n",
+      "counts": {
+        "00": 1,
+        "01": 1,
+        "10": 2,
+        "11": 2
+      },
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 2,
+        "11": 2
+      },
+      "witness": {
+        "expected": 1,
+        "observed": 2,
+        "bindings": {
+          "a": true,
+          "b": false
+        },
+        "branch_trace": [],
+        "conditions": [],
+        "event_ids": [
+          "op:calc.py:L5:C18:call:1",
+          "op:calc.py:L5:C12:call:1"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "id": "B-cap6",
+      "policy": "exact",
+      "ok": true,
+      "exact": true,
+      "decision": "proved",
+      "expected": "proved",
+      "bindings": 64,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool, c: bool, d: bool, e: bool, f: bool) -> int:\n    return scale(x) if a else scale(x)\n",
+      "counts": {
+        "000000": 1,
+        "000001": 1,
+        "000010": 1,
+        "000011": 1,
+        "000100": 1,
+        "000101": 1,
+        "000110": 1,
+        "000111": 1,
+        "001000": 1,
+        "001001": 1,
+        "001010": 1,
+        "001011": 1,
+        "001100": 1,
+        "001101": 1,
+        "001110": 1,
+        "001111": 1,
+        "010000": 1,
+        "010001": 1,
+        "010010": 1,
+        "010011": 1,
+        "010100": 1,
+        "010101": 1,
+        "010110": 1,
+        "010111": 1,
+        "011000": 1,
+        "011001": 1,
+        "011010": 1,
+        "011011": 1,
+        "011100": 1,
+        "011101": 1,
+        "011110": 1,
+        "011111": 1,
+        "100000": 1,
+        "100001": 1,
+        "100010": 1,
+        "100011": 1,
+        "100100": 1,
+        "100101": 1,
+        "100110": 1,
+        "100111": 1,
+        "101000": 1,
+        "101001": 1,
+        "101010": 1,
+        "101011": 1,
+        "101100": 1,
+        "101101": 1,
+        "101110": 1,
+        "101111": 1,
+        "110000": 1,
+        "110001": 1,
+        "110010": 1,
+        "110011": 1,
+        "110100": 1,
+        "110101": 1,
+        "110110": 1,
+        "110111": 1,
+        "111000": 1,
+        "111001": 1,
+        "111010": 1,
+        "111011": 1,
+        "111100": 1,
+        "111101": 1,
+        "111110": 1,
+        "111111": 1
+      },
+      "truth": {
+        "000000": 1,
+        "000001": 1,
+        "000010": 1,
+        "000011": 1,
+        "000100": 1,
+        "000101": 1,
+        "000110": 1,
+        "000111": 1,
+        "001000": 1,
+        "001001": 1,
+        "001010": 1,
+        "001011": 1,
+        "001100": 1,
+        "001101": 1,
+        "001110": 1,
+        "001111": 1,
+        "010000": 1,
+        "010001": 1,
+        "010010": 1,
+        "010011": 1,
+        "010100": 1,
+        "010101": 1,
+        "010110": 1,
+        "010111": 1,
+        "011000": 1,
+        "011001": 1,
+        "011010": 1,
+        "011011": 1,
+        "011100": 1,
+        "011101": 1,
+        "011110": 1,
+        "011111": 1,
+        "100000": 1,
+        "100001": 1,
+        "100010": 1,
+        "100011": 1,
+        "100100": 1,
+        "100101": 1,
+        "100110": 1,
+        "100111": 1,
+        "101000": 1,
+        "101001": 1,
+        "101010": 1,
+        "101011": 1,
+        "101100": 1,
+        "101101": 1,
+        "101110": 1,
+        "101111": 1,
+        "110000": 1,
+        "110001": 1,
+        "110010": 1,
+        "110011": 1,
+        "110100": 1,
+        "110101": 1,
+        "110110": 1,
+        "110111": 1,
+        "111000": 1,
+        "111001": 1,
+        "111010": 1,
+        "111011": 1,
+        "111100": 1,
+        "111101": 1,
+        "111110": 1,
+        "111111": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B-cap7",
+      "policy": "cap",
+      "ok": true,
+      "exact": false,
+      "decision": null,
+      "expected": "proved",
+      "bindings": 128,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool, c: bool, d: bool, e: bool, f: bool, g: bool) -> int:\n    return scale(x) if a else scale(x)\n",
+      "counts": {},
+      "truth": {
+        "0000000": 1,
+        "0000001": 1,
+        "0000010": 1,
+        "0000011": 1,
+        "0000100": 1,
+        "0000101": 1,
+        "0000110": 1,
+        "0000111": 1,
+        "0001000": 1,
+        "0001001": 1,
+        "0001010": 1,
+        "0001011": 1,
+        "0001100": 1,
+        "0001101": 1,
+        "0001110": 1,
+        "0001111": 1,
+        "0010000": 1,
+        "0010001": 1,
+        "0010010": 1,
+        "0010011": 1,
+        "0010100": 1,
+        "0010101": 1,
+        "0010110": 1,
+        "0010111": 1,
+        "0011000": 1,
+        "0011001": 1,
+        "0011010": 1,
+        "0011011": 1,
+        "0011100": 1,
+        "0011101": 1,
+        "0011110": 1,
+        "0011111": 1,
+        "0100000": 1,
+        "0100001": 1,
+        "0100010": 1,
+        "0100011": 1,
+        "0100100": 1,
+        "0100101": 1,
+        "0100110": 1,
+        "0100111": 1,
+        "0101000": 1,
+        "0101001": 1,
+        "0101010": 1,
+        "0101011": 1,
+        "0101100": 1,
+        "0101101": 1,
+        "0101110": 1,
+        "0101111": 1,
+        "0110000": 1,
+        "0110001": 1,
+        "0110010": 1,
+        "0110011": 1,
+        "0110100": 1,
+        "0110101": 1,
+        "0110110": 1,
+        "0110111": 1,
+        "0111000": 1,
+        "0111001": 1,
+        "0111010": 1,
+        "0111011": 1,
+        "0111100": 1,
+        "0111101": 1,
+        "0111110": 1,
+        "0111111": 1,
+        "1000000": 1,
+        "1000001": 1,
+        "1000010": 1,
+        "1000011": 1,
+        "1000100": 1,
+        "1000101": 1,
+        "1000110": 1,
+        "1000111": 1,
+        "1001000": 1,
+        "1001001": 1,
+        "1001010": 1,
+        "1001011": 1,
+        "1001100": 1,
+        "1001101": 1,
+        "1001110": 1,
+        "1001111": 1,
+        "1010000": 1,
+        "1010001": 1,
+        "1010010": 1,
+        "1010011": 1,
+        "1010100": 1,
+        "1010101": 1,
+        "1010110": 1,
+        "1010111": 1,
+        "1011000": 1,
+        "1011001": 1,
+        "1011010": 1,
+        "1011011": 1,
+        "1011100": 1,
+        "1011101": 1,
+        "1011110": 1,
+        "1011111": 1,
+        "1100000": 1,
+        "1100001": 1,
+        "1100010": 1,
+        "1100011": 1,
+        "1100100": 1,
+        "1100101": 1,
+        "1100110": 1,
+        "1100111": 1,
+        "1101000": 1,
+        "1101001": 1,
+        "1101010": 1,
+        "1101011": 1,
+        "1101100": 1,
+        "1101101": 1,
+        "1101110": 1,
+        "1101111": 1,
+        "1110000": 1,
+        "1110001": 1,
+        "1110010": 1,
+        "1110011": 1,
+        "1110100": 1,
+        "1110101": 1,
+        "1110110": 1,
+        "1110111": 1,
+        "1111000": 1,
+        "1111001": 1,
+        "1111010": 1,
+        "1111011": 1,
+        "1111100": 1,
+        "1111101": 1,
+        "1111110": 1,
+        "1111111": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B-and-call",
+      "policy": "observe",
+      "ok": true,
+      "exact": false,
+      "decision": null,
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    a and scale(x)\n    return 2*x\n",
+      "counts": {},
+      "truth": {
+        "00": 0,
+        "01": 0,
+        "10": 1,
+        "11": 1
+      },
+      "witness": null
+    },
+    {
+      "id": "B-or-call",
+      "policy": "observe",
+      "ok": true,
+      "exact": false,
+      "decision": null,
+      "expected": "refuted",
+      "bindings": 4,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool, b: bool) -> int:\n    a or scale(x)\n    return 2*x\n",
+      "counts": {},
+      "truth": {
+        "00": 1,
+        "01": 1,
+        "10": 0,
+        "11": 0
+      },
+      "witness": null
+    },
+    {
+      "id": "R-direct",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    return scale(x)\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          1,
+          9
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": true
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "proved",
+        "has_return_node": true,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": true
+      }
+    },
+    {
+      "id": "R-local",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    v = scale(x)\n    return v\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          1,
+          9
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": true
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "proved",
+        "has_return_node": true,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": true
+      }
+    },
+    {
+      "id": "R-ternary",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    return scale(x) if a else scale(x)\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          1,
+          9
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "proved",
+        "has_return_node": false,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-one",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    return scale(x) if a else x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-local-branch",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    v = scale(x)\n    return v if a else x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "proved",
+        "has_return_node": false,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-if",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    if a:\n        return scale(x)\n    return x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-expression",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    scale(x)\n    return scale(x)\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          2,
+          6
+        ],
+        "1": [
+          2,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          2,
+          9
+        ],
+        "1": [
+          2,
+          9
+        ]
+      },
+      "depends_on_value": true,
+      "expected_proved_after": [
+        "independent"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "unknown",
+            "(2 * x)",
+            "unknown"
+          ]
+        ],
+        "proved": [
+          "independent"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false,
+        "http": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(2 * x)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-unused",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    scale(x)\n    return x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          1,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "depends_on_value": false,
+      "expected_proved_after": [
+        "independent",
+        "outer"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer"
+        ],
+        "call_count": "proved",
+        "has_return_node": false,
+        "http": [
+          "independent",
+          "outer"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "proved",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-unused-branch",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    if a:\n        scale(x)\n    return x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          1,
+          6
+        ]
+      },
+      "depends_on_value": false,
+      "expected_proved_after": [
+        "independent",
+        "outer"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      },
+      "revoked": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false,
+        "http": [
+          "independent",
+          "outer"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            null
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": "refuted",
+        "has_return_node": false
+      }
+    },
+    {
+      "id": "R-pure",
+      "ok": true,
+      "withdraw_ok": true,
+      "restore_ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, a: bool) -> int:\n    return x+x\n\ndef independent(x: int) -> int:\n    return x+x\n",
+      "oracle_2x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          0,
+          6
+        ]
+      },
+      "oracle_3x": {
+        "0": [
+          0,
+          6
+        ],
+        "1": [
+          0,
+          6
+        ]
+      },
+      "depends_on_value": false,
+      "expected_proved_after": [
+        "independent",
+        "outer"
+      ],
+      "old_unchanged": true,
+      "before": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": null,
+        "has_return_node": true
+      },
+      "revoked": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer"
+        ],
+        "call_count": null,
+        "has_return_node": true,
+        "http": [
+          "independent",
+          "outer"
+        ]
+      },
+      "restored": {
+        "claims": [
+          [
+            "proved",
+            "(x * 2)",
+            "proved"
+          ]
+        ],
+        "proved": [
+          "independent",
+          "outer",
+          "scale"
+        ],
+        "call_count": null,
+        "has_return_node": true
+      }
+    }
+  ]
+}

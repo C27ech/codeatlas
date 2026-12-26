@@ -220,3 +220,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 ## 20. R1 第二轮复审补修（1ba0cea → 84d26cf）
 
 独立复审 `docs/review/r1-second-1ba0cea`：新 48 项由 7 符合/41 不符修至 **48/48**（C 27 行内存/保存/新进程重开全精确；A 10/10、S 1/1、L 3/3、D 5/5、T 2/2；HTTP direct/fixed/if_else 3/3）。源码/操作回放按有限入口布尔绑定具体执行赋值、翻转、别名、短路与三元选中支；计数规则升 v3、证书 event-count-paths-2，保存/追加/激活接受按路径执行的条件目标事件并完整重放验证。材料实际摘要写入 proof_binding，快速缓存按实际材料/图摘要失效，隔离视图移除证明图/当前判定并保留 legacy_original_*；D-source/result/operation/root 暖冷均无 proved。参数槽位改声明顺序；三类显式目标并集归一入投影基线与重建；无调用函数不再产生 N²（N=4/8/16/32 加旁观：断言 4/8/16/32，字节 159468/311530/617634/1232656）。旧 50、114、576、参考 441、identity 49/59、WebKit 8/8、干净/local 443 均通过。仍不宣告 CA62-08/R2 或未修语义范围；详见 [R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md](v062/R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md)。
+
+
+## 21. R1 第三轮复审补修与 CA62-08 守卫适配（dedc9e3 → f6df154）
+
+按 `docs/review/r1-dedc9e3`：保留并提交复审者已保存撤销→恢复修复；补齐最后 5 项 R（`R-ternary/R-one/R-local-branch/R-if/R-expression`），新 31 项由原版 21/31、本地修复 26/31 到最终 **31/31**（B 精确 18 程序132/132绑定、cap7 弃答1、观察2；R 10 撤销+恢复全过）。新增 invalidation-only 旧返回依赖（值/选择/覆盖写/丢弃语义）贯穿投影/恢复/反向索引/校验/消费者；schema 升 proof-graph-2/proof-binding-2，旧同名记录隔离不自动重算；独立 `R-unused*`/`R-pure` 保留。CA62-08 守卫适配器 `codeatlas/ca62_guards.py` + `scripts/ca62_guard_adapter.py` 独立判卷 **729/729 相容（真值343）/729/729 蕴含（真值125）/不对称0**，32 项单测；未接线旧搜索，未完成其余 CA62 数学表。干净/local 完整测试 **478/478**，旧48+HTTP3/3、旧50、旧114、576、441、identity49 保持；WebKit 本轮默认检查在最终重建 DOM 等待超时未通过，如实列残余。详见 [R1_DEDC9E3_REPAIR_DELIVERY.md](v062/R1_DEDC9E3_REPAIR_DELIVERY.md)。

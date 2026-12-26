@@ -579,3 +579,11 @@ class OpenAICompatibleProvider(Provider)
 - **槽位**：倍率 `input_slot` 为函数声明形参顺序索引（`param_names.index(x)`），写进 predicate、answer、scope、`declared_slots`、证书 `input_slot/param_name/slot_map_id`；外部追加和回放按实体声明参数校验。若未来改用独立数值槽命名空间需另交显式映射，不在本契约内。
 - **显式目标**：`proof_call_targets`、`call_count_protections`、`previous_call_count_targets` 取并集归一；`projection_base.call_target_specs` 持久化，重建时恢复为 `proof_call_targets` 并参与深重建。无真实调用者仅为显式目标或（恰有一个全局已调用目标时）该目标生成零次对照；多目标项目不穷举无调用函数。实际调用边始终保留。内部登记已贯通保存/重开；外部 UI/配置接线未声明。
 - **展示一致性**：bootstrap/acceptance 共享同一 snapshot side；所有 `/api/proof`、`/api/query` inspect 行级/顶层支持与搜索读取经隔离的有效视图。审计历史字段明确标 `legacy_original_*`。
+
+
+## 7. v0.6.2 R1 第三轮复审 + CA62-08 守卫契约（2026-12-27，代码 `f6df154`）
+
+- **旧返回失效依赖（仅撤销资格）**：`legacy_dependencies` 每条 `schema=legacy-return-dependency-1`、`rule=invalidation-only`、`grants_proof=false`，记录 `subject_id/claim_id/operations/observed_call_operations/callees/premise_assertions/basis_root_ids/analysis/ambiguous/status/withdrawn_*`。状态由当前 `revoked_roots` 与已结算前提 decisions 计算：basis 根被撤销或前提非 `proved` → withdrawn；analysis incomplete/ambiguous → withdrawn；否则 active 仅表示未失依据，**不是证明资格**。投影从 `projection_base` 原始 claim/实体字段/族/关系重建；withdrawn 旧 claim 变 unknown/quarantined、`proof_gap=dependency_withdrawn`、记录 `proof_dependency_*`；只撤返回相关 `LEGACY_RETURN_TAGS`，不撤 `strict_decrease/clamp_decrement` 等状态标签；恢复回到原值且父/旧版本不变。不透明被调（无源码锚点的旧函数）不造根也不新增证明。
+- **迁移内覆盖写**：`return` 数值证明只保留实际流入返回值的调用 occurrence；被覆盖/丢弃的调用由调用计数独立处理；`v=scale(x); v=x+x; return v` 不依赖 scale，别名读到旧版本时仍依赖。
+- **schema v2**：`GRAPH_SCHEMA=proof-graph-2`、`BINDING_SCHEMA=proof-binding-2`；旧 schema1 记录按历史风险隔离且不可保存/激活为当前，不自动重算；重建须从源码生成新图。`verify_reverse_indexes` 增 `subject_to_legacy_dependencies`、`root_to_dependent_legacy_dependencies`、`assertion_to_dependent_legacy_dependencies`、`claim_to_legacy_dependencies`。`proof_view` 增 `legacy_dependencies`；inspect 行级 `proof_legacy_dependencies`；claims/entities/族/关系与搜索/HTTP 全部同源。
+- **CA62-08 守卫适配器**：命令行输入 JSONL，逐行恰输出 `{id, compatible, left_implies_right}`（后两项 JSON bool）。规范输入 `*01` 三字符按 a,b,c 建模：`compatible = L∩R≠∅`，`left_implies_right = L⊆R`（空 L 时蕴含为真但诊断标空真/无解，不宣称可执行）。`--explain` 可选输出诊断；未知/不透明、预算超额（默认12原子/512节点/64深度/256步）保守 false/false 并不伪造 witness。扩展结构（literal/bound_bool/not/and/or/opaque/sequence assign+guard 等）见 `codeatlas/ca62_guards.py` 文档；一般算术/外部谓词不透明。旧搜索兼容函数未接线，不属本契约交付。

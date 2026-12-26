@@ -1,3 +1,5 @@
+> **后续补修提示（2026-12-27）**：本轮之后 `docs/review/r1-dedc9e3` 指出被撤销数值依据仍可经未迁移旧返回声明出现；已由代码 `f6df154` 补修（旧返回依赖仅撤销/恢复、schema v2），并交付 CA62-08 守卫适配器。最新结果见 [R1 第三轮交付](R1_DEDC9E3_REPAIR_DELIVERY.md)。
+
 # CodeAtlas v0.6.2 · R1 第二轮复审补修交付（1ba0cea → 84d26cf）
 
 **独立复审工单** `docs/review/r1-second-1ba0cea/README.md`、`handoff.md`、`review.py`、`http_check.py`、`cases.csv`、`results/new.json`  

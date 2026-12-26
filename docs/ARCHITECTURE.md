@@ -334,3 +334,10 @@ tests/                   自动化与集成测试
 - **版本化入口绑定轨迹**：`replay_call_trace` 对函数全部布尔入口赋值（上限 6 变量/64 路径）按 Python 求值顺序具体执行赋值、翻转、别名、`not`、短路、比较、三元选中支与直接闭合调用；赋值产生新版本，三元未选中支与短路未执行调用不产生事件。`call.count_exact` v3 / `event-count-paths-2` / `entry-bindings-versioned-trace-v2`：所有可行路径次数为 1 才支持，否则须有独立回放命中非 1 路径的入口绑定见证；回放侧从源码/操作独立重放全部绑定，接受按路径执行的条件目标事件但拒绝覆盖不全、错顺序、错绑定与假见证。`return.direct_poly`/`return.compose_call` 同步升 v3。
 - **材料摘要与统一消费者视图**：`proof_material_digest` 覆盖源文件内容、全部操作、函数结果/合同字段、claims、等价关系/族与目标规格并写入 `proof_binding.material_digest`；快速校验检查实际摘要，缓存键使用实际材料+实际图摘要，不再复用材料失配前的旧缓存。`legacy_state`/隔离视图移除当前 `proof_graph`、隔离 `proof_summary`、清除实体 proof 字段并把 claim `proof_decision` 降 unknown（原值保留 `legacy_original_*`）；所有查询/搜索/HTTP 不再出现已证。旧规则 v2 或缺少材料摘要的同名旧记录隔离，不宣称自动重算。
 - **契约与规模**：倍率槽位取声明形参顺序并在谓词/作用域/答案/证书/回放一致校验（L 3/3）；显式/保护/历史目标三载体并集归一，写入投影基线并由重建恢复（T 2/2）；无调用函数默认只为显式目标或单一全局目标生成零次对照，多目标项目不再产生 N²。bootstrap 与 acceptance 共享 snapshot side 降低 UI 重载成本（WebKit 8/8 于 84d26cf）。详见 [R1 第二轮复审补修交付](v062/R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md)。
+
+
+### 10.11 R1 第三轮复审补修 + CA62-08 守卫适配器（dedc9e3 → f6df154）
+
+- **旧返回失效依赖**：`analyze_legacy_return_dependencies` 对未迁移但有调用的旧 `normal_return` claim 做赋值版本/分支/三元/短路/选择条件/丢弃表达式的调用结果影响分析，登记 `legacy_dependencies`（`grants_proof:false`，仅撤销资格）。撤销依据根或前提未证 → 旧 claim/标签/族/关系退出确定资格并在 `proof_view`/inspect/`/api/proof`/搜索/HTTP 一致可见；清空撤销后从 `projection_base` 原始 claim 与实体字段恢复；`R-unused`/`R-unused-branch`/`R-pure` 独立事实保留。`_inline_function_return` 只保留真正流入返回值的调用 occurrence，覆盖写不误依赖。桥接未具名/无源码锚点被调保持不透明，不误伤既有 `fixed`/`same_result` 旧结论。
+- **版本与校验**：`proof_graph`/`proof_binding` 升 schema v2；旧 schema 记录按历史风险隔离、不自动重算。反向索引新增旧依赖四张表并重算核对；快速/深校验重算依赖状态、投影一致性与整图重建。保留复审者对已保存撤销→恢复的不可变基线修复与证据脚本真实落盘步骤。
+- **CA62-08 守卫适配**：`codeatlas/ca62_guards.py` + `scripts/ca62_guard_adapter.py` 对有限布尔守卫输出三键结果（`compatible`, `left_implies_right`）；覆盖规范 3 字符模式及文档化扩展（相同名不同绑定、覆盖写序列、无解/空真、未知/不透明、预算），无解/超预算/未知保守处理。独立判卷 729/729 相容（真值343）、729/729 蕴含（真值125）、不对称0；32 项单测。旧 `search._conditions_compatible` 尚未接线，不宣告完整 CA62-08。详见 [R1 第三轮补修与 CA62-08 交付](v062/R1_DEDC9E3_REPAIR_DELIVERY.md)。
