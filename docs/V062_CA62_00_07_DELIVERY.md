@@ -1,7 +1,7 @@
 # CodeAtlas v0.6.2 · 首批 CA62-00 至 CA62-07 交付与复测
 
 **起点** `8c27cc9c01a0e78c492523ae9dc57d45a8c7bdfe`（分析版本 `ca-2026.12.13`、规则 `rules-v0.3`）
-**本批代码提交**见文末“实际提交与产物”；分析版本升至 **`ca-2026.12.14`**（M1 判等规则变更），规则版本保持 `rules-v0.3`。
+**本批代码提交** `0b7dd24ee2b5dc719805f2bffa926e17e8d072ad`；分析版本升至 **`ca-2026.12.14`**（M1 判等规则变更），规则版本保持 `rules-v0.3`。
 **范围** 只完成工单首批 CA62-00..07（M0/M10a/M6a + M1），不把 M2–M5、M6b–M10b 或后续 B5–B8 记为已通过；不启动真实模型、外部大样本或自动修改。
 
 ## 1. 基线、环境与冻结复采
@@ -102,6 +102,6 @@ python3 -B -m unittest discover -s tests -v
 
 ## 6. 实际提交与产物
 
-- 代码/测试/文档提交：本批提交见仓库 `git log --oneline`（父提交 `8c27cc9`；本次提交由最终响应给出准确 SHA）。
+- 代码/测试/文档提交：`0b7dd24ee2b5dc719805f2bffa926e17e8d072ad`（[commit](https://github.com/C27ech/codeatlas/commit/0b7dd24ee2b5dc719805f2bffa926e17e8d072ad)，父提交 `8c27cc9`；随后仅提交交付记录/占位符更新）。
 - 变更文件：`codeatlas/polynomial.py`（新）、`codeatlas/proof_types.py`（新）、`codeatlas/proof_policy.py`（新）、`codeatlas/v062_acceptance.py`（新）、`codeatlas/assertion_schema.json`（新，产品侧交换 schema）、`codeatlas/engine.py`、`codeatlas/search.py`、`codeatlas/query_api.py`、`codeatlas/server.py`、`codeatlas/structure_builder.py`、`codeatlas/__init__.py`、`scripts/v062_acceptance.py`、`tests/test_v062_first_batch.py`、`tests/test_enrichment.py`、`web/src/mock/data.ts`、文档；未改 `docs/review/`、`工程框架/`、`audit-full/`。
 - 复跑材料：`docs/v062/ca62_00_07/before/`、`docs/v062/ca62_00_07/after/`、`docs/v062/CA62_M1_RULES.md`、`docs/v062/ca62_00_07/delivery.csv`。
