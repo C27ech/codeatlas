@@ -775,7 +775,8 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         },
         "projection_base": {"claims": base_claims, "entity_tags": base_tags,
                             "structure": copy.deepcopy(snapshot.get("structure")),
-                            "relations": copy.deepcopy(snapshot.get("relations"))},
+                            "equif_relations": [copy.deepcopy(r) for r in (snapshot.get("relations") or [])
+                                                if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]},
         "claim_assertion": claim_assertion,
         "normal_assertions": normal_assertion, "factor_assertions": factor_assertion,
     }
@@ -933,10 +934,18 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
                 if not str(fam.get("shared_summary") or "").startswith("[证明撤回]"):
                     fam["shared_summary"] = "[证明撤回] 成员证明不完整或冲突，数值等价族不可作为当前证明；" + str(fam.get("shared_summary") or "")
         out["structure"] = st
-    if isinstance(base.get("relations"), list):
+    if isinstance(snapshot.get("relations"), list):
+        equif_base = base.get("equif_relations")
+        if not isinstance(equif_base, list):
+            equif_base = [r for r in (base.get("relations") or []) if isinstance(r, dict)
+                          and r.get("type") == "EQUIV_FOR"]
+        equif_by_id = {str(r.get("id")): r for r in equif_base if isinstance(r, dict)}
         rels = []
-        for raw in base["relations"]:
-            r = copy.deepcopy(raw)
+        for raw in snapshot["relations"]:
+            if not isinstance(raw, dict):
+                rels.append(raw); continue
+            base_rel = equif_by_id.get(str(raw.get("id"))) if raw.get("type") == "EQUIV_FOR" else None
+            r = copy.deepcopy(base_rel if base_rel is not None else raw)
             if r.get("type") == "EQUIV_FOR":
                 f_ok = True
                 for sid in (r.get("source"), r.get("target")):
@@ -974,7 +983,9 @@ def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (
     base["entity_tags"] = {e["id"]: list(e.get("behavior_tags") or []) for e in out.get("entities") or []
                            if isinstance(e, dict) and e.get("id") in migrated}
     base["structure"] = copy.deepcopy(out.get("structure"))
-    base["relations"] = copy.deepcopy(out.get("relations"))
+    base["equif_relations"] = [copy.deepcopy(r) for r in (out.get("relations") or [])
+                               if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]
+    base.pop("relations", None)
     graph["digest"] = proof_graph_digest(graph)
     errs = verify_reverse_indexes(graph)
     if errs:
