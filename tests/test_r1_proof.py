@@ -181,7 +181,7 @@ class RealProofChainTests(unittest.TestCase):
     def test_k0_to_k4_real_chain_settlement_projection_and_search(self):
         k0 = self._snap("K0")
         graph = k0["proof_graph"]
-        self.assertEqual(graph["schema"], "proof-graph-1")
+        self.assertEqual(graph["schema"], "proof-graph-2")
         self.assertFalse(legacy_state(k0)["applies"])
         by_subject = _by_subject(graph)
         self.assertEqual({a["predicate"].get("factor") for a in by_subject["fn:calc.py:scale"]
@@ -315,6 +315,28 @@ class RealProofChainTests(unittest.TestCase):
                 "as:fn:calc.py:preview:return_scale:math_int:3"], "proved")
         finally:
             server.shutdown(); server.server_close(); thread.join()
+
+    def test_restore_from_saved_revocations_matches_original_claims(self):
+        k0 = self._snap("K0")
+        store = Store(self.db, self.root)
+        store.save_snapshot(k0)
+        roots = k0["proof_graph"]["roots"]
+        definition = next(k for k, v in roots.items()
+                          if v["subject_id"] == "fn:calc.py:scale" and v["kind"] == "source_anchor")
+        scan = next(k for k, v in roots.items()
+                    if v["subject_id"] == "fn:calc.py:preview" and v["kind"] == "call_event_scan")
+        for root in (definition, scan):
+            store.save_snapshot(revoke_snapshot_proof(store.get_snapshot_raw(), root_ids=[root]))
+        withdrawn = store.get_snapshot_raw()
+        self.assertTrue(any(c.get("proof_gap") for c in withdrawn["claims"]))
+        restored = revoke_snapshot_proof(withdrawn, root_ids=[], replace=True)
+        store.save_snapshot(restored)
+        current = Store(self.db, self.root).get_snapshot_raw()
+        self.assertEqual(current["parent_id"], withdrawn["id"])
+        self.assertEqual(current["claims"], k0["claims"])
+        self.assertEqual(current["proof_summary"]["decisions"], k0["proof_summary"]["decisions"])
+        self.assertEqual(store.get_snapshot_raw(withdrawn["id"]), withdrawn)
+        self.assertEqual(store.get_snapshot_raw(k0["id"]), k0)
 
     def test_conflict_evidence_isolated_and_reverse_indexes_consistent(self):
         k0 = self._snap("K0")
@@ -715,6 +737,157 @@ class RealProofChainTests(unittest.TestCase):
             self.assertNotIn("scale", proved, mode)
             with self.assertRaises(ValueError):
                 Store(self.db, self.root).activate_snapshot("D2")
+
+    def test_legacy_return_dependencies_withdraw_restore_and_consumers(self):
+        """R direct/local/ternary/branches/discarded calls: revocation is
+        persisted, observable through inspect/search, restored from the saved
+        revoked snapshot, and independent returns keep their original claim.
+        """
+        head = ("def scale(x: int) -> int:\n    return 2*x\n\n"
+                "def outer(x: int, a: bool) -> int:\n    ")
+        tail = "\n\ndef independent(x: int) -> int:\n    return x+x\n"
+        question = "哪些函数返回输入的两倍"
+        # (label, body, expected proved titles after scale-root revocation,
+        #  expected outer claim strength after revocation)
+        cases = [
+            ("direct", "return scale(x)", ["independent"], "unknown"),
+            ("local", "v = scale(x)\nreturn v", ["independent"], "unknown"),
+            ("ternary", "return scale(x) if a else scale(x)", ["independent"], "unknown"),
+            ("one", "return scale(x) if a else x+x", ["independent"], "unknown"),
+            ("local-branch", "v = scale(x)\nreturn v if a else x+x", ["independent"], "unknown"),
+            ("if", "if a:\n    return scale(x)\nreturn x+x", ["independent"], "unknown"),
+            ("expression", "scale(x)\nreturn scale(x)", ["independent"], "unknown"),
+            ("unused", "scale(x)\nreturn x+x", ["independent", "outer"], "proved"),
+            ("unused-branch", "if a:\n    scale(x)\nreturn x+x", ["independent", "outer"], "proved"),
+            ("pure", "return x+x", ["independent", "outer"], "proved"),
+            ("overwrite-independent", "v = scale(x)\nv = x+x\nreturn v",
+             ["independent", "outer"], "proved"),
+            ("overwrite-alias-dependent", "v = scale(x)\nw = v\nv = x+x\nreturn w",
+             ["independent"], "unknown"),
+            ("selection-condition-dependent", "return x+x if scale(x) > 0 else x+x",
+             ["independent"], "unknown"),
+        ]
+        for label, body, expected_proved, expected_strength in cases:
+            src = head + body.replace("\n", "\n    ") + tail
+            with self.subTest(label=label), tempfile.TemporaryDirectory(prefix="r1-dep-") as td:
+                p = Path(td); db = p / "db.sqlite3"
+                (p / "calc.py").write_text(src, encoding="utf-8")
+                snap = build_snapshot(p, snapshot_id="base", seq=1)
+                st = Store(db, p)
+                st.save_snapshot(snap)
+                base_raw = st.get_snapshot_raw("base")
+
+                def view(snapshot):
+                    claims = [c for c in snapshot["claims"]
+                              if c["subject"] == "fn:calc.py:outer"
+                              and c["predicate"] == "normal_return"]
+                    hits = search_snapshot(snapshot, question)["results"]
+                    out = execute_query(snapshot, {
+                        "v": "ca-query-1", "snapshot": snapshot["id"], "op": "inspect",
+                        "args": {"ids": ["fn:calc.py:outer"], "parts": ["support"]}})
+                    dep = out.get("proof_dependency") or {}
+                    count = [a["decision"] for a in dep.get("assertions", [])
+                             if a["subject_id"] == "fn:calc.py:outer"
+                             and a["predicate"]["kind"] == "call_count"
+                             and a["predicate"]["callee_id"] == "fn:calc.py:scale"]
+                    outer_ent = next(e for e in snapshot["entities"]
+                                     if e.get("kind") == "function" and e.get("name") == "outer")
+                    return {
+                        "claims": [[c.get("strength"), c.get("value"), c.get("proof_decision")]
+                                   for c in claims],
+                        "proved": sorted(r["title"] for r in hits if r.get("strength") == "proved"),
+                        "call_count": count,
+                        "legacy": {d["id"]: (d["status"], d["grants_proof"])
+                                   for d in dep.get("legacy_dependencies", [])},
+                        "tags": list(outer_ent.get("behavior_tags") or []),
+                        "has_normal_assertion": any(
+                            a["subject_id"] == "fn:calc.py:outer"
+                            and a["predicate"]["kind"] == "normal_return"
+                            for a in (snapshot.get("proof_graph") or {}).get("assertions", {}).values()),
+                    }
+
+                before = view(snap)
+                self.assertIn("outer", before["proved"], label)
+                self.assertIn("returns_double", before["tags"], label)
+                dep_records = list((snap["proof_graph"].get("legacy_dependencies") or {}).values())
+                migrated_labels = {"pure", "direct", "local", "overwrite-independent",
+                                   "overwrite-alias-dependent"}
+                if label in migrated_labels:
+                    self.assertTrue(before["has_normal_assertion"], label)
+                else:
+                    self.assertFalse(before["has_normal_assertion"], label)
+                    self.assertTrue(abs(len(dep_records) - 1) == 0, label)
+                    # Legacy dependencies are invalidation-only; never new proof.
+                    self.assertTrue(all(d.get("grants_proof") is False for d in dep_records), label)
+
+                root = next(k for k, v in snap["proof_graph"]["roots"].items()
+                            if v["subject_id"] == "fn:calc.py:scale" and v["kind"] == "source_anchor")
+                revoked_snap = revoke_snapshot_proof(snap, root_ids=[root])
+                st.save_snapshot(revoked_snap)
+                after = view(Store(db, p).get_snapshot_raw())
+                self.assertEqual(after["proved"], expected_proved, label)
+                self.assertEqual(after["claims"][0][0], expected_strength, label)
+                if expected_strength == "unknown":
+                    self.assertEqual(after["claims"][0][2], "unknown", label)
+                    self.assertNotIn("returns_double", after["tags"], label)
+                    if label not in migrated_labels:
+                        self.assertFalse(after["has_normal_assertion"], label)
+                        # The dependency record reports the actual withdrawn basis.
+                        self.assertTrue(any(st == "withdrawn" and grants is False
+                                            for st, grants in after["legacy"].values()), label)
+                        if label == "ternary":
+                            app = AppState(p, db_path=db, seed=False)
+                            pv = app.proof(subject_id="fn:calc.py:outer").get("proof") or {}
+                            deps = pv.get("legacy_dependencies") or []
+                            self.assertEqual(len(deps), 1)
+                            self.assertEqual(deps[0].get("status"), "withdrawn")
+                            self.assertIs(deps[0].get("grants_proof"), False)
+                            outer_claim = next(c for c in app.store.get_snapshot_raw()["claims"]
+                                               if c["subject"] == "fn:calc.py:outer"
+                                               and c["predicate"] == "normal_return")
+                            self.assertIs(outer_claim.get("proof_eligible"), False)
+                    else:
+                        self.assertTrue(after["has_normal_assertion"], label)
+                else:
+                    self.assertIn("returns_double", after["tags"], label)
+                # Revocation does not recompute unrelated call-count evidence.
+                if label == "unused-branch":
+                    self.assertEqual(after["call_count"], ["refuted"], label)
+                elif label in ("direct", "local", "local-branch", "unused"):
+                    self.assertEqual(after["call_count"], ["proved"], label)
+
+                # Old published version remains byte-for-byte logical raw/claims.
+                self.assertEqual(Store(db, p).get_snapshot_raw("base")["claims"],
+                                 base_raw["claims"])
+                self.assertEqual(view(Store(db, p).get_snapshot_raw("base")), before)
+
+                # Restore by clearing revocations on the *saved revoked* state.
+                restored_in = Store(db, p).get_snapshot_raw()
+                restored = revoke_snapshot_proof(restored_in, root_ids=[], replace=True)
+                st.save_snapshot(restored)
+                reopened = Store(db, p).get_snapshot_raw()
+                self.assertEqual(reopened["parent_id"], restored_in["id"], label)
+                self.assertEqual(reopened["claims"], snap["claims"], label)
+                self.assertEqual(view(reopened), before, label)
+                self.assertEqual(proof_snapshot_validation_errors(reopened, deep=True), [], label)
+
+    def test_previous_proof_schema_records_are_quarantined_not_trusted(self):
+        from codeatlas.proof_finalize import proof_graph_digest
+        snap = self._snap("K0")
+        legacy = copy.deepcopy(snap)
+        legacy["proof_graph"]["schema"] = "proof-graph-1"
+        legacy["proof_graph"]["digest"] = proof_graph_digest(legacy["proof_graph"])
+        legacy["proof_binding"]["schema"] = "proof-binding-1"
+        legacy["proof_binding"]["proof_graph_digest"] = legacy["proof_graph"]["digest"]
+        self.assertTrue(proof_snapshot_validation_errors(legacy, deep=True))
+        self.assertTrue(legacy_state(legacy)["applies"])
+        out = execute_query(legacy, {"v": "ca-query-1", "snapshot": legacy["id"], "op": "inspect",
+                                     "args": {"ids": ["fn:calc.py:preview"], "parts": ["support"]}})
+        self.assertNotIn("proof_dependency", out)
+        self.assertEqual([r["title"] for r in search_snapshot(
+            legacy, "哪些函数返回输入的两倍")["results"] if r.get("strength") == "proved"], [])
+        with self.assertRaises(ValueError):
+            Store(self.db, self.root).save_snapshot(legacy)
 
 
 if __name__ == "__main__":

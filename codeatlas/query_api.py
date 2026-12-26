@@ -1076,16 +1076,22 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                 if not subj:
                     continue
                 pv = proof_view(snapshot, subject_id=str(subj))
-                if pv and pv.get("assertions"):
+                if pv and (pv.get("assertions") or pv.get("legacy_dependencies")):
                     row["proof_assertion_ids"] = [a["id"] for a in pv["assertions"]]
                     row["proof_decisions"] = {a["id"]: a.get("decision") for a in pv["assertions"]}
+                    if pv.get("legacy_dependencies"):
+                        row["proof_legacy_dependencies"] = [
+                            {"id": d.get("id"), "claim_id": d.get("claim_id"),
+                             "status": d.get("status"), "grants_proof": False}
+                            for d in pv["legacy_dependencies"]]
                     views.append(pv)
             if views:
                 # Deduplicate by graph digest+first assertion key.
                 uniq = []
                 seen_v = set()
                 for pv in views:
-                    key = (pv.get("graph_digest"), tuple(a["id"] for a in pv.get("assertions") or []))
+                    key = (pv.get("graph_digest"), tuple(a["id"] for a in pv.get("assertions") or []),
+                           tuple(d.get("id") for d in pv.get("legacy_dependencies") or []))
                     if key not in seen_v:
                         seen_v.add(key); uniq.append(pv)
                 out["proof_dependency"] = uniq[0] if len(uniq) == 1 else uniq

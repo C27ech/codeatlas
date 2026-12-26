@@ -371,7 +371,7 @@ class LegacyIsolationTests(unittest.TestCase):
         # under the R1 supplement: it is not accepted as current evidence.
         current = {"id": "snap_cur", "analysis_version": ANALYSIS_VERSION,
                    "source_hash": "sha-current", "proof_binding": {
-                       "schema": "proof-binding-1", "analysis_version": ANALYSIS_VERSION,
+                       "schema": "proof-binding-2", "analysis_version": ANALYSIS_VERSION,
                        "snapshot_id": "snap_cur", "input_digest": "sha-current"},
                    "claims": [{"id": "c", "strength": "proved"}], "entities": []}
         same, st = isolate_snapshot_for_current_use(current)

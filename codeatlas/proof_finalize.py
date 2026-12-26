@@ -22,8 +22,8 @@ from . import ANALYSIS_VERSION, RULES_VERSION
 from . import engine
 from .polynomial import compare_polynomials, PolyLimits
 
-GRAPH_SCHEMA = "proof-graph-1"
-BINDING_SCHEMA = "proof-binding-1"
+GRAPH_SCHEMA = "proof-graph-2"
+BINDING_SCHEMA = "proof-binding-2"
 RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
     "return.direct_poly": {
         "id": "return.direct_poly", "version": 3,
@@ -58,6 +58,14 @@ RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
 }
 TAG_PROOF_DEPENDENT = {"returns_double", "returns_zero", "returns_constant", "returns_input",
                        "conditional_result", "pure_candidate", "strict_decrease", "clamp_decrement"}
+# Legacy return dependencies govern returned-value behavior only; write/state
+# tags (strict_decrease/clamp_decrement) come from separate storage claims and
+# must not be stripped by a return-claim withdrawal.
+LEGACY_RETURN_TAGS = {"returns_double", "returns_zero", "returns_constant", "returns_input",
+                      "conditional_result", "pure_candidate"}
+LEGACY_DEP_ENTITY_KEYS = ("behavior_tags", "proof_eligible", "proof_gap",
+                          "proof_dependency_id", "proof_dependency_withdrawn_roots",
+                          "proof_dependency_reasons")
 DOMAIN_MAP = {"int": "math_int", "u32": "u32_mod", "math_int": "math_int", "u32_mod": "u32_mod"}
 
 
@@ -105,7 +113,8 @@ def proof_material_digest(snapshot: Any) -> str:
                    "behavior_tags", "poly_signature", "proof_eligible",
                    "proof_normal_return_assertion", "proof_factor_assertion",
                    "proof_factor", "legacy_original_behavior_tags",
-                   "legacy_original_result", "legacy_rule_unverified")
+                   "proof_gap", "proof_dependency_id", "proof_dependency_withdrawn_roots",
+                   "proof_dependency_reasons", "legacy_original_result", "legacy_rule_unverified")
     entities = [{k: e.get(k) for k in entity_keys if k in e}
                 for e in snapshot.get("entities") or [] if isinstance(e, dict)]
     claims = [copy.deepcopy(c) for c in snapshot.get("claims") or [] if isinstance(c, dict)]
@@ -659,13 +668,26 @@ def _inline_function_return(sid: str, ctx: Dict[str, Any], *, stack: Tuple[str, 
             raise _UnsupportedSource("unsupported_statement:" + type(stmt).__name__)
         if ret_expr is None:
             raise _UnsupportedSource("missing_return_expression")
-        # Every call operation the engine recorded in this function must have
-        # been accounted for by the source-derived expression.  Dead or
-        # unparsed calls must not silently vanish from a universal proof.
+        # The return-value dependency analysis distinguishes calls whose
+        # results actually flow into the returned expression from results
+        # overwritten by a later assignment or otherwise discarded.  Keep only
+        # active occurrences; discarded calls remain independent call events
+        # (call_count) and must not become premises of a numeric return proof.
         all_ops = {o.get("id") for o in ctx["calls_from"].get(sid, [])}
-        seen_ops = {o["operation_id"] for o in occurrences}
-        if all_ops != seen_ops:
-            raise _UnsupportedSource("call_operations_not_fully_accounted")
+        dep = analyze_legacy_return_dependencies(sid, ctx)
+        if dep.get("complete"):
+            active_ops = set(dep.get("operations") or [])
+            occurrences = [o for o in occurrences
+                           if str(o.get("operation_id")) in active_ops]
+            seen_ops = {o["operation_id"] for o in occurrences}
+            if seen_ops - all_ops:
+                raise _UnsupportedSource("call_occurrence_not_in_engine_operations")
+        else:
+            # Analysis incomplete: retain the conservative full-coverage
+            # requirement (every recorded call must be accounted for).
+            seen_ops = {o["operation_id"] for o in occurrences}
+            if all_ops != seen_ops:
+                raise _UnsupportedSource("call_operations_not_fully_accounted")
         expr_text = _expr_text_from(ast.fix_missing_locations(ret_expr))
         free = _free_names(ret_expr)
         if free - set(num_params):
@@ -1015,6 +1037,258 @@ def _select_count_targets(snapshot: Dict[str, Any], functions: Dict[str, Any], s
         for callee in sorted(targets):
             pairs.append((sid, callee))
     return pairs
+
+MAX_LEGACY_DEP_STATES = 64
+
+
+def _ops_at_call(owner: str, node: ast.AST, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Resolve the engine call operation(s) at an AST call source location."""
+    key = (owner, getattr(node, "lineno", None), getattr(node, "col_offset", -1) + 1)
+    ops = list(ctx.get("ops_by_loc", {}).get(key) or [])
+    if len(ops) == 1:
+        return ops
+    line_ops = [o for o in ctx.get("ops_by_line", {}).get((owner, key[1]), [])
+                if isinstance(getattr(node, "func", None), ast.Name)
+                and o.get("callee_name") == node.func.id]
+    if len(line_ops) > 1:
+        line_ops.sort(key=lambda o: abs(int((o.get("span") or {}).get("start_col") or 0) - key[2]))
+        if len(line_ops) > 1 and abs(int((line_ops[0].get("span") or {}).get("start_col") or 0) - key[2]) == \
+                abs(int((line_ops[1].get("span") or {}).get("start_col") or 0) - key[2]):
+            return line_ops  # ambiguous same-column: caller marks incomplete and retains all
+    if len(line_ops) == 1:
+        if ops and all(str(o.get("id")) != str(line_ops[0].get("id")) for o in ops):
+            return line_ops + ops
+        return line_ops
+    return ops
+
+
+def analyze_legacy_return_dependencies(sid: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Static influence analysis for pre-existing (unmigrated) normal_return claims.
+
+    Returns the operation IDs whose result values or selection tests can
+    influence any normal return value, following local assignments/aliases
+    with overwrite semantics.  Standalone expression results that are
+    discarded do not flow to returns (though their call events remain).
+    This analysis only identifies WHAT CAN INVALIDATE an old claim; it never
+    proves a return value or grants eligibility.
+
+    `complete=False` means syntax/control flow could not be accounted for;
+    callers must treat the old conclusion as dependency-ambiguous and isolate
+    it (never infer independence from an empty/partial set).
+    """
+    info = (ctx.get("source_info") or {}).get(sid)
+    if info is None:
+        return {"complete": False, "operations": [], "ambiguous": True,
+                "reason": "missing_source_info"}
+    fn = info["fn"]
+    state = {"complete": True, "reason": None}
+
+    def mark_incomplete(reason: str) -> None:
+        if state["complete"]:
+            state["reason"] = reason
+        state["complete"] = False
+
+    def visit_expr(node: Optional[ast.AST], env: Dict[str, Set[str]]) -> Set[str]:
+        if node is None:
+            return set()
+        if isinstance(node, ast.Constant):
+            return set()
+        if isinstance(node, ast.Name):
+            return set(env.get(node.id, set()))
+        if isinstance(node, ast.Call):
+            deps: Set[str] = set()
+            # Evaluation order: callable (if non-name), args, keywords, then
+            # the call result.  Function names themselves are not value deps.
+            if not isinstance(node.func, ast.Name):
+                deps |= visit_expr(node.func, env)
+                mark_incomplete("indirect_or_attribute_call")
+            else:
+                mark_incomplete("call_func_name_evaluated_as_value") if node.func.id in env else None
+            for arg in node.args:
+                if isinstance(arg, ast.Starred):
+                    deps |= visit_expr(arg.value, env)
+                    mark_incomplete("starred_argument")
+                else:
+                    deps |= visit_expr(arg, env)
+            if node.keywords:
+                for kw in node.keywords:
+                    deps |= visit_expr(kw.value, env)
+                mark_incomplete("keyword_call")
+            ops = _ops_at_call(sid, node, ctx)
+            if len(ops) != 1:
+                mark_incomplete("ambiguous_or_missing_call_operation")
+            for op in ops:
+                eid = str(op.get("id") or "")
+                if eid:
+                    deps.add(eid)
+                target = _op_target(op, ctx["functions"])
+                if target is None:
+                    mark_incomplete("unresolved_call_target")
+            return deps
+        if isinstance(node, ast.BoolOp):
+            deps: Set[str] = set()
+            for val in node.values:
+                deps |= visit_expr(val, env)
+            return deps
+        if isinstance(node, ast.IfExp):
+            # The test selects which branch value is returned, so its call
+            # results are dependencies of the resulting value.
+            deps = set(visit_expr(node.test, env))
+            deps |= visit_expr(node.body, env)
+            deps |= visit_expr(node.orelse, env)
+            return deps
+        if isinstance(node, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple,
+                             ast.List, ast.Dict, ast.Set, ast.Subscript,
+                             ast.Attribute, ast.JoinedStr, ast.FormattedValue)):
+            # Value/selection taint: operations/containers merge the call-result
+            # dependencies of their evaluated subexpressions.  Attribute or
+            # subscript reads are state-dependent (covered by control/state
+            # dependencies from assignments); they are not by themselves a
+            # reason to treat the entire return dependency as unknown.
+            deps: Set[str] = set()
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.expr):
+                    deps |= visit_expr(child, env)
+            return deps
+        # Generic lambda/generator/comprehension/etc: conservatively inspect
+        # children, mark incomplete so old call-influenced claims are isolated.
+        deps: Set[str] = set()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                deps |= visit_expr(child, env)
+        mark_incomplete("unsupported_expression:" + type(node).__name__)
+        return deps
+
+    returns: List[Set[str]] = []
+
+    def walk_block(stmts: Sequence[ast.stmt], states: List[Tuple[Dict[str, Set[str]], Set[str]]]) -> List[Tuple[Dict[str, Set[str]], Set[str]]]:
+        current = states
+        for stmt in stmts:
+            nxt: List[Tuple[Dict[str, Set[str]], Set[str]]] = []
+            for env, ctrl in current:
+                if isinstance(stmt, ast.Pass):
+                    nxt.append((env, ctrl)); continue
+                if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
+                        and isinstance(stmt.value.value, str):
+                    nxt.append((env, ctrl)); continue
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                    value_node = stmt.value
+                    if value_node is None:
+                        mark_incomplete("annotation_without_value"); nxt.append((env, ctrl)); continue
+                    deps = visit_expr(value_node, env)
+                    new_env = dict(env)
+                    new_ctrl = set(ctrl)
+                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                    for tgt in targets:
+                        if isinstance(tgt, ast.Name):
+                            # New value version: old binding (and its call-result
+                            # dependencies) is overwritten on this path.
+                            new_env[tgt.id] = set(deps)
+                        elif isinstance(tgt, ast.Attribute):
+                            # Mutating an object field can change a later
+                            # attribute read.  Preserve call-result deps of the
+                            # assigned value/target as path-state dependencies
+                            # (plain p.n = 0 contributes none).
+                            new_ctrl |= set(deps)
+                            new_ctrl |= visit_expr(tgt.value, env)
+                        elif isinstance(tgt, ast.Subscript):
+                            new_ctrl |= set(deps)
+                            new_ctrl |= visit_expr(tgt.value, env)
+                            new_ctrl |= visit_expr(tgt.slice, env)
+                        else:
+                            mark_incomplete("non_name_assignment")
+                    nxt.append((new_env, new_ctrl)); continue
+                if isinstance(stmt, ast.Expr):
+                    # Standalone call/expression: events occur, but a discarded
+                    # numeric result does not flow into a returned value.
+                    visit_expr(stmt.value, env)
+                    nxt.append((env, ctrl)); continue
+                if isinstance(stmt, ast.Return):
+                    deps = visit_expr(stmt.value, env) | set(ctrl)
+                    returns.append(set(deps))
+                    continue  # this path returns; later statements do not run
+                if isinstance(stmt, ast.If):
+                    cond = visit_expr(stmt.test, env)
+                    branch_states: List[Tuple[Dict[str, Set[str]], Set[str]]] = []
+                    if stmt.body:
+                        branch_states = walk_block(stmt.body, [(dict(env), ctrl | cond)])
+                    else:
+                        branch_states = [(dict(env), ctrl | cond)]
+                    if stmt.orelse:
+                        branch_states += walk_block(stmt.orelse, [(dict(env), ctrl | cond)])
+                    else:
+                        branch_states.append((dict(env), ctrl | cond))
+                    nxt.extend(branch_states)
+                    if len(nxt) > MAX_LEGACY_DEP_STATES:
+                        mark_incomplete("state_cap_exceeded")
+                        nxt = nxt[:MAX_LEGACY_DEP_STATES]
+                    continue
+                # Loops/try/with/raise/assert/augassign/imports/nested defs are
+                # outside this influence analysis.  If the function also has
+                # calls, the caller isolates its legacy claim as ambiguous.
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Call):
+                        for op in _ops_at_call(sid, node, ctx):
+                            if op.get("id"):
+                                pass
+                mark_incomplete("unsupported_statement:" + type(stmt).__name__)
+                nxt.append((env, ctrl))
+            current = nxt
+        return current
+
+    try:
+        remaining = walk_block(fn.body, [({}, set())])
+    except Exception as exc:  # analyzer must fail closed, never crash analysis
+        return {"complete": False, "operations": [], "ambiguous": True,
+                "reason": "analysis_exception:" + type(exc).__name__}
+    if not returns:
+        # Fallthrough normal return None carries no call-result value; but
+        # retain control dependencies conservatively if any unsupported path.
+        returns = [set(ctrl) for _env, ctrl in remaining]
+    all_deps: Set[str] = set()
+    for deps in returns:
+        all_deps |= deps
+    ops = sorted(str(o.get("id")) for o in (ctx.get("calls_from") or {}).get(sid, [])
+                 if o.get("id") and str(o.get("id")) in all_deps)
+    # Include any dependency IDs (possibly operations not in calls_from, e.g.
+    # mutation cases) only if they are actual known operation IDs.
+    for did in sorted(all_deps):
+        if did not in ops and did in (ctx.get("ops_by_id") or {}):
+            ops.append(did)
+    ops = sorted(ops)
+    return {"complete": bool(state["complete"]), "operations": ops,
+            "ambiguous": not bool(state["complete"]),
+            "reason": state["reason"]}
+
+
+def _expected_legacy_dependency_state(dep: Dict[str, Any], revoked_roots: Set[str],
+                                      decisions: Dict[str, str],
+                                      roots: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Evaluate an invalidation-only dependency from current revocation/settlement.
+
+    Never returns a positive proof status: active simply means the carried
+    legacy claim has not lost its tracked bases.  The dependency itself is not
+    a certificate and cannot grant eligibility.
+    """
+    if dep.get("ambiguous") or dep.get("analysis") != "complete":
+        return {"status": "withdrawn", "withdrawn_root_ids": [],
+                "withdrawn_assertion_ids": [],
+                "withdrawn_reasons": ["dependency_analysis_incomplete"]}
+    bad_roots = sorted(str(r) for r in (dep.get("basis_root_ids") or [])
+                       if str(r) in revoked_roots or (roots is not None and str(r) not in roots))
+    bad_assertions = sorted(str(a) for a in (dep.get("premise_assertions") or [])
+                            if decisions.get(str(a)) != "proved")
+    reasons: List[str] = []
+    for r in bad_roots:
+        reasons.append("basis_root_revoked:" + r)
+    for a in bad_assertions:
+        reasons.append("premise_not_proved:" + a)
+    if bad_roots or bad_assertions:
+        return {"status": "withdrawn", "withdrawn_root_ids": bad_roots,
+                "withdrawn_assertion_ids": bad_assertions, "withdrawn_reasons": reasons}
+    return {"status": "active", "withdrawn_root_ids": [],
+            "withdrawn_assertion_ids": [], "withdrawn_reasons": []}
+
 
 def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (),
                       revoked_groups: Iterable[str] = ()) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -1398,6 +1672,111 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
                    [info["source_root"], info["exit_root"], srid], [], cert, target_events,
                    ["set:rule:call.count_exact:v3", "set:%s:calls:%s:events" % (sid, callee)])
 
+    # Legacy (unmigrated) normal-return claims may still be carried by the
+    # snapshot.  Track WHICH call results can influence their returned value or
+    # return-selection tests.  These records are invalidation-only: they can
+    # withdraw a carried claim when its basis is revoked but never prove it.
+    legacy_dependencies: Dict[str, Dict[str, Any]] = {}
+    legacy_claim_dependencies: Dict[str, str] = {}
+    drafts: Dict[str, Dict[str, Any]] = {}
+    for sid in sorted(source_info):
+        if sid in normal_assertion:
+            continue  # migrated numeric assertions have explicit certificate chains
+        if not calls_from.get(sid):
+            continue  # no calls -> no call-result invalidation dependency to track
+        info = source_info[sid]
+        ana = analyze_legacy_return_dependencies(sid, ctx)
+        complete = bool(ana.get("complete")) and not bool(ana.get("ambiguous"))
+        observed_ops = sorted(str(o.get("id")) for o in calls_from.get(sid, []) if o.get("id"))
+        ops = set(ana.get("operations") or []) if complete else set(observed_ops)
+        direct: Set[str] = set()
+        ambiguous = not complete
+        for oid in sorted(ops):
+            op = ops_by_id.get(oid)
+            target = _op_target(op, functions) if isinstance(op, dict) else None
+            if target:
+                direct.add(target)
+            else:
+                ambiguous = True
+        drafts[sid] = {"info": info, "claim": info["nr_claim"], "analysis": ana,
+                       "complete": complete, "operations": sorted(ops),
+                       "observed_operations": observed_ops, "direct": direct,
+                       "ambiguous": ambiguous}
+
+    memo_basis: Dict[str, Tuple[Set[str], Set[str], bool]] = {}
+
+    def resolve_basis(cur: str, stack: Set[str]) -> Tuple[Set[str], Set[str], bool]:
+        if cur in memo_basis:
+            return memo_basis[cur]
+        info_c = source_info.get(cur)
+        if info_c is None:
+            # Known callee without a source-anchored proved normal-return
+            # claim (e.g. compiled/external legacy function): its numeric
+            # basis cannot be mapped to proof roots here.  Keep it opaque and
+            # do not invent an invalidation root or promote any conclusion; a
+            # later premise assertion (if one exists) still guards the caller.
+            return set(), set(), False
+        basis = {info_c["source_root"], info_c["binding_root"], info_c["exit_root"]}
+        premises: Set[str] = set()
+        ambiguous = False
+        draft_c = drafts.get(cur)
+        if cur in normal_assertion:
+            premises.add(normal_assertion[cur])
+            # Its source/binding/exit roots are included above; deeper premise
+            # satisfaction is reflected by the normal assertion's decision.
+            memo_basis[cur] = (basis, premises, False)
+            return memo_basis[cur]
+        if draft_c is None:
+            # Unmigrated callee with no calls: its value is call-independent;
+            # its own definition/binding/closure roots still guard the basis.
+            memo_basis[cur] = (basis, premises, False)
+            return memo_basis[cur]
+        ambiguous = bool(draft_c["ambiguous"])
+        for callee in sorted(draft_c["direct"]):
+            if callee == cur or callee in stack:
+                ambiguous = True
+                continue
+            cr, cp, ca = resolve_basis(callee, stack | {cur})
+            basis |= cr
+            premises |= cp
+            ambiguous = ambiguous or ca
+            if callee in normal_assertion:
+                premises.add(normal_assertion[callee])
+        memo_basis[cur] = (basis, premises, ambiguous)
+        return memo_basis[cur]
+
+    for sid in sorted(drafts):
+        draft = drafts[sid]
+        basis, premises, ambiguous = resolve_basis(sid, set())
+        if draft["ambiguous"]:
+            ambiguous = True
+        dep_id = "legdep:%s:normal_return" % sid
+        analysis = draft["analysis"]
+        ops = draft["operations"]
+        if ambiguous:
+            reason = "dependency_analysis_incomplete:" + str(analysis.get("reason") or "unresolved_basis")
+        elif ops:
+            reason = "return_value_or_selection_depends_on_call_results"
+        else:
+            reason = "call_results_discarded_or_unused_in_return"
+        rec = {
+            "schema": "legacy-return-dependency-1", "id": dep_id,
+            "subject_id": sid, "claim_id": str(draft["claim"].get("id") or ""),
+            "kind": "normal_return", "rule": "invalidation-only", "grants_proof": False,
+            "analysis": "incomplete" if ambiguous else "complete",
+            "ambiguous": bool(ambiguous),
+            "operations": sorted(ops), "observed_call_operations": list(draft["observed_operations"]),
+            "callees": sorted(draft["direct"]), "premise_assertions": sorted(premises),
+            "basis_root_ids": sorted(basis),
+            "reason": reason, "note": ("Tracked call-result/selection influence for an existing "
+                                       "carried return claim. Withdrawal is invalidation only; "
+                                       "this record never grants a proof or new eligibility."),
+            "status": "active", "withdrawn_root_ids": [], "withdrawn_assertion_ids": [],
+            "withdrawn_reasons": [],
+        }
+        legacy_dependencies[dep_id] = rec
+        legacy_claim_dependencies[rec["claim_id"]] = dep_id
+
     # Settlement kernel: all roots available except explicit revocations.
     all_root_ids = sorted(roots)
     revoked_r = set(revoked_roots)
@@ -1423,6 +1802,9 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
                        "conflict" if dec == "conflict" else
                        "usable" if gid in set(settled.used_groups or []) else "blocked")
         g["eligible"] = gid in set(settled.finite_groups or [])
+    for dep_id, rec in legacy_dependencies.items():
+        st = _expected_legacy_dependency_state(rec, revoked_r, decisions, roots)
+        rec.update(st)
     # Reverse indexes, derived from the same forward tables.
     subj_assert: Dict[str, List[str]] = {}
     question_possible: Dict[str, List[str]] = {}
@@ -1452,6 +1834,18 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         rule_dependents.setdefault(g["rule"]["id"], []).append(gid)
         for w in g.get("watch") or []:
             request_dependents.setdefault(w, []).append(gid)
+    subject_legacy: Dict[str, List[str]] = {}
+    root_legacy: Dict[str, List[str]] = {}
+    assertion_legacy: Dict[str, List[str]] = {}
+    claim_legacy: Dict[str, List[str]] = {}
+    for dep_id, rec in sorted(legacy_dependencies.items()):
+        subject_legacy.setdefault(rec["subject_id"], []).append(dep_id)
+        for rid in rec.get("basis_root_ids") or []:
+            root_legacy.setdefault(rid, []).append(dep_id)
+        for aid in rec.get("premise_assertions") or []:
+            assertion_legacy.setdefault(aid, []).append(dep_id)
+        if rec.get("claim_id"):
+            claim_legacy.setdefault(rec["claim_id"], []).append(dep_id)
     consumers: Dict[str, List[str]] = {}
     for claim_id, aid in sorted(claim_assertion.items()):
         consumers.setdefault(aid, []).append("claim:" + claim_id)
@@ -1474,6 +1868,10 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         "question_to_assertions": {k: sorted(set(v)) for k, v in sorted(question_assertions.items())},
         "question_to_possible_conflicts": {k: sorted(set(v)) for k, v in sorted(question_possible.items())},
         "decision_to_consumers": {k: sorted(set(v)) for k, v in sorted(consumers.items())},
+        "subject_to_legacy_dependencies": {k: sorted(set(v)) for k, v in sorted(subject_legacy.items())},
+        "root_to_dependent_legacy_dependencies": {k: sorted(set(v)) for k, v in sorted(root_legacy.items())},
+        "assertion_to_dependent_legacy_dependencies": {k: sorted(set(v)) for k, v in sorted(assertion_legacy.items())},
+        "claim_to_legacy_dependencies": {k: sorted(set(v)) for k, v in sorted(claim_legacy.items())},
     }
     graph = {
         "schema": GRAPH_SCHEMA,
@@ -1502,11 +1900,16 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
                             "call_target_specs": _normalize_call_target_specs(snapshot)},
         "claim_assertion": claim_assertion,
         "normal_assertions": normal_assertion, "factor_assertions": factor_assertion,
+        "legacy_dependencies": legacy_dependencies,
+        "legacy_claim_dependencies": legacy_claim_dependencies,
     }
     graph["_meta"] = {"root_count": len(roots), "group_count": len(groups), "assertion_count": len(assertions)}
     graph["digest"] = proof_graph_digest(graph)
     meta = {"claim_assertion": claim_assertion, "normal_assertion": normal_assertion,
-            "factor_assertion": factor_assertion}
+            "factor_assertion": factor_assertion,
+            "legacy_claim_ids": set(legacy_claim_dependencies.keys()),
+            "legacy_subjects": {rec["subject_id"] for rec in legacy_dependencies.values()},
+            "legacy_dependencies": legacy_dependencies}
     return graph, meta
 
 def verify_reverse_indexes(graph: Dict[str, Any]) -> List[str]:
@@ -1521,7 +1924,11 @@ def verify_reverse_indexes(graph: Dict[str, Any]) -> List[str]:
     exp: Dict[str, Any] = {k: {} for k in ("subject_to_assertions", "assertion_to_groups",
                                            "root_to_dependent_groups", "event_to_dependent_groups",
                                            "premise_to_dependent_groups", "rule_to_dependent_groups",
-                                           "set_rule_to_dependents", "question_to_assertions")}
+                                           "set_rule_to_dependents", "question_to_assertions",
+                                           "subject_to_legacy_dependencies",
+                                           "root_to_dependent_legacy_dependencies",
+                                           "assertion_to_dependent_legacy_dependencies",
+                                           "claim_to_legacy_dependencies")}
     for aid, a in sorted(assertions.items()):
         exp["subject_to_assertions"].setdefault(a["subject_id"], []).append(aid)
         exp["question_to_assertions"].setdefault(a["proposition"]["question_key"], []).append(aid)
@@ -1537,6 +1944,29 @@ def verify_reverse_indexes(graph: Dict[str, Any]) -> List[str]:
         exp["rule_to_dependent_groups"].setdefault(g["rule"]["id"], []).append(gid)
         for w in g.get("watch") or []:
             exp["set_rule_to_dependents"].setdefault(w, []).append(gid)
+    for did, dep in sorted((graph.get("legacy_dependencies") or {}).items()):
+        if not isinstance(dep, dict):
+            errors.append("legacy_dependency_malformed:%s" % did); continue
+        if str(dep.get("id") or "") != str(did):
+            errors.append("legacy_dependency_id_mismatch:%s" % did)
+        sid = str(dep.get("subject_id") or "")
+        if not sid:
+            errors.append("legacy_dependency_subject_missing:%s" % did); continue
+        exp["subject_to_legacy_dependencies"].setdefault(sid, []).append(str(did))
+        for rid in dep.get("basis_root_ids") or []:
+            exp["root_to_dependent_legacy_dependencies"].setdefault(str(rid), []).append(str(did))
+            if str(rid) not in (graph.get("roots") or {}):
+                errors.append("legacy_dependency_dangling_root:%s:%s" % (did, rid))
+        for aid in dep.get("premise_assertions") or []:
+            exp["assertion_to_dependent_legacy_dependencies"].setdefault(str(aid), []).append(str(did))
+            if str(aid) not in assertions:
+                errors.append("legacy_dependency_dangling_premise:%s:%s" % (did, aid))
+        cid = str(dep.get("claim_id") or "")
+        if cid:
+            exp["claim_to_legacy_dependencies"].setdefault(cid, []).append(str(did))
+    if graph.get("legacy_claim_dependencies") != {
+            k: sorted(set(v))[0] for k, v in sorted(exp["claim_to_legacy_dependencies"].items())}:
+        errors.append("legacy_claim_dependency_mismatch")
     for key, val in exp.items():
         want = {k: sorted(set(v)) for k, v in sorted(val.items())}
         if rev.get(key) != want:
@@ -1565,16 +1995,57 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
     claim_assertion = graph.get("claim_assertion") or {}
     factor_assert = graph.get("factor_assertions") or {}
     normal_assert = graph.get("normal_assertions") or {}
+    legacy_deps = graph.get("legacy_dependencies") or {}
+    legacy_claim_deps = graph.get("legacy_claim_dependencies") or {}
+    legacy_by_subject = {str(d.get("subject_id")): d for d in legacy_deps.values()
+                         if isinstance(d, dict) and d.get("subject_id")}
+    withdrawn_legacy_subjects = {str(d.get("subject_id")) for d in legacy_deps.values()
+                                 if isinstance(d, dict) and d.get("status") != "active"}
     out = dict(snapshot)
     base_claims = base.get("claims") or {}
     if isinstance(snapshot.get("claims"), list):
         claims = []
         for raw in snapshot.get("claims") or []:
-            c = copy.deepcopy(raw)
-            aid = claim_assertion.get(str(c.get("id")))
+            cid = str(raw.get("id"))
+            aid = claim_assertion.get(cid)
+            # Re-project from the original claim, never from the previous
+            # decision's quarantine markers or accumulated unknowns.
+            dep_id = legacy_claim_deps.get(cid) if not aid else None
+            if dep_id is not None:
+                dep = legacy_deps.get(dep_id) or {}
+                orig = base_claims.get(cid, raw)
+                c = copy.deepcopy(orig)
+                if dep.get("status") != "active":
+                    # The carried legacy conclusion loses determinate status
+                    # because an actual call-result/selection basis was revoked
+                    # (or dependency analysis was incomplete).  This is NOT a
+                    # counterexample and NOT a new proof; restore comes solely
+                    # from the immutable original claim when bases are active.
+                    c["legacy_original_strength"] = orig.get("strength")
+                    if "proof_decision" in orig:
+                        c.setdefault("legacy_original_proof_decision", orig.get("proof_decision"))
+                    c["strength"] = "unknown"
+                    c["lifecycle"] = "quarantined"
+                    c["proof_eligible"] = False
+                    c["coverage"] = "unproved"
+                    c["proof_decision"] = "unknown"
+                    c["proof_gap"] = "dependency_withdrawn"
+                    c["proof_dependency_id"] = str(dep_id)
+                    c["proof_dependency_withdrawn_roots"] = list(dep.get("withdrawn_root_ids") or [])
+                    c["proof_dependency_withdrawn_assertions"] = list(dep.get("withdrawn_assertion_ids") or [])
+                    c["proof_dependency_reasons"] = list(dep.get("withdrawn_reasons") or [])
+                    gaps = list(orig.get("unknowns") or [])
+                    for gap in ["proof_gap"] + ["dependency_withdrawn:" + str(x)
+                                                for x in (dep.get("withdrawn_reasons") or [])]:
+                        if gap not in gaps:
+                            gaps.append(gap)
+                    c["unknowns"] = gaps
+                claims.append(c)
+                continue
+            orig = base_claims.get(cid, raw) if aid else raw
+            c = copy.deepcopy(orig)
             if aid:
                 dec = decisions.get(aid, "unknown")
-                orig = base_claims.get(str(c.get("id"))) or raw
                 # A conflicting/refuted numeric factor on the same carried
                 # normal_return claim invalidates the claim too (cannot keep a
                 # proved label after its numeric certificate conflicts).
@@ -1610,25 +2081,46 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
     base_tags = base.get("entity_tags") or {}
     if isinstance(snapshot.get("entities"), list):
         ents = []
+        legacy_entity_fields = base.get("legacy_entity_fields") or {}
         for raw in snapshot.get("entities") or []:
             e = copy.deepcopy(raw)
             if e.get("kind") == "function" and e.get("id") in base_tags:
                 orig_tags = list(base_tags[e["id"]])
                 n_aid = normal_assert.get(e["id"])
                 f_aid = factor_assert.get(e["id"])
-                keep_ok = True
-                if n_aid and decisions.get(n_aid) != "proved":
-                    keep_ok = False
-                if f_aid and decisions.get(f_aid) != "proved":
-                    keep_ok = False
-                e["behavior_tags"] = list(orig_tags) if keep_ok else [
-                    t for t in orig_tags if t not in TAG_PROOF_DEPENDENT]
-                e["proof_eligible"] = bool(keep_ok)
-                if n_aid:
-                    e["proof_normal_return_assertion"] = n_aid
-                if f_aid:
-                    e["proof_factor_assertion"] = f_aid
-                    e["proof_factor"] = assertions.get(f_aid, {}).get("predicate", {}).get("factor")
+                legacy_dep = legacy_by_subject.get(str(e.get("id")))
+                if legacy_dep is not None:
+                    # Restore original legacy fields first (no stale quarantine
+                    # markers from a previous settlement), then withdraw tags
+                    # only if this dependency is currently inactive.
+                    orig_fields = legacy_entity_fields.get(str(e.get("id"))) or {}
+                    for key in LEGACY_DEP_ENTITY_KEYS:
+                        if key in orig_fields:
+                            e[key] = copy.deepcopy(orig_fields[key])
+                        else:
+                            e.pop(key, None)
+                    if legacy_dep.get("status") != "active":
+                        e["behavior_tags"] = [t for t in orig_tags if t not in LEGACY_RETURN_TAGS]
+                        e["proof_eligible"] = False
+                        e["proof_gap"] = "dependency_withdrawn"
+                        e["proof_dependency_id"] = str(legacy_dep.get("id") or "")
+                        e["proof_dependency_withdrawn_roots"] = list(
+                            legacy_dep.get("withdrawn_root_ids") or [])
+                        e["proof_dependency_reasons"] = list(legacy_dep.get("withdrawn_reasons") or [])
+                else:
+                    keep_ok = True
+                    if n_aid and decisions.get(n_aid) != "proved":
+                        keep_ok = False
+                    if f_aid and decisions.get(f_aid) != "proved":
+                        keep_ok = False
+                    e["behavior_tags"] = list(orig_tags) if keep_ok else [
+                        t for t in orig_tags if t not in TAG_PROOF_DEPENDENT]
+                    e["proof_eligible"] = bool(keep_ok)
+                    if n_aid:
+                        e["proof_normal_return_assertion"] = n_aid
+                    if f_aid:
+                        e["proof_factor_assertion"] = f_aid
+                        e["proof_factor"] = assertions.get(f_aid, {}).get("predicate", {}).get("factor")
             ents.append(e)
         out["entities"] = ents
     # Structure/value families and equivalence relations: a family is proved
@@ -1647,6 +2139,8 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
                     aid = aidmap.get(sid) if sid else None
                     if aid and decisions.get(aid) != "proved":
                         f_ok = False
+                if sid and str(sid) in withdrawn_legacy_subjects:
+                    f_ok = False
             if fam.get("confidence") == "proved" and not f_ok:
                 fam["legacy_original_confidence"] = fam.get("confidence")
                 fam["confidence"] = "quarantined"
@@ -1674,6 +2168,8 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
                         aid = aidmap.get(sid) if sid else None
                         if aid and decisions.get(aid) != "proved":
                             f_ok = False
+                    if sid and str(sid) in withdrawn_legacy_subjects:
+                        f_ok = False
                 if not f_ok:
                     r["legacy_original_certainty"] = r.get("certainty")
                     r["certainty"] = "quarantined"
@@ -1695,14 +2191,21 @@ def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (
     base["claims"] = copy.deepcopy(meta["claim_assertion"]) if False else base.get("claims", {})
     # original claims for migrated normal_return ids
     base_claims = {}
+    project_claim_ids = set(meta["claim_assertion"].keys()) | set(meta.get("legacy_claim_ids") or set())
     for c in out.get("claims") or []:
-        if isinstance(c, dict) and c.get("id") in meta["claim_assertion"]:
+        if isinstance(c, dict) and str(c.get("id")) in project_claim_ids:
             base_claims[str(c["id"])] = copy.deepcopy(c)
     base["claims"] = base_claims
-    # entity tags snapshot for migrated function subjects
-    migrated = set(meta["normal_assertion"]) | set(meta["factor_assertion"])
+    # entity tags snapshot for migrated function subjects and legacy dependency
+    # claims whose proof-dependent tags may need withdrawal/restoration.
+    migrated = set(meta["normal_assertion"]) | set(meta["factor_assertion"]) \
+        | set(meta.get("legacy_subjects") or set())
     base["entity_tags"] = {e["id"]: list(e.get("behavior_tags") or []) for e in out.get("entities") or []
                            if isinstance(e, dict) and e.get("id") in migrated}
+    base["legacy_entity_fields"] = {
+        str(e["id"]): {k: copy.deepcopy(e[k]) for k in LEGACY_DEP_ENTITY_KEYS if k in e}
+        for e in out.get("entities") or []
+        if isinstance(e, dict) and str(e.get("id")) in set(meta.get("legacy_subjects") or set())}
     base["structure"] = copy.deepcopy(out.get("structure"))
     base["equif_relations"] = [copy.deepcopy(r) for r in (out.get("relations") or [])
                                if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]
@@ -1719,6 +2222,10 @@ def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (
         "decisions": dict((graph.get("settlement") or {}).get("decisions") or {}),
         "conflicts": list((graph.get("settlement") or {}).get("conflict_assertions") or []),
         "revoked_roots": list((graph.get("settlement") or {}).get("revoked_roots") or []),
+        "legacy_dependencies": len(graph.get("legacy_dependencies") or {}),
+        "withdrawn_legacy_dependencies": sorted(
+            did for did, dep in (graph.get("legacy_dependencies") or {}).items()
+            if isinstance(dep, dict) and dep.get("status") != "active"),
         "consumers": "claims/tags/families/relations projected after settlement",
     }
     binding = out.get("proof_binding") if isinstance(out.get("proof_binding"), dict) else {}
@@ -2064,6 +2571,12 @@ def settle_snapshot_proof(snapshot: Dict[str, Any], *, revoked_roots: Optional[I
         g["status"] = ("retired" if gid in groups_rev else "conflict" if dec == "conflict"
                        else "usable" if gid in set(settled.used_groups or []) else "blocked")
         g["eligible"] = gid in set(settled.finite_groups or [])
+    # Invalidation-only legacy return dependencies follow the same revocation
+    # set and settled decisions as migrated assertions.
+    for dep_id, dep in (graph.get("legacy_dependencies") or {}).items():
+        if isinstance(dep, dict):
+            dep.update(_expected_legacy_dependency_state(dep, roots_rev, decisions,
+                                                         graph.get("roots") or {}))
     # Refresh conflict-focused reverse entries.
     rev = graph.get("reverse") or {}
     q_possible: Dict[str, List[str]] = {}
@@ -2092,6 +2605,10 @@ def settle_snapshot_proof(snapshot: Dict[str, Any], *, revoked_roots: Optional[I
         "assertions": len(assertions), "groups": len(groups), "roots": len(graph.get("roots") or {}),
         "decisions": decisions, "conflicts": list(graph["settlement"]["conflict_assertions"]),
         "revoked_roots": sorted(roots_rev), "revoked_groups": sorted(groups_rev),
+        "legacy_dependencies": len(graph.get("legacy_dependencies") or {}),
+        "withdrawn_legacy_dependencies": sorted(
+            did for did, dep in (graph.get("legacy_dependencies") or {}).items()
+            if isinstance(dep, dict) and dep.get("status") != "active"),
         "consumers": "claims/tags/families/relations projected after settlement",
     }
     return out
@@ -2240,14 +2757,25 @@ def proof_view(snapshot: Dict[str, Any], *, subject_id: Optional[str] = None,
             for gid in (graph.get("reverse") or {}).get("assertion_to_groups", {}).get(aid, []):
                 if groups.get(gid, {}).get("eligible"):
                     walk_group(gid)
+    selected_subjects = {str(a.get("subject_id")) for a in out_assertions if a.get("subject_id")}
+    if subject_id:
+        selected_subjects.add(str(subject_id))
+    legacy_deps = graph.get("legacy_dependencies") or {}
+    selected_legacy_ids: Set[str] = set()
+    for sid in selected_subjects:
+        selected_legacy_ids.update((graph.get("reverse") or {}).get(
+            "subject_to_legacy_dependencies", {}).get(sid, []) or [])
+    out_legacy = [copy.deepcopy(legacy_deps[did]) for did in sorted(selected_legacy_ids)
+                  if did in legacy_deps]
     return {
         "schema": "proof-view-1", "graph_digest": graph.get("digest"),
         "settlement": copy.deepcopy(graph.get("settlement")),
         "assertions": out_assertions,
+        "legacy_dependencies": out_legacy,
         "groups": out_groups,
         "roots": out_roots,
         "finite_chain": chain,
-        "display_note": "有限证据链只展示一条已结算路径；其它组、反证与缺口在 assertions/groups/roots 中保留，资格与显示深度无关。",
+        "display_note": "有限证据链只展示一条已结算路径；其它组、反证与缺口在 assertions/groups/roots 中保留，资格与显示深度无关。legacy_dependencies 仅登记旧返回结论的失效依赖，不授予证明。",
     }
 
 
@@ -2618,6 +3146,18 @@ def _reconstruct_projection_base(snapshot: Dict[str, Any], graph: Dict[str, Any]
             for key in ("proof_eligible", "proof_normal_return_assertion", "proof_factor_assertion",
                         "proof_factor"):
                 ne.pop(key, None)
+            legacy_fields = pbase.get("legacy_entity_fields") or {}
+            if eid in legacy_fields:
+                orig_fields = legacy_fields.get(eid)
+                if not isinstance(orig_fields, dict):
+                    errors.append("projection_base_legacy_entity_fields_malformed:" + eid)
+                else:
+                    ne.pop("proof_gap", None)
+                    ne.pop("proof_dependency_id", None)
+                    ne.pop("proof_dependency_withdrawn_roots", None)
+                    ne.pop("proof_dependency_reasons", None)
+                    for key, val in orig_fields.items():
+                        ne[key] = copy.deepcopy(val)
         ents_out.append(ne)
     base["entities"] = ents_out
     if isinstance(pbase.get("structure"), dict):
@@ -2658,7 +3198,10 @@ def _public_projection_errors(current: Dict[str, Any], expected: Dict[str, Any],
         errors.append("claim_set_changed")
     claim_fields = ("subject", "predicate", "value", "strength", "coverage", "lifecycle",
                     "proof_eligible", "proof_assertion_id", "proof_decision",
-                    "proof_factor_assertion_id", "proof_gap", "legacy_original_strength")
+                    "proof_factor_assertion_id", "proof_gap", "legacy_original_strength", "unknowns",
+                    "proof_dependency_id", "proof_dependency_withdrawn_roots",
+                    "proof_dependency_withdrawn_assertions", "proof_dependency_reasons",
+                    "legacy_original_proof_decision")
     for cid in sorted(set(exp_claims) & set(cur_claims)):
         ec, cc = exp_claims[cid], cur_claims[cid]
         for f in claim_fields:
@@ -2668,6 +3211,10 @@ def _public_projection_errors(current: Dict[str, Any], expected: Dict[str, Any],
     migrated_entities = set((graph.get("normal_assertions") or {}).values()) and \
         {str(a.get("subject_id")) for a in (graph.get("assertions") or {}).values()
          if str(a.get("id") or "") in set((graph.get("normal_assertions") or {}).values())}
+    migrated_entities |= set((graph.get("legacy_dependencies") or {}).keys() and
+                             {str(d.get("subject_id")) for d in
+                              (graph.get("legacy_dependencies") or {}).values()
+                              if isinstance(d, dict) and d.get("subject_id")})
     exp_ent = {str(e.get("id")): e for e in expected.get("entities") or [] if isinstance(e, dict)}
     cur_ent = {str(e.get("id")): e for e in current.get("entities") or [] if isinstance(e, dict)}
     for sid in sorted(migrated_entities):
@@ -2675,7 +3222,8 @@ def _public_projection_errors(current: Dict[str, Any], expected: Dict[str, Any],
         if ee is None or ce is None:
             errors.append("entity_projection_missing:" + sid); continue
         for f in ("behavior_tags", "proof_eligible", "proof_normal_return_assertion",
-                  "proof_factor_assertion", "proof_factor"):
+                  "proof_factor_assertion", "proof_factor", "proof_gap", "proof_dependency_id",
+                  "proof_dependency_withdrawn_roots", "proof_dependency_reasons"):
             if ee.get(f) != ce.get(f):
                 errors.append("entity_projection_mismatch:%s:%s" % (sid, f)); break
     exp_fams = {str(f.get("id")): f for f in ((expected.get("structure") or {}).get("families") or [])
@@ -2787,6 +3335,37 @@ def _proof_snapshot_validation_uncached(snapshot: Any, *, deep: bool = True) -> 
         for sid, aid in (graph.get("factor_assertions") or {}).items():
             if aid not in assertions:
                 errors.append("factor_assertion_dangling:" + str(sid))
+    legacy_deps = graph.get("legacy_dependencies")
+    legacy_claim_deps = graph.get("legacy_claim_dependencies")
+    entity_ids = {e.get("id") for e in snapshot.get("entities") or []
+                  if isinstance(e, dict) and e.get("kind") == "function"}
+    claim_ids = {c.get("id") for c in snapshot.get("claims") or [] if isinstance(c, dict)}
+    if not isinstance(legacy_deps, dict) or not isinstance(legacy_claim_deps, dict):
+        errors.append("legacy_dependency_tables_missing")
+        legacy_deps, legacy_claim_deps = {}, {}
+    for did, dep in sorted(legacy_deps.items()):
+        if not isinstance(dep, dict) or str(dep.get("id") or "") != str(did) \
+                or dep.get("schema") != "legacy-return-dependency-1" \
+                or dep.get("rule") != "invalidation-only" or dep.get("grants_proof") is not False:
+            errors.append("legacy_dependency_malformed:" + str(did)); continue
+        if dep.get("subject_id") not in entity_ids:
+            errors.append("legacy_dependency_subject_missing:" + str(did))
+        if dep.get("claim_id") not in claim_ids:
+            errors.append("legacy_dependency_claim_missing:" + str(did))
+        if legacy_claim_deps.get(dep.get("claim_id")) != did:
+            errors.append("legacy_claim_dependency_mismatch:" + str(did))
+        if dep.get("analysis") not in ("complete", "incomplete") \
+                or type(dep.get("ambiguous")) is not bool:
+            errors.append("legacy_dependency_analysis_state_invalid:" + str(did))
+        if not isinstance(dep.get("basis_root_ids"), list) or \
+                any(r not in roots for r in dep.get("basis_root_ids") or []):
+            errors.append("legacy_dependency_root_ref_invalid:" + str(did))
+        if not isinstance(dep.get("premise_assertions"), list) or \
+                any(a not in assertions for a in dep.get("premise_assertions") or []):
+            errors.append("legacy_dependency_premise_ref_invalid:" + str(did))
+    for cid, did in sorted(legacy_claim_deps.items()):
+        if did not in legacy_deps:
+            errors.append("legacy_claim_dependency_dangling:" + str(cid))
     for gid, g in groups.items():
         if not isinstance(g, dict) or str(g.get("id") or "") != str(gid):
             errors.append("group_malformed:" + str(gid)); continue
@@ -2835,6 +3414,13 @@ def _proof_snapshot_validation_uncached(snapshot: Any, *, deep: bool = True) -> 
                 or a.get("lifecycle") != ("active" if dec in ("proved", "refuted") else "quarantined") \
                 or a.get("conflict") is not (dec == "conflict"):
             errors.append("assertion_decision_state_mismatch:" + str(aid)); break
+    for did, dep in sorted((legacy_deps or {}).items()):
+        if not isinstance(dep, dict):
+            continue
+        want_dep = _expected_legacy_dependency_state(dep, set(revoked_r), expected_decisions, roots)
+        for key, val in want_dep.items():
+            if dep.get(key) != val:
+                errors.append("legacy_dependency_state_mismatch:%s:%s" % (did, key)); break
     for gid, g in groups.items():
         dec = expected_decisions.get(str(g.get("target")), "unknown")
         want_status = ("retired" if gid in revoked_g else "conflict" if dec == "conflict"
@@ -2874,13 +3460,19 @@ def _proof_snapshot_validation_uncached(snapshot: Any, *, deep: bool = True) -> 
                 egraph, meta = _build_and_settle(
                     base, revoked_roots=sorted(revoked_r), revoked_groups=sorted(revoked_g))
                 gpbase = egraph.setdefault("projection_base", {})
+                gp_claim_ids = set(meta["claim_assertion"].keys()) | set(meta.get("legacy_claim_ids") or set())
                 gpbase["claims"] = {str(c.get("id")): copy.deepcopy(c)
                                     for c in base.get("claims") or []
-                                    if isinstance(c, dict) and str(c.get("id")) in meta["claim_assertion"]}
-                migrated = set(meta["normal_assertion"]) | set(meta["factor_assertion"])
+                                    if isinstance(c, dict) and str(c.get("id")) in gp_claim_ids}
+                migrated = set(meta["normal_assertion"]) | set(meta["factor_assertion"]) \
+                    | set(meta.get("legacy_subjects") or set())
                 gpbase["entity_tags"] = {str(e.get("id")): list(e.get("behavior_tags") or [])
                                          for e in base.get("entities") or []
                                          if isinstance(e, dict) and str(e.get("id")) in migrated}
+                gpbase["legacy_entity_fields"] = {
+                    str(e.get("id")): {k: copy.deepcopy(e[k]) for k in LEGACY_DEP_ENTITY_KEYS if k in e}
+                    for e in base.get("entities") or []
+                    if isinstance(e, dict) and str(e.get("id")) in set(meta.get("legacy_subjects") or set())}
                 gpbase["structure"] = copy.deepcopy(base.get("structure"))
                 gpbase["equif_relations"] = [copy.deepcopy(r) for r in base.get("relations") or []
                                              if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]

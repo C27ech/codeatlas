@@ -105,10 +105,10 @@ def _binding_fields_ok(snapshot: Dict[str, Any]) -> bool:
     graph = snapshot.get("proof_graph")
     if not isinstance(binding, dict) or not isinstance(graph, dict):
         return False
-    if graph.get("schema") != "proof-graph-1":
+    if graph.get("schema") != "proof-graph-2":
         return False
     if not (
-        str(binding.get("schema") or "") == "proof-binding-1"
+        str(binding.get("schema") or "") == "proof-binding-2"
         and str(binding.get("analysis_version") or "") == str(ANALYSIS_VERSION)
         and str(snapshot.get("analysis_version") or "") == str(ANALYSIS_VERSION)
         and str(binding.get("snapshot_id") or "") == str(snapshot.get("id") or "")

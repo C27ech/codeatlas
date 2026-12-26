@@ -614,7 +614,7 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     from . import ANALYSIS_VERSION, RULES_VERSION
     from .proof_finalize import proof_material_digest
     snapshot["proof_binding"] = {
-        "schema": "proof-binding-1",
+        "schema": "proof-binding-2",
         "analysis_version": ANALYSIS_VERSION,
         "rules_version": RULES_VERSION,
         "snapshot_id": snapshot.get("id"),

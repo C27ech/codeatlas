@@ -211,11 +211,18 @@ def main() -> int:
         noop = settle_snapshot_proof(k0)
         record("settle-noop", "re-settle without revocation: decisions unchanged", noop)
         rev1 = revoke_snapshot_proof(k0, root_ids=[p_root])
+        store = Store(db, root)
+        store.save_snapshot(rev1)
         record("revoke-scale-root", "revoke shared scale definition root: P/Q/J lose support, C keeps its own call evidence", rev1)
-        rev2 = revoke_snapshot_proof(rev1, root_ids=[c_root])
+        rev2 = revoke_snapshot_proof(store.get_snapshot_raw(rev1["id"]), root_ids=[c_root])
+        store.save_snapshot(rev2)
         record("revoke-call-root", "additionally revoke preview call-scan root: C becomes unknown as well", rev2)
-        restored = revoke_snapshot_proof(k0, root_ids=[], replace=True)
-        record("restore", "re-settle from immutable projection base with empty revocation set: all proved again", restored)
+        restored = revoke_snapshot_proof(store.get_snapshot_raw(rev2["id"]), root_ids=[], replace=True)
+        store.save_snapshot(restored)
+        restored = Store(db, root).get_snapshot_raw()
+        if restored["parent_id"] != rev2["id"] or restored["claims"] != k0["claims"]:
+            raise RuntimeError("restored claims do not match the original after SQLite replay")
+        record("restore", "restore from the saved second revocation and reopen the result", restored)
         proot = preview_factor["group_ids"]
         q_group = g["groups"][preview_factor["group_ids"][0]]
         extra = {"id": "g:test:counterexample:preview-double",
