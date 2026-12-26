@@ -569,3 +569,13 @@ class OpenAICompatibleProvider(Provider)
 - **追加证据**：`add_proof_group`/`settle_snapshot_proof(extra_groups=...)` 逐项校验 id 唯一、scope、规则/版本、方向、目标主体、根角色/所有权/活跃未撤销、前提、证书类型与内容重放（表达式/倍率/复合 occurrence/事件路径与见证）；合格组记入 `graph.attachments` 参与重建与持久化；无效抛 `ValueError` 且不改输入/消费者。测试专用合成冲突仅通过直接内核辅助，不属于生产登记入口。
 - **发布与重开**：`proof_snapshot_validation_errors(snapshot, deep=True)` 校验 `proof_graph`/`proof_binding`/运行身份、结构引用、反向索引（含冲突问题）、重算 settlement、证书重放、基于 `projection_base` 的公开投影一致性以及从源码/operation 的整图重建；`Store.save_snapshot` 发布前、`Store.activate_snapshot` 事务内执行 deep 校验，失败保留旧 current；`Store.get_snapshot_raw` 对当前版做带缓存的快速校验并附 `proof_validation_errors`，`legacy_state` 对任何校验失败 fail-closed 隔离。旧版本/无版本历史材料按原 legacy 投影可读；未来版本拒绝。
 - **仓库 fixtures**：`tests/fixtures/r1/{proof_graph_input.jsonl,proof_graph_expected.jsonl,k_cases.json}` 固定 576 输入/期望与 K0–K4 展开源码；测试与 `scripts/r1_proof_evidence.py` 仅读仓库内 fixtures。
+
+
+## 6. v0.6.2 R1 第二轮复审增补契约（2026-12-26，代码 `84d26cf`）
+
+- **计数规则 v3**：`call.count_exact` v3 证书 `event-count-paths-2`，条件模型 `entry-bindings-versioned-trace-v2`。布尔入口变量上限 6、完整路径上限 64；证书必须列出全部入口布尔赋值；每项 `bindings` 交独立源码/操作回放（赋值即新版本、按求值顺序、三元/短路只执行选中支），逐项核对分支轨迹/条件/事件序列/目标次数。所有路径次数为 1 → `+`；否则须有独立回放次数 !=1 的入口绑定见证 → `-`；否则不生成断言。条件调用目标唯一且已解析时允许按实际路径执行事件；不要求其无条件 `target_closure=closed`；开放/多目标仍拒绝。追加/保存/激活共用同一回放校验。
+- **规则版本迁移**：`return.direct_poly`、`return.compose_call`、`call.count_exact` 均为 v3；组/规则版本、证书类型、槽位、绑定材料摘要必须与当前登记匹配。上一版 `ca-2026.12.14` v2 或缺少 `material_digest` 的旧图只作历史隔离，保存/激活拒绝当作现行；不自动重算，需要时从源码构建新快照。`analysis_version` 字符串本身不决定有效性。
+- **材料摘要**：`proof_binding.material_digest = proof_material_digest(snapshot)` 覆盖源文件路径/内容 SHA、operations、函数实体结果/合同字段、claims、EQUIV 关系/结构族、目标规格；保存/激活/快速读取验证实际材料。快速缓存键包含实际材料摘要、实际图摘要、绑定和诊断标记；任何材料/图字段改动使旧缓存失效。`Store.get_snapshot_raw` 对损坏当前版附 `proof_validation_errors`；隔离视图不得含当前 `proof_graph`/proved `proof_summary`/claim `proof_decision=proved`/实体 proof 断言，历史原值置于 `legacy_original_*`。
+- **槽位**：倍率 `input_slot` 为函数声明形参顺序索引（`param_names.index(x)`），写进 predicate、answer、scope、`declared_slots`、证书 `input_slot/param_name/slot_map_id`；外部追加和回放按实体声明参数校验。若未来改用独立数值槽命名空间需另交显式映射，不在本契约内。
+- **显式目标**：`proof_call_targets`、`call_count_protections`、`previous_call_count_targets` 取并集归一；`projection_base.call_target_specs` 持久化，重建时恢复为 `proof_call_targets` 并参与深重建。无真实调用者仅为显式目标或（恰有一个全局已调用目标时）该目标生成零次对照；多目标项目不穷举无调用函数。实际调用边始终保留。内部登记已贯通保存/重开；外部 UI/配置接线未声明。
+- **展示一致性**：bootstrap/acceptance 共享同一 snapshot side；所有 `/api/proof`、`/api/query` inspect 行级/顶层支持与搜索读取经隔离的有效视图。审计历史字段明确标 `legacy_original_*`。

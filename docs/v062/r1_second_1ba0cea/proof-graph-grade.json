@@ -1,0 +1,16 @@
+{
+  "status": "match",
+  "rows": 576,
+  "counts": {
+    "M": {
+      "pass": 64
+    },
+    "L": {
+      "pass": 512
+    }
+  },
+  "failures": [],
+  "observed_sha256": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c",
+  "identical_bytes_to_reference": true,
+  "scope": "考察有限模型输出与期望的差异。运行来源、产品接入和真实源码证据另验。"
+}

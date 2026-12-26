@@ -1,0 +1,1939 @@
+{
+  "total": 48,
+  "passed": 48,
+  "failed": [],
+  "measurements": [
+    {
+      "pairs": 4,
+      "plain": 4,
+      "functions": 12,
+      "actual_calls": 4,
+      "assertions": 4,
+      "refuted": 0,
+      "bytes": 159468
+    },
+    {
+      "pairs": 8,
+      "plain": 8,
+      "functions": 24,
+      "actual_calls": 8,
+      "assertions": 8,
+      "refuted": 0,
+      "bytes": 311530
+    },
+    {
+      "pairs": 16,
+      "plain": 16,
+      "functions": 48,
+      "actual_calls": 16,
+      "assertions": 16,
+      "refuted": 0,
+      "bytes": 617634
+    },
+    {
+      "pairs": 32,
+      "plain": 32,
+      "functions": 96,
+      "actual_calls": 32,
+      "assertions": 32,
+      "refuted": 0,
+      "bytes": 1232656
+    }
+  ],
+  "tests": [
+    {
+      "id": "C-000",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        0,
+        0
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [
+          "proved",
+          "proved"
+        ],
+        "slots": [
+          0
+        ],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-001",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        r = x\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        0
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-002",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        r = x\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        0
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-010",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        0,
+        1
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-011",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-012",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        1
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-020",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        0,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-021",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-022",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-100",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-101",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        r = x\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        1
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-102",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        r = x\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        1
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-110",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-111",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-112",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-120",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-121",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-122",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-200",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-201",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        r = x\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-202",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        r = x\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        4,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-210",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-211",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-212",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        4,
+        3
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-220",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        r = x\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        2,
+        4
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-221",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        3,
+        4
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "C-222",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    scale(x)\n    if flag:\n        scale(x)\n        scale(x)\n    else:\n        scale(x)\n        scale(x)\n    return 2*x\ndef spare(x: int) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        4,
+        4
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale",
+          "spare"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-if",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return x+x\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "S-first-start",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return x+x\n",
+      "actual": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      }
+    },
+    {
+      "id": "A-always",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    flag = True\n    if flag:\n        scale(x)\n    return 2*x\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-local",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    active = True\n    if active:\n        scale(x)\n    return 2*x\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-flip",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    flag = not flag\n    if flag:\n        scale(x)\n    return 2*x\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-flip-back",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    flag = not flag\n    if not flag:\n        scale(x)\n    return 2*x\n",
+      "counts_false_true": [
+        0,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-alias",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    other = not flag\n    if other:\n        scale(x)\n    return 2*x\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-ternary",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    return scale(x) if flag else x+x\n",
+      "counts_false_true": [
+        0,
+        1
+      ],
+      "expected": "refuted",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-ternary-both",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    return scale(x) if flag else scale(x)\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": true,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [],
+        "slots": [],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [],
+          "slots": [],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-nested",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    return scale(scale(x))\n",
+      "counts_false_true": [
+        2,
+        2
+      ],
+      "expected": "refuted",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [
+          "proved",
+          "proved"
+        ],
+        "slots": [
+          0
+        ],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "A-direct",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    return scale(x)\n",
+      "counts_false_true": [
+        1,
+        1
+      ],
+      "expected": "proved",
+      "allow_unknown": false,
+      "before": {
+        "status": "ok",
+        "counts": [
+          "proved"
+        ],
+        "numerical": [
+          "proved",
+          "proved"
+        ],
+        "slots": [
+          0
+        ],
+        "legacy": false
+      },
+      "errors": [],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "L-0",
+      "ok": true,
+      "expected": 0,
+      "params": [
+        {
+          "name": "x",
+          "kind": "num",
+          "type": "int"
+        },
+        {
+          "name": "a",
+          "kind": "bool",
+          "type": "bool"
+        },
+        {
+          "name": "b",
+          "kind": "bool",
+          "type": "bool"
+        }
+      ],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer"
+        ],
+        "diagnostics": []
+      },
+      "source": "def outer(x: int, a: bool, b: bool) -> int:\n    return x+x\n"
+    },
+    {
+      "id": "L-1",
+      "ok": true,
+      "expected": 1,
+      "params": [
+        {
+          "name": "a",
+          "kind": "bool",
+          "type": "bool"
+        },
+        {
+          "name": "x",
+          "kind": "num",
+          "type": "int"
+        },
+        {
+          "name": "b",
+          "kind": "bool",
+          "type": "bool"
+        }
+      ],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            1
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer"
+        ],
+        "diagnostics": []
+      },
+      "source": "def outer(a: bool, x: int, b: bool) -> int:\n    return x+x\n"
+    },
+    {
+      "id": "L-2",
+      "ok": true,
+      "expected": 2,
+      "params": [
+        {
+          "name": "a",
+          "kind": "bool",
+          "type": "bool"
+        },
+        {
+          "name": "b",
+          "kind": "bool",
+          "type": "bool"
+        },
+        {
+          "name": "x",
+          "kind": "num",
+          "type": "int"
+        }
+      ],
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            2
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer"
+        ],
+        "diagnostics": []
+      },
+      "source": "def outer(a: bool, b: bool, x: int) -> int:\n    return x+x\n"
+    },
+    {
+      "id": "D-clean",
+      "ok": true,
+      "deep": [],
+      "warm": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      },
+      "cold": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "proved"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      },
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+    },
+    {
+      "id": "D-source",
+      "ok": true,
+      "deep": [
+        "material_digest_mismatch",
+        "proof_graph_rebuild_mismatch:_meta,assertions,factor_assertions,groups,reverse"
+      ],
+      "warm": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "cold": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+    },
+    {
+      "id": "D-result",
+      "ok": true,
+      "deep": [
+        "material_digest_mismatch",
+        "proof_graph_rebuild_mismatch:_meta,assertions,factor_assertions,groups,reverse"
+      ],
+      "warm": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "cold": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+    },
+    {
+      "id": "D-operation",
+      "ok": true,
+      "deep": [
+        "material_digest_mismatch",
+        "proof_graph_rebuild_mismatch:groups,reverse,roots,settlement"
+      ],
+      "warm": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "cold": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "material_digest_mismatch"
+        ]
+      },
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+    },
+    {
+      "id": "D-root",
+      "ok": true,
+      "deep": [
+        "proof_binding_digest_mismatch",
+        "graph_self_digest_mismatch"
+      ],
+      "warm": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "proof_binding_digest_mismatch",
+          "graph_self_digest_mismatch"
+        ]
+      },
+      "cold": {
+        "view": {
+          "status": "ok",
+          "counts": [],
+          "numerical": [],
+          "slots": [],
+          "legacy": true
+        },
+        "current": "D1",
+        "proved_doubles": [],
+        "diagnostics": [
+          "proof_binding_digest_mismatch",
+          "graph_self_digest_mismatch"
+        ]
+      },
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+    },
+    {
+      "id": "T-proof_call_targets",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return x+x\n",
+      "target": {
+        "fn:calc.py:outer": [
+          "fn:calc.py:scale"
+        ]
+      },
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [
+          "proved",
+          "proved"
+        ],
+        "slots": [
+          0
+        ],
+        "legacy": false
+      },
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "id": "T-previous_call_count_targets",
+      "ok": true,
+      "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return x+x\n",
+      "target": {
+        "fn:calc.py:outer": [
+          "fn:calc.py:scale"
+        ]
+      },
+      "before": {
+        "status": "ok",
+        "counts": [
+          "refuted"
+        ],
+        "numerical": [
+          "proved",
+          "proved"
+        ],
+        "slots": [
+          0
+        ],
+        "legacy": false
+      },
+      "after": {
+        "view": {
+          "status": "ok",
+          "counts": [
+            "refuted"
+          ],
+          "numerical": [
+            "proved",
+            "proved"
+          ],
+          "slots": [
+            0
+          ],
+          "legacy": false
+        },
+        "current": "D1",
+        "proved_doubles": [
+          "outer",
+          "scale"
+        ],
+        "diagnostics": []
+      }
+    }
+  ]
+}

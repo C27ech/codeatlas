@@ -1,0 +1,227 @@
+[
+  {
+    "id": "direct",
+    "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    scale(x)\n    return 2*x\n",
+    "expected_counts_for_false_true": [
+      1,
+      1
+    ],
+    "ok": true,
+    "http": 200,
+    "status": "ok",
+    "decisions": [
+      "proved"
+    ],
+    "certificates": [
+      {
+        "type": "event-count-paths-2",
+        "subject": "fn:calc.py:outer",
+        "callee": "fn:calc.py:scale",
+        "expected": 1,
+        "paths": [
+          {
+            "bindings": {
+              "flag": false
+            },
+            "branch_trace": [],
+            "conditions": [],
+            "all_event_ids": [
+              "op:calc.py:L5:C5:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L5:C5:call:1"
+            ],
+            "count": 1
+          },
+          {
+            "bindings": {
+              "flag": true
+            },
+            "branch_trace": [],
+            "conditions": [],
+            "all_event_ids": [
+              "op:calc.py:L5:C5:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L5:C5:call:1"
+            ],
+            "count": 1
+          }
+        ],
+        "witness": null,
+        "all_paths_one": true,
+        "all_operation_ids": [
+          "op:calc.py:L5:C5:call:1"
+        ],
+        "condition_model": "entry-bindings-versioned-trace-v2",
+        "bool_variables": [
+          "flag"
+        ],
+        "path_cap": 64,
+        "unvisited_operations": [],
+        "digest": "3f95d93c566ab3241e0fd4971d803e1aa876b3b93f0faf425a2bc080d8b70f01"
+      }
+    ]
+  },
+  {
+    "id": "fixed",
+    "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    flag = True\n    if flag:\n        scale(x)\n    return 2*x\n",
+    "expected_counts_for_false_true": [
+      1,
+      1
+    ],
+    "ok": true,
+    "http": 200,
+    "status": "ok",
+    "decisions": [
+      "proved"
+    ],
+    "certificates": [
+      {
+        "type": "event-count-paths-2",
+        "subject": "fn:calc.py:outer",
+        "callee": "fn:calc.py:scale",
+        "expected": 1,
+        "paths": [
+          {
+            "bindings": {
+              "flag": false
+            },
+            "branch_trace": [
+              {
+                "line": 6,
+                "condition": "flag",
+                "value": true
+              }
+            ],
+            "conditions": [
+              "L6:flag=true"
+            ],
+            "all_event_ids": [
+              "op:calc.py:L7:C9:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L7:C9:call:1"
+            ],
+            "count": 1
+          },
+          {
+            "bindings": {
+              "flag": true
+            },
+            "branch_trace": [
+              {
+                "line": 6,
+                "condition": "flag",
+                "value": true
+              }
+            ],
+            "conditions": [
+              "L6:flag=true"
+            ],
+            "all_event_ids": [
+              "op:calc.py:L7:C9:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L7:C9:call:1"
+            ],
+            "count": 1
+          }
+        ],
+        "witness": null,
+        "all_paths_one": true,
+        "all_operation_ids": [
+          "op:calc.py:L7:C9:call:1"
+        ],
+        "condition_model": "entry-bindings-versioned-trace-v2",
+        "bool_variables": [
+          "flag"
+        ],
+        "path_cap": 64,
+        "unvisited_operations": [],
+        "digest": "ff64b88c64b50c8a68aac05832379ad93770fe7bebd835c22218cadcae8e4e0e"
+      }
+    ]
+  },
+  {
+    "id": "if_else",
+    "source": "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n    if flag:\n        scale(x)\n    else:\n        scale(x)\n    return 2*x\n",
+    "expected_counts_for_false_true": [
+      1,
+      1
+    ],
+    "ok": true,
+    "http": 200,
+    "status": "ok",
+    "decisions": [
+      "proved"
+    ],
+    "certificates": [
+      {
+        "type": "event-count-paths-2",
+        "subject": "fn:calc.py:outer",
+        "callee": "fn:calc.py:scale",
+        "expected": 1,
+        "paths": [
+          {
+            "bindings": {
+              "flag": false
+            },
+            "branch_trace": [
+              {
+                "line": 5,
+                "condition": "flag",
+                "value": false
+              }
+            ],
+            "conditions": [
+              "L5:flag=false"
+            ],
+            "all_event_ids": [
+              "op:calc.py:L8:C9:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L8:C9:call:1"
+            ],
+            "count": 1
+          },
+          {
+            "bindings": {
+              "flag": true
+            },
+            "branch_trace": [
+              {
+                "line": 5,
+                "condition": "flag",
+                "value": true
+              }
+            ],
+            "conditions": [
+              "L5:flag=true"
+            ],
+            "all_event_ids": [
+              "op:calc.py:L6:C9:call:1"
+            ],
+            "event_ids": [
+              "op:calc.py:L6:C9:call:1"
+            ],
+            "count": 1
+          }
+        ],
+        "witness": null,
+        "all_paths_one": true,
+        "all_operation_ids": [
+          "op:calc.py:L6:C9:call:1",
+          "op:calc.py:L8:C9:call:1"
+        ],
+        "condition_model": "entry-bindings-versioned-trace-v2",
+        "bool_variables": [
+          "flag"
+        ],
+        "path_cap": 64,
+        "unvisited_operations": [],
+        "digest": "6d7f93532fcb2798ec71f23b6edc0f2a61821a2d921b82b95e43870248ecf641"
+      }
+    ]
+  }
+]

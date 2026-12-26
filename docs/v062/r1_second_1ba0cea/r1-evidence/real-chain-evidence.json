@@ -1,0 +1,1429 @@
+{
+  "schema": "r1-real-chain-1",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "cases": {
+    "K0": {
+      "source_lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x)",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ],
+      "source_sha256": "6db6dab4e27893fc94b2eddf965a19b99ae6ac69dafdd418d4ae54f11f929352",
+      "analysis_version": "ca-2026.12.14",
+      "legacy_state": "current_version_and_proof_binding",
+      "proof_graph_digest": "c186fe0b97e3e9d3bee37b192cc3539cc7c62223476bcf9446277cfa21f851dc",
+      "reverse_index_errors": [],
+      "settlement": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "summary": {
+        "assertions": [
+          {
+            "id": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:normal_return:math_int",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:return_scale:math_int:2",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:preview:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:return_scale:2:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:normal_return:math_int",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:return_scale:math_int:2",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:publish:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:return_scale:2:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:normal_return:math_int",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:return_scale:math_int:2",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:scale:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:return_scale:2:direct"
+            ]
+          }
+        ],
+        "claims": {
+          "preview": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "publish": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "scale": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          }
+        },
+        "tags": {
+          "preview": [
+            "has_calls",
+            "returns_double",
+            "pure_candidate"
+          ],
+          "publish": [
+            "has_calls",
+            "returns_double",
+            "pure_candidate"
+          ],
+          "scale": [
+            "returns_double",
+            "pure_candidate"
+          ]
+        },
+        "families": [
+          [
+            "family:value:int:d5a5f318",
+            "proved"
+          ]
+        ],
+        "equif_relations": [
+          [
+            "fn:calc.py:publish",
+            "fn:calc.py:preview",
+            "proved"
+          ],
+          [
+            "fn:calc.py:scale",
+            "fn:calc.py:preview",
+            "proved"
+          ]
+        ]
+      },
+      "sqlite_reopen_equal": true,
+      "inspect_proof_chain": [
+        "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive",
+        "g:fn:calc.py:scale:normal_return:direct",
+        "g:fn:calc.py:preview:normal_return:compose",
+        "g:fn:calc.py:preview:return_scale:2:compose"
+      ],
+      "inspect_assertions": [
+        [
+          "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:normal_return:math_int",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:return_scale:math_int:2",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:scale:normal_return:math_int",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "http": {
+        "proof_status": "ok",
+        "http_status": 200,
+        "proof_assertions": [
+          [
+            "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:preview:normal_return:math_int",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:preview:return_scale:math_int:2",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:scale:normal_return:math_int",
+            "proved"
+          ]
+        ],
+        "search_double": [
+          [
+            "scale",
+            "proved"
+          ],
+          [
+            "preview",
+            "proved"
+          ],
+          [
+            "publish",
+            "proved"
+          ]
+        ]
+      }
+    },
+    "K1": {
+      "source_lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 3",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x)",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ],
+      "source_sha256": "b841d5f50b9428e11d93eabee53bc2dffc393839fb4b1288455da14999861ac9",
+      "analysis_version": "ca-2026.12.14",
+      "legacy_state": "current_version_and_proof_binding",
+      "proof_graph_digest": "9ae869190d1a4e3d910142caa58c115883169a923355b2b320fb134329181b03",
+      "reverse_index_errors": [],
+      "settlement": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:3": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:3": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:3": "proved"
+      },
+      "summary": {
+        "assertions": [
+          {
+            "id": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:normal_return:math_int",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:f1b0e86d66bc:normal_return"
+            },
+            "answer": {
+              "value": "(x * 3)",
+              "normalized_expression": "x * 3",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:return_scale:math_int:3",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 3,
+              "slot_map_id": "map:fn:calc.py:preview:x"
+            },
+            "answer": {
+              "factor": 3,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:return_scale:3:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:normal_return:math_int",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:f1b0e86d66bc:normal_return"
+            },
+            "answer": {
+              "value": "(x * 3)",
+              "normalized_expression": "x * 3",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:return_scale:math_int:3",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 3,
+              "slot_map_id": "map:fn:calc.py:publish:x"
+            },
+            "answer": {
+              "factor": 3,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:return_scale:3:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:normal_return:math_int",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:f1b0e86d66bc:normal_return"
+            },
+            "answer": {
+              "value": "(x * 3)",
+              "normalized_expression": "x * 3",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:return_scale:math_int:3",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 3,
+              "slot_map_id": "map:fn:calc.py:scale:x"
+            },
+            "answer": {
+              "factor": 3,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:return_scale:3:direct"
+            ]
+          }
+        ],
+        "claims": {
+          "preview": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "publish": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "scale": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          }
+        },
+        "tags": {
+          "preview": [
+            "has_calls",
+            "pure_candidate"
+          ],
+          "publish": [
+            "has_calls",
+            "pure_candidate"
+          ],
+          "scale": [
+            "pure_candidate"
+          ]
+        },
+        "families": [
+          [
+            "family:value:int:279a09f6",
+            "proved"
+          ]
+        ],
+        "equif_relations": [
+          [
+            "fn:calc.py:publish",
+            "fn:calc.py:preview",
+            "proved"
+          ],
+          [
+            "fn:calc.py:scale",
+            "fn:calc.py:preview",
+            "proved"
+          ]
+        ]
+      },
+      "sqlite_reopen_equal": true,
+      "inspect_proof_chain": [
+        "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive",
+        "g:fn:calc.py:scale:normal_return:direct",
+        "g:fn:calc.py:preview:normal_return:compose",
+        "g:fn:calc.py:preview:return_scale:3:compose"
+      ],
+      "inspect_assertions": [
+        [
+          "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:normal_return:math_int",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:return_scale:math_int:3",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:scale:normal_return:math_int",
+          "proved"
+        ]
+      ],
+      "search_double": []
+    },
+    "K2": {
+      "source_lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return x * 3",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ],
+      "source_sha256": "e99f6c160252c242be9c13f5c470c12fca5c1af87f7364c426bdd811804da62a",
+      "analysis_version": "ca-2026.12.14",
+      "legacy_state": "current_version_and_proof_binding",
+      "proof_graph_digest": "7f2aae4120902b82094126cf205858af6b7061b74be2adee39113adb0a22c88c",
+      "reverse_index_errors": [],
+      "settlement": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "refuted",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:3": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "summary": {
+        "assertions": [
+          {
+            "id": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": false,
+              "observed_counts": [
+                0
+              ]
+            },
+            "decision": "refuted",
+            "proof_eligible": false,
+            "group_ids": [
+              "g:fn:calc.py:preview:call_count:fn:calc.py:scale:counter"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:normal_return:math_int",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:f1b0e86d66bc:normal_return"
+            },
+            "answer": {
+              "value": "(x * 3)",
+              "normalized_expression": "x * 3",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:return_scale:math_int:3",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 3,
+              "slot_map_id": "map:fn:calc.py:preview:x"
+            },
+            "answer": {
+              "factor": 3,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:return_scale:3:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:normal_return:math_int",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:return_scale:math_int:2",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:publish:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:return_scale:2:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:normal_return:math_int",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:return_scale:math_int:2",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:scale:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:return_scale:2:direct"
+            ]
+          }
+        ],
+        "claims": {
+          "preview": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "publish": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "scale": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          }
+        },
+        "tags": {
+          "preview": [
+            "pure_candidate"
+          ],
+          "publish": [
+            "has_calls",
+            "returns_double",
+            "pure_candidate"
+          ],
+          "scale": [
+            "returns_double",
+            "pure_candidate"
+          ]
+        },
+        "families": [
+          [
+            "family:value:int:d5a5f318",
+            "proved"
+          ]
+        ],
+        "equif_relations": [
+          [
+            "fn:calc.py:scale",
+            "fn:calc.py:publish",
+            "proved"
+          ]
+        ]
+      },
+      "sqlite_reopen_equal": true,
+      "inspect_proof_chain": [
+        "g:fn:calc.py:preview:normal_return:direct",
+        "g:fn:calc.py:preview:return_scale:3:direct"
+      ],
+      "inspect_assertions": [
+        [
+          "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+          "refuted"
+        ],
+        [
+          "as:fn:calc.py:preview:normal_return:math_int",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:return_scale:math_int:3",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ]
+    },
+    "K3": {
+      "source_lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x) + x",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ],
+      "source_sha256": "a1edb5c37c90d1744d528833adbe9fc69735a4a3e2ba1b02248840c8d849df84",
+      "analysis_version": "ca-2026.12.14",
+      "legacy_state": "current_version_and_proof_binding",
+      "proof_graph_digest": "9a406a543aba7c27bd344298e4d11f2bdba0075c6b9ad6bf22c1d4b319e809c4",
+      "reverse_index_errors": [],
+      "settlement": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:3": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "summary": {
+        "assertions": [
+          {
+            "id": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:normal_return:math_int",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:c0088b90ab3e:normal_return"
+            },
+            "answer": {
+              "value": "((x * 2) + x)",
+              "normalized_expression": "x * 2 + x",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:return_scale:math_int:3",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 3,
+              "slot_map_id": "map:fn:calc.py:preview:x"
+            },
+            "answer": {
+              "factor": 3,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:return_scale:3:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:normal_return:math_int",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:return_scale:math_int:2",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:publish:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:return_scale:2:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:normal_return:math_int",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:return_scale:math_int:2",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:scale:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:return_scale:2:direct"
+            ]
+          }
+        ],
+        "claims": {
+          "preview": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "publish": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "scale": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          }
+        },
+        "tags": {
+          "preview": [
+            "has_calls",
+            "pure_candidate"
+          ],
+          "publish": [
+            "has_calls",
+            "returns_double",
+            "pure_candidate"
+          ],
+          "scale": [
+            "returns_double",
+            "pure_candidate"
+          ]
+        },
+        "families": [
+          [
+            "family:value:int:d5a5f318",
+            "proved"
+          ]
+        ],
+        "equif_relations": [
+          [
+            "fn:calc.py:scale",
+            "fn:calc.py:publish",
+            "proved"
+          ]
+        ]
+      },
+      "sqlite_reopen_equal": true,
+      "inspect_proof_chain": [
+        "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive",
+        "g:fn:calc.py:scale:normal_return:direct",
+        "g:fn:calc.py:preview:normal_return:compose",
+        "g:fn:calc.py:preview:return_scale:3:compose"
+      ],
+      "inspect_assertions": [
+        [
+          "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:normal_return:math_int",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:return_scale:math_int:3",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:scale:normal_return:math_int",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "http": {
+        "proof_status": "ok",
+        "http_status": 200,
+        "proof_assertions": [
+          [
+            "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:preview:normal_return:math_int",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:preview:return_scale:math_int:3",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:scale:normal_return:math_int",
+            "proved"
+          ]
+        ],
+        "search_double": [
+          [
+            "scale",
+            "proved"
+          ],
+          [
+            "publish",
+            "proved"
+          ]
+        ]
+      }
+    },
+    "K4": {
+      "source_lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x + 1) + x",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ],
+      "source_sha256": "7d0f52acf7a89f14686ddbc312fe4aabc19f477c3607b2eda0a7df9da09bf168",
+      "analysis_version": "ca-2026.12.14",
+      "legacy_state": "current_version_and_proof_binding",
+      "proof_graph_digest": "d1bf413ddc5b42c0ede1c637b6f07beb6e73e917c5dddd95b3453fcad20e5a93",
+      "reverse_index_errors": [],
+      "settlement": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "summary": {
+        "assertions": [
+          {
+            "id": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:preview:normal_return:math_int",
+            "subject": "fn:calc.py:preview",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:5bc2eb9436e8:normal_return"
+            },
+            "answer": {
+              "value": "(((x + 1) * 2) + x)",
+              "normalized_expression": "(x + 1) * 2 + x",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:preview:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "call_count",
+              "callee_id": "fn:calc.py:scale",
+              "count": 1
+            },
+            "answer": {
+              "count": 1,
+              "satisfies": true,
+              "observed_counts": [
+                1
+              ]
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:call_count:fn:calc.py:scale:positive"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:normal_return:math_int",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:normal_return:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:publish:return_scale:math_int:2",
+            "subject": "fn:calc.py:publish",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:publish:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:publish:return_scale:2:compose"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:normal_return:math_int",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "normal_return",
+              "expr_id": "expr:6d1439ef5e05:normal_return"
+            },
+            "answer": {
+              "value": "(x * 2)",
+              "normalized_expression": "x * 2",
+              "satisfies": true
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:normal_return:direct"
+            ]
+          },
+          {
+            "id": "as:fn:calc.py:scale:return_scale:math_int:2",
+            "subject": "fn:calc.py:scale",
+            "predicate": {
+              "kind": "return_scale",
+              "input_slot": 0,
+              "factor": 2,
+              "slot_map_id": "map:fn:calc.py:scale:x"
+            },
+            "answer": {
+              "factor": 2,
+              "param": "x",
+              "input_slot": 0
+            },
+            "decision": "proved",
+            "proof_eligible": true,
+            "group_ids": [
+              "g:fn:calc.py:scale:return_scale:2:direct"
+            ]
+          }
+        ],
+        "claims": {
+          "preview": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "publish": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          },
+          "scale": {
+            "strength": "proved",
+            "lifecycle": "active",
+            "proof_decision": "proved",
+            "coverage": "closed"
+          }
+        },
+        "tags": {
+          "preview": [
+            "has_calls",
+            "pure_candidate"
+          ],
+          "publish": [
+            "has_calls",
+            "returns_double",
+            "pure_candidate"
+          ],
+          "scale": [
+            "returns_double",
+            "pure_candidate"
+          ]
+        },
+        "families": [
+          [
+            "family:value:int:d5a5f318",
+            "proved"
+          ]
+        ],
+        "equif_relations": [
+          [
+            "fn:calc.py:scale",
+            "fn:calc.py:publish",
+            "proved"
+          ]
+        ]
+      },
+      "sqlite_reopen_equal": true,
+      "inspect_proof_chain": [
+        "g:fn:calc.py:preview:call_count:fn:calc.py:scale:positive",
+        "g:fn:calc.py:scale:normal_return:direct",
+        "g:fn:calc.py:preview:normal_return:compose"
+      ],
+      "inspect_assertions": [
+        [
+          "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:preview:normal_return:math_int",
+          "proved"
+        ],
+        [
+          "as:fn:calc.py:scale:normal_return:math_int",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "http": {
+        "proof_status": "ok",
+        "http_status": 200,
+        "proof_assertions": [
+          [
+            "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:preview:normal_return:math_int",
+            "proved"
+          ],
+          [
+            "as:fn:calc.py:scale:normal_return:math_int",
+            "proved"
+          ]
+        ],
+        "search_double": [
+          [
+            "scale",
+            "proved"
+          ],
+          [
+            "publish",
+            "proved"
+          ]
+        ]
+      }
+    }
+  }
+}

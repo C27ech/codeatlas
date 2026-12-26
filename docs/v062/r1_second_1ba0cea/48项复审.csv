@@ -1,0 +1,49 @@
+﻿检查编号,组,检查点,1ba0cea期望,1ba0cea实测,1ba0cea判定,84d26cf实测,84d26cf判定,处理类别,残余/范围,证据路径
+C-000,C,,refuted,null,符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/0
+C-001,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/1
+C-002,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/2
+C-010,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/3
+C-011,C,,proved,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/4
+C-012,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/5
+C-020,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/6
+C-021,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/7
+C-022,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/8
+C-100,C,,proved,null,符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/9
+C-101,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/10
+C-102,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/11
+C-110,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/12
+C-111,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/13
+C-112,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/14
+C-120,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/15
+C-121,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/16
+C-122,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/17
+C-200,C,,refuted,null,符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/18
+C-201,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/19
+C-202,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/20
+C-210,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/21
+C-211,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/22
+C-212,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/23
+C-220,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/24
+C-221,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/25
+C-222,C,,refuted,null,不符合,null,符合,已修复（版本化入口绑定环境全程回放；27 项保存/重开均通过）,布尔形参/局部赋值/if-else；路径上限 6 个布尔形参/64 路径；其他控制流不生成确定计数,docs/v062/r1_second_1ba0cea/review.json#/tests/26
+A-if,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/27
+S-first-start,S,,None,"{""error"": ""proof validation failed: count_operation_open:g:fn:calc.py:outer:call_count:fn:calc.py:scale:positive:op:calc.py:L6:C9:call:1; count_operation_open:g:fn:calc.py:outer:call_count:fn:calc.py:scale:positive:op:calc.py:L8:C9:call:1; c""}",不符合,"{""counts"": [""proved""], ""legacy"": false, ""numerical"": [], ""slots"": [], ""status"": ""ok""}",符合,已修复（首次启动不再被条件调用证书拒绝）,同 C；不支持的合法源码在定稿前保守处理，不阻止发布,docs/v062/r1_second_1ba0cea/review.json#/tests/28
+A-always,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/29
+A-local,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/30
+A-flip,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/31
+A-flip-back,A,,refuted,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/32
+A-alias,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/33
+A-ternary,A,,refuted,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/34
+A-ternary-both,A,,proved,null,不符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/35
+A-nested,A,,refuted,null,符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/36
+A-direct,A,,proved,null,符合,null,符合,已修复（赋值覆写、翻转、别名、三元/嵌套按实际执行支求值）,同 C；未支持的表达式/控制流不猜零，保持未决或弃答,docs/v062/r1_second_1ba0cea/review.json#/tests/37
+L-0,L,,0,null,符合,null,符合,已修复（倍率槽位取声明顺序；scope/谓词/证书/答案同步）,当前契约为声明顺序槽位；若未来采用独立数值槽命名空间需另交映射,docs/v062/r1_second_1ba0cea/review.json#/tests/38
+L-1,L,,1,null,不符合,null,符合,已修复（倍率槽位取声明顺序；scope/谓词/证书/答案同步）,当前契约为声明顺序槽位；若未来采用独立数值槽命名空间需另交映射,docs/v062/r1_second_1ba0cea/review.json#/tests/39
+L-2,L,,2,null,不符合,null,符合,已修复（倍率槽位取声明顺序；scope/谓词/证书/答案同步）,当前契约为声明顺序槽位；若未来采用独立数值槽命名空间需另交映射,docs/v062/r1_second_1ba0cea/review.json#/tests/40
+D-clean,D,,None,null,符合,null,符合,已修复（材料实际摘要校验、缓存按实际内容失效、隔离视图移除证明图与当前判定）,材料失配一律 fail-closed；上一版 v2 规则/缺少材料绑定的同名 .14 快照隔离而不自动重算,docs/v062/r1_second_1ba0cea/review.json#/tests/41
+D-source,D,,None,null,不符合,null,符合,已修复（材料实际摘要校验、缓存按实际内容失效、隔离视图移除证明图与当前判定）,材料失配一律 fail-closed；上一版 v2 规则/缺少材料绑定的同名 .14 快照隔离而不自动重算,docs/v062/r1_second_1ba0cea/review.json#/tests/42
+D-result,D,,None,null,不符合,null,符合,已修复（材料实际摘要校验、缓存按实际内容失效、隔离视图移除证明图与当前判定）,材料失配一律 fail-closed；上一版 v2 规则/缺少材料绑定的同名 .14 快照隔离而不自动重算,docs/v062/r1_second_1ba0cea/review.json#/tests/43
+D-operation,D,,None,null,不符合,null,符合,已修复（材料实际摘要校验、缓存按实际内容失效、隔离视图移除证明图与当前判定）,材料失配一律 fail-closed；上一版 v2 规则/缺少材料绑定的同名 .14 快照隔离而不自动重算,docs/v062/r1_second_1ba0cea/review.json#/tests/44
+D-root,D,,None,null,不符合,null,符合,已修复（材料实际摘要校验、缓存按实际内容失效、隔离视图移除证明图与当前判定）,材料失配一律 fail-closed；上一版 v2 规则/缺少材料绑定的同名 .14 快照隔离而不自动重算,docs/v062/r1_second_1ba0cea/review.json#/tests/45
+T-proof_call_targets,T,,None,null,不符合,null,符合,已修复（显式/历史目标并入投影基线和深重建）,仅内部登记接口验证；外部维护/发布配置接线未宣称完成,docs/v062/r1_second_1ba0cea/review.json#/tests/46
+T-previous_call_count_targets,T,,None,null,不符合,null,符合,已修复（显式/历史目标并入投影基线和深重建）,仅内部登记接口验证；外部维护/发布配置接线未宣称完成,docs/v062/r1_second_1ba0cea/review.json#/tests/47

@@ -1,0 +1,217 @@
+{
+  "schema": "r1-second-1ba0cea-repair-summary-1",
+  "start_code_commit": "1ba0cea38adf21b4ca87989ac0e0564cf19e018b",
+  "previous_code_commit": "c4b5a64e619c9daaa4eea15c73bab476d531bcf5",
+  "code_commit": "84d26cf74f04e04555ec36e9c72f765473d9c27d",
+  "code_tree_sha": "b70e07c0f17f3d2664f234d4fdc0207f4dc4dfc0",
+  "parent_commit": "1ba0cea38adf21b4ca87989ac0e0564cf19e018b",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "rule_versions": {
+    "return.direct_poly": 3,
+    "return.compose_call": 3,
+    "call.count_exact": 3
+  },
+  "new_48": {
+    "baseline_passed": 7,
+    "baseline_failed": 41,
+    "now_passed": 48,
+    "now_failed": 0,
+    "groups": {
+      "C": 27,
+      "A": 10,
+      "S": 1,
+      "L": 3,
+      "D": 5,
+      "T": 2
+    },
+    "call_matrix": {
+      "before_match": false,
+      "now_exact": 27,
+      "abstained": 0,
+      "wrong": 0
+    },
+    "measurements_pair_plus_plain": [
+      {
+        "pairs": 4,
+        "plain": 4,
+        "functions": 12,
+        "actual_calls": 4,
+        "assertions": 4,
+        "refuted": 0,
+        "bytes": 159468
+      },
+      {
+        "pairs": 8,
+        "plain": 8,
+        "functions": 24,
+        "actual_calls": 8,
+        "assertions": 8,
+        "refuted": 0,
+        "bytes": 311530
+      },
+      {
+        "pairs": 16,
+        "plain": 16,
+        "functions": 48,
+        "actual_calls": 16,
+        "assertions": 16,
+        "refuted": 0,
+        "bytes": 617634
+      },
+      {
+        "pairs": 32,
+        "plain": 32,
+        "functions": 96,
+        "actual_calls": 32,
+        "assertions": 32,
+        "refuted": 0,
+        "bytes": 1232656
+      }
+    ]
+  },
+  "old_50": {
+    "passed": 50,
+    "failed": [],
+    "measurements_pair_only": [
+      {
+        "pairs": 4,
+        "functions": 8,
+        "source_calls": 4,
+        "count_claims": 4,
+        "refuted": 0,
+        "graph_bytes": 130176
+      },
+      {
+        "pairs": 8,
+        "functions": 16,
+        "source_calls": 8,
+        "count_claims": 8,
+        "refuted": 0,
+        "graph_bytes": 251878
+      },
+      {
+        "pairs": 16,
+        "functions": 32,
+        "source_calls": 16,
+        "count_claims": 16,
+        "refuted": 0,
+        "graph_bytes": 497545
+      },
+      {
+        "pairs": 32,
+        "functions": 64,
+        "source_calls": 32,
+        "count_claims": 32,
+        "refuted": 0,
+        "graph_bytes": 991091
+      }
+    ]
+  },
+  "old_114": {
+    "review": 71,
+    "algebra": 20,
+    "validator": 23,
+    "all_passed": true
+  },
+  "http_check": [
+    {
+      "id": "direct",
+      "ok": true,
+      "http": 200,
+      "status": "ok",
+      "decisions": [
+        "proved"
+      ]
+    },
+    {
+      "id": "fixed",
+      "ok": true,
+      "http": 200,
+      "status": "ok",
+      "decisions": [
+        "proved"
+      ]
+    },
+    {
+      "id": "if_else",
+      "ok": true,
+      "http": 200,
+      "status": "ok",
+      "decisions": [
+        "proved"
+      ]
+    }
+  ],
+  "clean_suite": {
+    "passed": 443,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/r1_second_1ba0cea/clean-suite.log"
+  },
+  "local_suite": {
+    "passed": 443,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/r1_second_1ba0cea/local-suite.log"
+  },
+  "proof_graph_576": {
+    "status": "match",
+    "counts": {
+      "M": {
+        "pass": 64
+      },
+      "L": {
+        "pass": 512
+      }
+    },
+    "identical_bytes_to_reference": true
+  },
+  "reference": {
+    "deviations": 441,
+    "unchanged": true
+  },
+  "identity": {
+    "passed": 49,
+    "total": 59,
+    "failed_ids": [
+      "C-if",
+      "V-normal-return",
+      "V-alias-tags",
+      "V-alias-signature",
+      "V-references",
+      "V-slot-map",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice"
+    ]
+  },
+  "not_run": [
+    "CA62-08 guards 729 entailment matrix",
+    "core59 semantic adapters",
+    "other six math tables semantic adapters",
+    "real LLM/external large samples/automatic edits"
+  ],
+  "r1_evidence": {
+    "real_chain": "docs/v062/r1_second_1ba0cea/r1-evidence/real-chain-evidence.json",
+    "revocation_playback": "docs/v062/r1_second_1ba0cea/r1-evidence/revocation-playback.json"
+  },
+  "webkit": {
+    "revision": "84d26cf74f04e04555ec36e9c72f765473d9c27d",
+    "checks": {
+      "expand_both": true,
+      "select_sync": true,
+      "collapse_only_login": true,
+      "reload_collapsed": true,
+      "reload_expanded": true,
+      "rename_keep_keys": true,
+      "remove_login": true,
+      "restore_without_stale_state": true
+    },
+    "all_passed": true
+  },
+  "bootstrap_performance_note": "acceptance_view reuses the bootstrap snapshot side; repository bootstrap ~1.3-1.6s after warm cache instead of ~2.2s; WebKit 8/8 at 84d26cf"
+}

@@ -215,3 +215,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 ## 19. R1 补修第二轮（48d1240 → c4b5a64）
 
 按 `docs/review/r1-48d1240`：新 50 项由 23 符合/27 不符修至 **50/50**（C 27 项精确、0 弃答/0 错误；B/R/V/E/P 全过）；旧 114 项保持全过，576 依赖图 match，参考 441 与 identity 49/59 保持。源码 AST+operation 数据流重建返回式并强制 callee normal → caller normal → caller factor 的无环前提；局部/别名/双调用撤销可传播，内层无倍率不再 KeyError，上游声明与源码不一致时拒绝提升。调用计数改布尔 if/else 可行正常路径全枚举与见证；只生成实际/登记目标，32 对调用从 1024 判断降至 32（线性图大小）。追加证据严格内容/证书/根/前提重放并持久化合格附件；保存/事务激活/重开统一 deep 校验与 fail-closed 诊断。测试固定 `tests/fixtures/r1` 后干净归档 **440/440（0 error/0 skip）**，WebKit 8/8。仍不宣告 CA62-08/R2 或参考 guards/machine/identity 余项通过；详见 [R1_48D1240_SUPPLEMENT_DELIVERY.md](v062/R1_48D1240_SUPPLEMENT_DELIVERY.md)。
+
+
+## 20. R1 第二轮复审补修（1ba0cea → 84d26cf）
+
+独立复审 `docs/review/r1-second-1ba0cea`：新 48 项由 7 符合/41 不符修至 **48/48**（C 27 行内存/保存/新进程重开全精确；A 10/10、S 1/1、L 3/3、D 5/5、T 2/2；HTTP direct/fixed/if_else 3/3）。源码/操作回放按有限入口布尔绑定具体执行赋值、翻转、别名、短路与三元选中支；计数规则升 v3、证书 event-count-paths-2，保存/追加/激活接受按路径执行的条件目标事件并完整重放验证。材料实际摘要写入 proof_binding，快速缓存按实际材料/图摘要失效，隔离视图移除证明图/当前判定并保留 legacy_original_*；D-source/result/operation/root 暖冷均无 proved。参数槽位改声明顺序；三类显式目标并集归一入投影基线与重建；无调用函数不再产生 N²（N=4/8/16/32 加旁观：断言 4/8/16/32，字节 159468/311530/617634/1232656）。旧 50、114、576、参考 441、identity 49/59、WebKit 8/8、干净/local 443 均通过。仍不宣告 CA62-08/R2 或未修语义范围；详见 [R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md](v062/R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md)。

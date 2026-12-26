@@ -327,3 +327,10 @@ tests/                   自动化与集成测试
 - **路径敏感计数**：`analyze_call_paths` 枚举可行正常路径（布尔名/非的 if/else 及直写语句），全部路径计数为 1 才支持、存在可行非 1 路径即带见证反驳、其余不支持则不发断言；证书 `event-count-paths-1`；目标只取实际调用+显式/历史登记（无调用者仅对已登记目标做零次对照），消除 caller×callee 笛卡尔积。
 - **追加与发布校验**：`_validate_extra_group` 对追加的规则/版本/方向/目标/主体根角色/前提/证书内容逐项重放；合格追加作为 attachments 持久化并可撤销，无效组不改任何消费者，合成冲突夹具仅测试隔离路径。`proof_snapshot_validation_errors` 做绑定/结构/反向/重算结算/证书/投影与（deep）源码重建；保存、事务激活、重开诊断同源，`legacy_state` 对失败 fail-closed。
 - **干净测试**：576 输入/期望与 K0–K4 最小源码固定在 `tests/fixtures/r1`；测试/证据脚本不再读取未提交材料。干净归档 440/440（0 error/0 skip）；新 50 项 50/50、旧 114 项全过、576/576、参考 441、identity 49/59、WebKit 8/8。详见 [R1 第二轮补修交付](v062/R1_48D1240_SUPPLEMENT_DELIVERY.md)。
+
+
+### 10.10 R1 第二轮复审补修（1ba0cea → 84d26cf）
+
+- **版本化入口绑定轨迹**：`replay_call_trace` 对函数全部布尔入口赋值（上限 6 变量/64 路径）按 Python 求值顺序具体执行赋值、翻转、别名、`not`、短路、比较、三元选中支与直接闭合调用；赋值产生新版本，三元未选中支与短路未执行调用不产生事件。`call.count_exact` v3 / `event-count-paths-2` / `entry-bindings-versioned-trace-v2`：所有可行路径次数为 1 才支持，否则须有独立回放命中非 1 路径的入口绑定见证；回放侧从源码/操作独立重放全部绑定，接受按路径执行的条件目标事件但拒绝覆盖不全、错顺序、错绑定与假见证。`return.direct_poly`/`return.compose_call` 同步升 v3。
+- **材料摘要与统一消费者视图**：`proof_material_digest` 覆盖源文件内容、全部操作、函数结果/合同字段、claims、等价关系/族与目标规格并写入 `proof_binding.material_digest`；快速校验检查实际摘要，缓存键使用实际材料+实际图摘要，不再复用材料失配前的旧缓存。`legacy_state`/隔离视图移除当前 `proof_graph`、隔离 `proof_summary`、清除实体 proof 字段并把 claim `proof_decision` 降 unknown（原值保留 `legacy_original_*`）；所有查询/搜索/HTTP 不再出现已证。旧规则 v2 或缺少材料摘要的同名旧记录隔离，不宣称自动重算。
+- **契约与规模**：倍率槽位取声明形参顺序并在谓词/作用域/答案/证书/回放一致校验（L 3/3）；显式/保护/历史目标三载体并集归一，写入投影基线并由重建恢复（T 2/2）；无调用函数默认只为显式目标或单一全局目标生成零次对照，多目标项目不再产生 N²。bootstrap 与 acceptance 共享 snapshot side 降低 UI 重载成本（WebKit 8/8 于 84d26cf）。详见 [R1 第二轮复审补修交付](v062/R1_SECOND_1BA0CEA_REPAIR_DELIVERY.md)。
