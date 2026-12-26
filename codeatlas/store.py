@@ -179,6 +179,10 @@ class Store:
         if bs.get("mode") == "input_batches" or (isinstance(raw.get("batch_state"), dict)
                                                  and raw["batch_state"].get("analysis_complete") is False):
             raise ValueError("input batch snapshot is a resumable intermediate and cannot be published as a complete version")
+        prep = raw.get("preprocess") if isinstance(raw.get("preprocess"), dict) else {}
+        man = prep.get("manifest") if isinstance(prep.get("manifest"), dict) else {}
+        if man.get("publish_state") == "partial" or man.get("next_cursor") is not None:
+            raise ValueError("partial preprocessing checkpoint cannot be published as current; resume to completion first")
         errors = validate_preprocess(raw)
         if errors:
             raise ValueError("preprocess validation failed: " + "; ".join(errors[:8]))

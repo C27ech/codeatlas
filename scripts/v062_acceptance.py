@@ -12,10 +12,12 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -26,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 from codeatlas import ANALYSIS_VERSION  # noqa: E402
 from codeatlas.polynomial import compare_polynomials, evaluate_polynomial  # noqa: E402
 from codeatlas.polynomial import polynomial_equivalent  # noqa: E402
-from codeatlas.proof_types import validate_assertion  # noqa: E402
+from codeatlas.proof_types import validate_assertion, default_reference_registry  # noqa: E402
 from codeatlas.v062_acceptance import (  # noqa: E402
     GATE_PROBE_NAMES, MATH_TABLE_COUNTS, run_gate_probes,
     validate_frozen_suites, validate_result_collection,
@@ -43,6 +45,15 @@ EXPECTED_SUITE_COUNTS = {
 REQUIRED_SUITES = ("baseline-unittest", "legacy-gate", "independent-identity",
                    "core-observation", "graph", "model", "math-reference", "Q", "U", "V",
                    "maintenance", "task-rows", "grader-probes")
+# External anchors fixed by the independent review handoff; a bundle copy that
+# edits its own manifest/samples/core/algebra cannot sign its own expectation.
+FROZEN_INPUT_ANCHORS = {
+    "冻结清单.json": "5133c7b8a7fbe1b65084af3bf9f88a120d1854b084ebaa2bba453c3bd0157066",
+    "核心案例.csv": "bcec019c2a45fe0eba9f3e34a49c57c83ee210909bf665869e04d05597a5bcc1",
+    "断言样例.json": "69cc3f4f7cb084cdd721da1a9aacaede3db7396cfd5416b295184f30eccb699b",
+    "断言.schema.json": "6351d43dfd29cbe5a90801f377c6648fe739b4f42a9bf5f08ab829a659445491",
+    "验算表/algebra.jsonl": "ff76f5d72ed5880199c22b7617a3abf2daa80cdca51b90b3c2779baff25a7a20",
+}
 
 
 def _decode_strict(data: bytes, where: str) -> Any:
@@ -58,8 +69,37 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def check_frozen(bundle: Path, audit_full: Path) -> Dict[str, Any]:
-    manifest = _decode_strict((bundle / "冻结清单.json").read_bytes(), "冻结清单")
+def _read_cached(path: Path, cache: Optional[Dict[str, bytes]] = None) -> bytes:
+    key = str(path)
+    if cache is not None and key in cache:
+        return cache[key]
+    raw = path.read_bytes()
+    if cache is not None:
+        cache[key] = raw
+    return raw
+
+
+def load_frozen_inputs(bundle: Path) -> Tuple[Dict[str, bytes], Dict[str, Any], Dict[str, Any]]:
+    """Read every frozen input once; digest and parse the same bytes."""
+    cache: Dict[str, bytes] = {}
+    errors: List[str] = []
+    for rel, expected in FROZEN_INPUT_ANCHORS.items():
+        raw = _read_cached(bundle / rel, cache)
+        got = _sha(raw)
+        if got != expected:
+            errors.append("frozen_input_digest_changed:%s" % rel)
+    cache[str(bundle / "冻结清单.json")] = cache.get(str(bundle / "冻结清单.json"), b"")
+    manifest = _decode_strict(cache[str(bundle / "冻结清单.json")], "冻结清单")
+    # Also pin the catalog and remaining math tables by reading once.  Any
+    # modification to the copied bundle is caught by digest anchors below.
+    for rel in ("验算表/目录.json",):
+        raw = _read_cached(bundle / rel, cache)
+        # Catalog digest is also checked against the frozen manifest source.
+    return cache, manifest, {"valid": not errors, "errors": errors}
+
+
+def check_frozen(bundle: Path, audit_full: Path, manifest: Dict[str, Any],
+                 cache: Optional[Dict[str, bytes]] = None) -> Dict[str, Any]:
     errors = validate_frozen_suites(manifest, required=REQUIRED_SUITES)
     for name, expected in EXPECTED_SUITE_COUNTS.items():
         spec = (manifest.get("suites") or {}).get(name)
@@ -77,7 +117,7 @@ def check_frozen(bundle: Path, audit_full: Path) -> Dict[str, Any]:
         path = ROOT / src
         if not path.is_file():
             missing_sources.append(src); continue
-        got = _sha(path.read_bytes())
+        got = _sha(_read_cached(path, cache))
         ok = got == spec.get("source_sha256")
         checked.append({"suite": name, "source": src, "sha256": got, "match": ok})
         if not ok:
@@ -88,12 +128,14 @@ def check_frozen(bundle: Path, audit_full: Path) -> Dict[str, Any]:
             "sources_checked": checked, "missing_sources": missing_sources}
 
 
-def read_math_tables(bundle: Path, manifest: Dict[str, Any]) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, Any]]:
+def read_math_tables(bundle: Path, manifest: Dict[str, Any],
+                     cache: Optional[Dict[str, bytes]] = None) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, Any]]:
     base = bundle / "验算表"
-    catalog = _decode_strict((base / "目录.json").read_bytes(), "验算表/目录.json")
+    catalog_raw = _read_cached(base / "目录.json", cache)
+    catalog = _decode_strict(catalog_raw, "验算表/目录.json")
     expected_sha = (manifest.get("suites") or {}).get("math-reference", {}).get("source_sha256")
     errors: List[str] = []
-    if expected_sha != _sha((base / "目录.json").read_bytes()):
+    if expected_sha != _sha(catalog_raw):
         errors.append("catalog_digest_mismatch")
     tables = catalog.get("tables") if isinstance(catalog, dict) else None
     if not isinstance(tables, dict) or set(tables) != set(MATH_TABLE_COUNTS):
@@ -102,7 +144,7 @@ def read_math_tables(bundle: Path, manifest: Dict[str, Any]) -> Tuple[Dict[str, 
     out: Dict[str, List[Dict[str, Any]]] = {}
     total = 0
     for group, expected_rows in MATH_TABLE_COUNTS.items():
-        raw = (base / (group + ".jsonl")).read_bytes()
+        raw = _read_cached(base / (group + ".jsonl"), cache)
         spec = tables.get(group) or {}
         if _sha(raw) != spec.get("sha256"):
             errors.append("table_digest_mismatch:" + group)
@@ -119,7 +161,7 @@ def read_math_tables(bundle: Path, manifest: Dict[str, Any]) -> Tuple[Dict[str, 
     if total != 26276 or catalog.get("total_rows") != 26276:
         errors.append("total_rows_changed:%d" % total)
     return out, {"valid": not errors, "errors": errors, "rows": total,
-                 "tables": MATH_TABLE_COUNTS, "catalog_sha256": _sha((base / "目录.json").read_bytes())}
+                 "tables": MATH_TABLE_COUNTS, "catalog_sha256": _sha(catalog_raw)}
 
 
 def _ref_val(x: Any) -> Any:
@@ -148,6 +190,145 @@ def _independent_eval(expr: Any, domain: str, bindings: Dict[str, int]) -> int:
     return ev(expr)
 
 
+def _ref_variables(expr: Any) -> set:
+    if isinstance(expr, list):
+        return _ref_variables(expr[0]) | _ref_variables(expr[2])
+    if isinstance(expr, str):
+        return {expr}
+    return set()
+
+
+def _indep_terms(expr: Any, domain: str) -> Dict[Tuple[int, int], int]:
+    """Independent x/y exponent table from the original expression only."""
+    mod = 2 ** 32 if domain == "u32" else None
+    def add(out: Dict[Tuple[int, int], int], mon: Tuple[int, int], coeff: int) -> None:
+        val = out.get(mon, 0) + coeff
+        if mod is not None:
+            val %= mod
+        if val:
+            out[mon] = val
+        else:
+            out.pop(mon, None)
+    def go(x: Any) -> Dict[Tuple[int, int], int]:
+        if isinstance(x, list):
+            a, op, b = x
+            A = go(a); B = go(b); out: Dict[Tuple[int, int], int] = {}
+            if op == "*":
+                for (i, j), ca in A.items():
+                    for (k, l), cb in B.items():
+                        add(out, (i + k, j + l), ca * cb)
+            elif op == "+":
+                for mon, c in A.items(): add(out, mon, c)
+                for mon, c in B.items(): add(out, mon, c)
+            elif op == "-":
+                for mon, c in A.items(): add(out, mon, c)
+                for mon, c in B.items(): add(out, mon, -c)
+            else:
+                raise ValueError("unsupported reference op " + str(op))
+            return out
+        if isinstance(x, str):
+            if x == "x":
+                return {(1, 0): 1}
+            if x == "y":
+                return {(0, 1): 1}
+            raise ValueError("unknown reference variable " + x)
+        if type(x) is not int and not isinstance(x, bool):
+            raise ValueError("bad reference literal")
+        if isinstance(x, bool):
+            raise ValueError("bool reference literal")
+        val = x % mod if mod is not None else x
+        return {(0, 0): val} if val else {}
+    return go(expr)
+
+
+def _replay_certificate_terms(outcome: Any, domain: str,
+                              expected: Dict[str, Dict[Tuple[int, int], int]],
+                              left_expr: Any, right_expr: Any) -> Dict[str, Any]:
+    """Replay the product's serialized certificate against independent tables.
+
+    Returns facts for diagnostics; raises ValueError on any structural,
+    coefficient, term, monomial or status inconsistency.
+    """
+    cert = getattr(outcome, "certificate", None)
+    if not isinstance(cert, dict):
+        raise ValueError("missing_certificate")
+    if cert.get("schema") != "poly-terms-1":
+        raise ValueError("bad_certificate_schema")
+    canonical = {"int": "math_int", "u32": "u32_mod"}[domain]
+    if cert.get("domain") != canonical or cert.get("internal_domain") != domain:
+        raise ValueError("certificate_domain_mismatch")
+    atoms = cert.get("atoms")
+    if not isinstance(atoms, list):
+        raise ValueError("missing_atoms")
+    atom_names: Dict[str, str] = {}
+    for idx, atom in enumerate(atoms):
+        if not isinstance(atom, dict) or atom.get("op") != "param":
+            raise ValueError("invalid_atom_record")
+        aid = atom.get("atom_id")
+        name = atom.get("name")
+        if not isinstance(aid, str) or not aid or aid in atom_names:
+            raise ValueError("duplicate_or_bad_atom_id")
+        if atom.get("index") != idx or type(atom.get("index")) is not int:
+            raise ValueError("bad_atom_index")
+        if not isinstance(name, str) or name not in ("x", "y"):
+            raise ValueError("unexpected_atom_name")
+        atom_names[aid] = name
+    used_vars = _ref_variables(left_expr) | _ref_variables(right_expr)
+    if set(atom_names.values()) != used_vars or len(atom_names) != len(used_vars):
+        raise ValueError("atom_binding_mismatch")
+    tables: Dict[str, Dict[Tuple[int, int], int]] = {}
+    for key in ("left_terms", "right_terms", "difference_terms"):
+        rows = cert.get(key)
+        if not isinstance(rows, list):
+            raise ValueError("missing_terms:" + key)
+        table: Dict[Tuple[int, int], int] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("bad_term_row:" + key)
+            mids = row.get("monomial_atoms")
+            labels = row.get("monomial_labels")
+            if not isinstance(mids, list) or not isinstance(labels, list) or len(mids) != len(labels):
+                raise ValueError("bad_monomial_shape:" + key)
+            if any(not isinstance(x, str) or x not in atom_names for x in mids):
+                raise ValueError("unknown_monomial_atom:" + key)
+            if labels != [atom_names[x] for x in mids]:
+                raise ValueError("monomial_label_mismatch:" + key)
+            coeff = row.get("coefficient_int")
+            if type(coeff) is not int or not coeff:
+                raise ValueError("bad_or_zero_coefficient:" + key)
+            if domain == "u32" and not (0 <= coeff < 2 ** 32):
+                raise ValueError("u32_coefficient_not_normalized:" + key)
+            if row.get("coefficient") != str(coeff):
+                raise ValueError("coefficient_text_mismatch:" + key)
+            mono = (labels.count("x"), labels.count("y"))
+            if sum(mono) != len(labels):
+                raise ValueError("unexpected_label:" + key)
+            if mono in table:
+                raise ValueError("duplicate_monomial:" + key)
+            table[mono] = coeff
+        tables[key] = table
+    if tables["left_terms"] != expected["left_terms"]:
+        raise ValueError("left_terms_differ")
+    if tables["right_terms"] != expected["right_terms"]:
+        raise ValueError("right_terms_differ")
+    if tables["difference_terms"] != expected["difference_terms"]:
+        raise ValueError("difference_terms_differ")
+    same = expected["left_terms"] == expected["right_terms"]
+    if cert.get("same_term_table") is not same:
+        raise ValueError("same_term_table_flag_mismatch")
+    status = getattr(outcome, "status", None)
+    if status == "equal":
+        if not same or tables["difference_terms"]:
+            raise ValueError("equal_without_identical_tables")
+    elif status in ("different", "unknown"):
+        if same:
+            raise ValueError("non_equal_with_identical_tables")
+    else:
+        raise ValueError("unknown_certificate_status")
+    return {"domain": domain, "atoms": len(atom_names), "status": status,
+            "same_term_table": same, "terms": sum(len(t) for t in tables.values())}
+
+
 def check_algebra(bundle: Path, tables: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
     rows = tables.get("algebra") or []
     counts: Dict[str, Counter] = {}
@@ -155,11 +336,54 @@ def check_algebra(bundle: Path, tables: Dict[str, List[Dict[str, Any]]]) -> Dict
     statuses: Dict[str, Counter] = {}
     certificates_checked = 0
     witness_checked = 0
+    product_witnesses_checked = 0
+    product_unknowns = 0
+    product_equal = 0
+    product_different = 0
     for r in rows:
         dom = r["domain"]
         counts.setdefault(dom, Counter())
         statuses.setdefault(dom, Counter())
         left = _ref_val(r["left"]); right = _ref_val(r["right"])
+        # Independent truth and certificate tables from original expressions.
+        try:
+            expected = {"left_terms": _indep_terms(r["left"], dom),
+                        "right_terms": _indep_terms(r["right"], dom)}
+            expected["difference_terms"] = {}
+            for mon, c in expected["left_terms"].items():
+                expected["difference_terms"][mon] = c
+            for mon, c in expected["right_terms"].items():
+                v = expected["difference_terms"].get(mon, 0) - c
+                if dom == "u32":
+                    v %= 2 ** 32
+                if v:
+                    expected["difference_terms"][mon] = v
+                else:
+                    expected["difference_terms"].pop(mon, None)
+            expected_equal = expected["left_terms"] == expected["right_terms"]
+            if expected_equal != bool(r["equal"]):
+                raise ValueError("frozen_truth_mismatch")
+        except Exception as exc:
+            failures.append({"id": r["id"], "error": "independent_truth_failed:" + str(exc)})
+            continue
+        # Independent replay of the reference table's own witness (5918 rows).
+        if not expected_equal:
+            w = r.get("witness")
+            ref_ok = False
+            if isinstance(w, list) and len(w) == 4:
+                try:
+                    bindings = {"x": w[0], "y": w[1]}
+                    lv = _independent_eval(r["left"], dom, bindings)
+                    rv = _independent_eval(r["right"], dom, bindings)
+                    ref_ok = (type(w[0]) is int and type(w[1]) is int
+                              and lv == int(w[2]) and rv == int(w[3]) and lv != rv)
+                except Exception:
+                    ref_ok = False
+            if not ref_ok:
+                failures.append({"id": r["id"], "error": "reference_witness_invalid"})
+            else:
+                witness_checked += 1
+        # Product entry points: exactly one compare call per row for replay.
         got = polynomial_equivalent(left, right, dom)
         outcome = compare_polynomials(left, right, dom, search_witness=True)
         statuses[dom][outcome.status] += 1
@@ -168,41 +392,52 @@ def check_algebra(bundle: Path, tables: Dict[str, List[Dict[str, Any]]]) -> Dict
         else:
             tag = "match" if r["equal"] is False else "missed_equal"
         counts[dom][tag] += 1
+        row_errors: List[str] = []
+        if got is not (outcome.status == "equal"):
+            row_errors.append("boolean_does_not_equal_status_equal")
         if tag != "match":
-            failures.append({"id": r["id"], "domain": dom, "expected_equal": r["equal"],
-                             "actual_equal": bool(got), "status": outcome.status,
-                             "reason": outcome.reason})
-        # Verify equality certificates / independent concrete witnesses.
-        if r["equal"] is True:
-            if outcome.status != "equal" or not outcome.certificate.get("same_term_table"):
-                failures.append({"id": r["id"], "error": "missing_equal_certificate"})
-            else:
+            row_errors.append("expected_equal_mismatch")
+        try:
+            replay = _replay_certificate_terms(outcome, dom, expected, r["left"], r["right"])
+            if outcome.status == "equal":
+                if not expected_equal or got is not True:
+                    raise ValueError("status_equal_but_expected_or_boolean_disagrees")
+                product_equal += 1
                 certificates_checked += 1
-        else:
-            w = r.get("witness")
-            if isinstance(w, list) and len(w) == 4:
-                names = ["x", "y"]
-                # Reference rows use at most x/y atoms; witness = [x,y,left,right].
-                try:
-                    bindings = {"x": int(w[0]), "y": int(w[1])}
-                    lv = _independent_eval(r["left"], dom, bindings)
-                    rv = _independent_eval(r["right"], dom, bindings)
-                    independent_ok = (lv == int(w[2]) and rv == int(w[3]) and lv != rv)
-                except Exception:
-                    independent_ok = False
-                if not independent_ok:
-                    failures.append({"id": r["id"], "error": "reference_witness_invalid"})
-                else:
-                    witness_checked += 1
-            if got is True:
-                failures.append({"id": r["id"], "error": "counterexample_but_product_equal"})
-            if outcome.status == "different" and outcome.witness:
-                # Product witness must be reproducible using the product evaluator.
-                wbind = outcome.witness.get("bindings") or {}
-                pl = evaluate_polynomial(left, dom, wbind)
-                pr = evaluate_polynomial(right, dom, wbind)
-                if pl == pr or pl != outcome.witness.get("left") or pr != outcome.witness.get("right"):
-                    failures.append({"id": r["id"], "error": "product_witness_not_reproducible"})
+            elif outcome.status == "different":
+                if expected_equal or got is not False:
+                    raise ValueError("status_different_but_expected_or_boolean_disagrees")
+                w = getattr(outcome, "witness", None)
+                canonical_domain = {"int": "math_int", "u32": "u32_mod"}[dom]
+                if not isinstance(w, dict) or w.get("domain") != canonical_domain \
+                        or not isinstance(w.get("bindings"), dict) \
+                        or not isinstance(w.get("left"), int) or not isinstance(w.get("right"), int):
+                    raise ValueError("different_missing_or_malformed_witness")
+                bindings = w["bindings"]
+                used = _ref_variables(r["left"]) | _ref_variables(r["right"])
+                if set(bindings) != used:
+                    raise ValueError("witness_binding_set_mismatch")
+                for val in bindings.values():
+                    if type(val) is not int:
+                        raise ValueError("witness_binding_not_int")
+                    if dom == "u32" and not (0 <= val < 2 ** 32):
+                        raise ValueError("u32_witness_not_canonical")
+                lv = _independent_eval(r["left"], dom, bindings)
+                rv = _independent_eval(r["right"], dom, bindings)
+                if lv == rv or lv != w["left"] or rv != w["right"]:
+                    raise ValueError("witness_not_reproducible_or_not_different")
+                product_different += 1
+                product_witnesses_checked += 1
+            else:
+                if not getattr(outcome, "reason", None):
+                    raise ValueError("unknown_without_reason")
+                product_unknowns += 1
+        except Exception as exc:
+            row_errors.append("certificate:" + str(exc))
+        if row_errors:
+            failures.append({"id": r["id"], "domain": dom, "expected_equal": expected_equal,
+                             "status": outcome.status, "reason": getattr(outcome, "reason", None),
+                             "errors": row_errors[:6]})
     domain_summary = {}
     for dom in sorted(counts):
         domain_summary[dom] = {"match": counts[dom]["match"],
@@ -213,8 +448,10 @@ def check_algebra(bundle: Path, tables: Dict[str, List[Dict[str, Any]]]) -> Dict
             "evaluated": len(rows), "domains": domain_summary,
             "certificates_checked": certificates_checked,
             "independent_witnesses_checked": witness_checked,
+            "product_equal_certificates": product_equal,
+            "product_different_witnesses_checked": product_witnesses_checked,
+            "product_unknowns": product_unknowns,
             "failures": failures[:20], "failure_count": len(failures)}
-
 
 def _independent_poly(expr: Any, domain: str, modulus: int | None = None) -> Tuple[Tuple[int, ...], ...]:
     """Acceptance-side canonical coefficient table (independent of product code)."""
@@ -325,14 +562,16 @@ def check_metamorphic_500() -> Dict[str, Any]:
     return out
 
 
-def check_assertion_samples(bundle: Path) -> Dict[str, Any]:
-    data = _decode_strict((bundle / "断言样例.json").read_bytes(), "断言样例")
+def check_assertion_samples(bundle: Path, cache: Optional[Dict[str, bytes]] = None) -> Dict[str, Any]:
+    data = _decode_strict(_read_cached(bundle / "断言样例.json", cache), "断言样例")
     cases = data.get("cases") or []
     mismatches = []
     shape_ok = 0; eligible_ok = 0
     for i, c in enumerate(cases):
         record = c.get("record")
-        a = validate_assertion(record)
+        # Production/acceptance callers pass the fixture registry explicitly;
+        # validate_assertion never falls back to it implicitly.
+        a = validate_assertion(record, default_reference_registry())
         exp_shape = bool(c.get("schema_valid"))
         exp_elig = bool(c.get("eligible_for_requested_proof"))
         if a.schema_valid == exp_shape:
@@ -350,8 +589,10 @@ def check_assertion_samples(bundle: Path) -> Dict[str, Any]:
             "mismatches": mismatches}
 
 
-def check_core_inventory(bundle: Path, manifest: Dict[str, Any]) -> Dict[str, Any]:
-    rows = list(csv.DictReader((bundle / "核心案例.csv").open(encoding="utf-8-sig")))
+def check_core_inventory(bundle: Path, manifest: Dict[str, Any],
+                         cache: Optional[Dict[str, bytes]] = None) -> Dict[str, Any]:
+    raw = _read_cached(bundle / "核心案例.csv", cache)
+    rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
     ids = [r["case_id"] for r in rows]
     expected = set((manifest.get("suites") or {}).get("core-observation", {}).get("ids") or [])
     errors = []
@@ -441,22 +682,95 @@ def check_legacy_isolation() -> Dict[str, Any]:
     return {"status": "pass" if all(checks.values()) else "fail", "checks": checks}
 
 
+def check_proof_dependency(dependency_dir: Path) -> Dict[str, Any]:
+    """Run the product finite proof-dependency kernel on the 576-row input
+    and let the independent checker grade the observed JSONL.
+
+    The product path reads ONLY 图输入.jsonl; expected answers are read only
+    by the separate checker process.  Input/checker fixtures are not modified.
+    """
+    input_path = dependency_dir / "图输入.jsonl"
+    checker = dependency_dir / "核对图结果.py"
+    if not dependency_dir.is_dir() or not input_path.is_file() or not checker.is_file():
+        return {"status": "not_run", "rows": 576,
+                "reason": "proof-dependency design inputs/checker not present in this workspace"}
+    from codeatlas.proof_dependency import observe_dependency_rows
+    raw = input_path.read_bytes()
+    digest = _sha(raw)
+    if digest != "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707":
+        return {"status": "invalid_run", "rows": 0, "reason": "proof graph input digest differs from frozen input",
+                "input_sha256": digest}
+    def unique(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key in proof graph input")
+        return obj
+    rows = []
+    for i, line in enumerate(raw.splitlines(), 1):
+        if not line.strip():
+            raise ValueError("empty graph input line %d" % i)
+        rows.append(json.loads(line.decode("utf-8"), object_pairs_hook=unique))
+    observed = observe_dependency_rows(rows)
+    with tempfile.TemporaryDirectory(prefix="v062-graph-") as tmp:
+        path = Path(tmp) / "observed.jsonl"
+        path.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n"
+                                for r in observed), encoding="utf-8")
+        observed_sha = _sha(path.read_bytes())
+        proc = subprocess.run([sys.executable, "-B", str(checker), str(path)], cwd=str(ROOT),
+                              text=True, capture_output=True, timeout=120)
+        try:
+            grade = json.loads(proc.stdout)
+        except Exception:
+            grade = {"status": "invalid_grade_output", "stdout_tail": proc.stdout[-300:],
+                     "stderr_tail": proc.stderr[-300:]}
+    passed = (proc.returncode == 0 and grade.get("status") == "match"
+              and grade.get("rows") == 576
+              and sum(int(v.get("pass", 0)) for v in (grade.get("counts") or {}).values()) == 576)
+    return {"status": "pass" if passed else "fail", "rows": len(observed),
+            "models": dict(grade.get("counts") or {}), "input_sha256": digest,
+            "observed_sha256": observed_sha, "checker_exit": proc.returncode,
+            "checker_status": grade.get("status"),
+            "identical_bytes_to_reference": bool(grade.get("identical_bytes_to_reference")),
+            "kernel": "codeatlas.proof_dependency.settle_dependency_graph",
+            "checker": str(checker.relative_to(ROOT)) if checker.is_relative_to(ROOT) else str(checker)}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", type=Path, default=ROOT / "工程框架/v0.6.2")
     ap.add_argument("--audit", type=Path, default=ROOT / "docs/review/math-full-8c27cc9")
     ap.add_argument("--audit-full", type=Path, default=ROOT / "audit-full")
+    ap.add_argument("--dependency-dir", type=Path,
+                    default=ROOT / "工程框架/v0.6.2-首批补修与证明依赖图")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
     bundle = args.bundle.resolve()
     audit = args.audit.resolve()
-    manifest = _decode_strict((bundle / "冻结清单.json").read_bytes(), "冻结清单")
-    frozen = check_frozen(bundle, args.audit_full.resolve())
-    tables, table_integrity = read_math_tables(bundle, manifest)
+    try:
+        cache, manifest, anchors = load_frozen_inputs(bundle)
+        frozen = check_frozen(bundle, args.audit_full.resolve(), manifest, cache)
+        frozen["input_anchor_errors"] = list(anchors["errors"])
+        if anchors["errors"]:
+            frozen["valid"] = False
+            frozen["errors"].extend(anchors["errors"])
+        tables, table_integrity = read_math_tables(bundle, manifest, cache)
+    except Exception as exc:
+        doc = {"schema": "v062-acceptance-1", "analysis_version": ANALYSIS_VERSION,
+               "status": "invalid_run",
+               "errors": ["%s: %s" % (type(exc).__name__, exc)],
+               "frozen": {"valid": False, "errors": ["%s: %s" % (type(exc).__name__, exc)]},
+               "core59": {"status": "invalid_run", "errors": ["%s: %s" % (type(exc).__name__, exc)]}}
+        text = json.dumps(doc, ensure_ascii=False, indent=2)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 2
     algebra = check_algebra(bundle, tables) if table_integrity["valid"] else {"status": "invalid_run"}
     metamorphic = check_metamorphic_500()
-    samples = check_assertion_samples(bundle)
-    core = check_core_inventory(bundle, manifest)
+    samples = check_assertion_samples(bundle, cache)
+    core = check_core_inventory(bundle, manifest, cache)
+    dependency = check_proof_dependency(args.dependency_dir.resolve())
     identity = check_historical_identity(manifest)
     probes = check_gate_probes(audit)
     legacy = check_legacy_isolation()
@@ -464,25 +778,29 @@ def main() -> int:
     for name in ("guards", "aliases", "temporal", "machine", "bytes", "graph"):
         adapters[name] = {"status": "not_run", "rows_integrity_checked": MATH_TABLE_COUNTS[name],
                           "reason": "input integrity verified; semantic adapter scheduled with its first-repair batch"}
-    invalid = not frozen["valid"] or not table_integrity["valid"] or samples["status"] == "fail"
+    invalid = (not frozen["valid"] or not table_integrity["valid"]
+               or not core.get("input_integrity"))
     first_batch_ok = (frozen["valid"] and table_integrity["valid"] and
                       algebra["status"] == "pass" and metamorphic["status"] == "pass" and
                       samples["status"] == "pass" and
                       probes["status"] == "pass" and legacy["status"] == "pass" and
+                      dependency["status"] in ("pass", "not_run") and
                       identity["status"] in ("reference_observation", "pass"))
     report = {
         "schema": "v062-acceptance-1", "analysis_version": ANALYSIS_VERSION,
         "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True).strip()
         if (ROOT / ".git").exists() else os.environ.get("CODEATLAS_COMMIT", "unknown"),
-        "scope": "CA62-00..07 first delivery: frozen identities, assertion contract, M0 isolation, M1 bounded algebra",
+        "scope": "R1 first-repair verification: frozen identities, assertion contract, M0 isolation, M1 bounded algebra, 576-row proof-dependency kernel",
         "status": "invalid_run" if invalid else ("pass" if first_batch_ok else "fail"),
-        "frozen": frozen, "math_reference_integrity": table_integrity,
+        "frozen": frozen, "input_anchors": FROZEN_INPUT_ANCHORS,
+        "math_reference_integrity": table_integrity,
         "adapters": adapters, "metamorphic_500": metamorphic, "assertion_samples": samples,
         "core59": core, "identity59": identity, "gate_probes": probes,
-        "legacy_isolation": legacy,
+        "legacy_isolation": legacy, "dependency_graph": dependency,
         "not_run": [{"suite": k, "rows": v.get("rows") or v.get("frozen_ids") or v.get("frozen_cases"),
                      "reason": v.get("reason")}
-                    for k, v in list(adapters.items()) + [("core59", core)] if v.get("status") == "not_run"],
+                    for k, v in list(adapters.items()) + [("core59", core), ("dependency_graph", dependency)]
+                    if v.get("status") == "not_run"],
     }
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:

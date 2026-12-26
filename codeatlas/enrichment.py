@@ -4216,8 +4216,39 @@ def _classify_assertion(claim: Any, text: Any) -> str:
     return "other"
 
 
+def _decrease_evidence_eligible(ev: Any) -> bool:
+    """Only verified/proved task facts may verify a model assertion.
+
+    A candidate/conditional/unknown/conflict claim copied into task evidence
+    cannot bootstrap a universal or strict-decrease verdict; structured rules
+    without a claim-strength field keep their original conditional meaning.
+    """
+    if not isinstance(ev, dict):
+        return False
+    if ev.get("proof_eligible") is False or ev.get("legacy_rule_unverified") is True:
+        return False
+    life = str(ev.get("lifecycle") or "active").lower()
+    if life not in ("active", ""):
+        return False
+    kind = str(ev.get("kind") or "").lower()
+    if kind == "claim":
+        strength = str(ev.get("strength") or "").lower()
+        if strength not in ("proved", "verified"):
+            return False
+    if kind == "rule":
+        strength = str(ev.get("strength") or "").lower()
+        if strength and strength not in ("proved", "verified"):
+            return False
+    text = _evidence_text(ev).lower()
+    if re.search(r"strength\s*=\s*(conditional|unknown|conflict|candidate|unverified)", text):
+        if kind == "claim":
+            return False
+    return True
+
+
 def _decrease_context(task: Dict[str, Any]) -> Dict[str, Any]:
-    evs = [ev for ev in _task_evidence(task) if not _is_counterexample_evidence(ev)]
+    evs = [ev for ev in _task_evidence(task)
+           if not _is_counterexample_evidence(ev) and _decrease_evidence_eligible(ev)]
     texts = [_evidence_text(ev) for ev in evs]
     joined = " ".join(texts)
     low = joined.lower()

@@ -168,11 +168,8 @@ class AppState:
         decorated = self._decorate(raw, anns)
         # Old library copies remain readable, but proof-bearing projections are
         # quarantined so families/search/bootstrap cannot present them as new proof.
-        try:
-            from .proof_policy import isolate_snapshot_for_current_use
-            decorated, _legacy_view = isolate_snapshot_for_current_use(decorated)
-        except Exception:
-            pass
+        from .proof_policy import isolate_snapshot_for_current_use
+        decorated, _legacy_view = isolate_snapshot_for_current_use(decorated)
         effective, all_views = self._annotation_views(raw, anns, decorated)
         decorated["annotations"] = effective
         decorated["is_current"] = raw.get("id") == current
@@ -892,6 +889,20 @@ class AppState:
         return {"deleted": obs_id}
 
     # ---------------- search / graph / bootstrap ----------------
+    def proof(self, *, subject_id: Optional[str] = None, assertion_id: Optional[str] = None,
+              group_id: Optional[str] = None, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+        """Read-only proof dependency view for the current published materials."""
+        raw, decorated, _, _ = self._snapshot_side(snapshot_id)
+        if raw is None:
+            raise ApiError(404, "snapshot_not_found", "找不到可查询的快照")
+        from .proof_finalize import proof_view
+        view = proof_view(decorated, subject_id=subject_id, assertion_id=assertion_id, group_id=group_id)
+        if view is None:
+            return {"status": "not_recorded", "snapshot": decorated.get("id"),
+                    "message": "该快照没有已结算的证明依赖图（可能为历史格式或未迁移范围）",
+                    "proof": None}
+        return {"status": "ok", "snapshot": decorated.get("id"), "proof": view}
+
     def search(self, q: str, *, snapshot_id: Optional[str] = None, limit: int = 20,
                filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         raw, decorated, _, _ = self._snapshot_side(snapshot_id)
@@ -1171,6 +1182,12 @@ class Handler(BaseHTTPRequestHandler):
                     filters[fk] = query[qk]
             limit = _as_int(query.get("limit"), 20, 1, 100)
             result = app.search(query.get("q") or "", snapshot_id=sid, limit=limit, filters=filters or None)
+            self._json(200, result)
+        elif path == "/api/proof":
+            result = app.proof(subject_id=query.get("subject_id") or None,
+                               assertion_id=query.get("assertion_id") or None,
+                               group_id=query.get("group_id") or None,
+                               snapshot_id=sid)
             self._json(200, result)
         elif path == "/api/graph":
             relations = None

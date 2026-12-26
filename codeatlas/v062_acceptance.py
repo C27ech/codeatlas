@@ -127,7 +127,8 @@ def baseline_acceptance_fixture() -> Dict[str, Any]:
         "suite_counts": {"baseline": 417, "identity_checks": 59, "core_cases": 59,
                          "legacy_gate_contracts": 110},
         "status": {"overall": "complete", "exit_code": 0},
-        "q02": {"query": "lookup", "ids": ["fn:calc.py:scale"], "rows": [
+        "q02": {"query": "lookup", "expected_ids": ["fn:calc.py:scale"],
+                "ids": ["fn:calc.py:scale"], "rows": [
             {"id": "fn:calc.py:scale", "kind": "function"}]},
         "N_value": {"by_value": 1, "pointer": 9},
         "constants": {"int_checks": 96, "u32_checks": 96},
@@ -138,14 +139,16 @@ def baseline_acceptance_fixture() -> Dict[str, Any]:
                                     {"generation": "g2", "events": ["op1"]}],
                    "appended_ops": ["op1"]},
         "graph_checks": ["graph.reachability", "graph.folded_paths"],
-        "graph_paths": {"reachable": [["a", "b", "c"]], "unreachable": [["a", "x"]]},
+        "graph_paths": {"edges": [["a", "b"], ["b", "c"], ["a", "x"]],
+                        "reachable": [["a", "b", "c"]], "unreachable": [["a", "x"]]},
         "model_control": {"positive": ["model:pass"], "negative": ["model:fail"],
                           "checks": ["model.positive", "model.negative"]},
         "bytes": {"rows": 13824, "positive_mismatch": 0},
         "U_group": {"ids": ["U1", "U2", "U3", "U4", "U5", "U6"]},
         "subject_resolution": {"negative_query": "has_external_call",
                                "resolved_ids": ["fn:a.py:hook"], "renamed_alias": "charge",
-                               "alias_must_not_resolve": ["fn:a.py:pure"]},
+                               "alias_must_not_resolve": ["fn:a.py:pure"],
+                               "expected_resolved_ids": ["fn:a.py:hook"]},
         "scores": {"contracts": 110, "passed": 33, "failed": 77,
                    "deviations": ["legacy expected red baseline"]},
         "probe_rejected": {},
@@ -170,50 +173,74 @@ def acceptance_record_errors(record: Any, *, require_probe_evidence: bool = Fals
     if status.get("overall") != "complete" or status.get("exit_code") != 0:
         errors.append("invalid_run:status")
     q02 = record.get("q02") or {}
+    expected_q02_ids = list(q02.get("expected_ids") or ["fn:calc.py:scale"])
     ids = list(q02.get("ids") or [])
     rows = list(q02.get("rows") or [])
-    if not ids or not rows:
+    if not ids or not rows or ids != expected_q02_ids:
         errors.append("probe:Q02_wrong_ids_and_empty_rows")
-    if any(str(r.get("id")) not in ids for r in rows if isinstance(r, dict)) or \
-            {str(r.get("id")) for r in rows if isinstance(r, dict)} != set(map(str, ids)):
-        errors.append("probe:Q02_wrong_ids_and_empty_rows")
+    row_ids = [str(r.get("id")) for r in rows if isinstance(r, dict)]
+    if len(row_ids) != len(rows) or set(row_ids) != set(map(str, ids)) or \
+            [str(r.get("kind") or "") for r in rows if isinstance(r, dict)] != ["function"] * len(rows):
+        errors.append("probe:Q02_wrong_ids_and_empty_rows:row_mismatch")
     nval = record.get("N_value") or {}
     if nval.get("by_value") != 1 or nval.get("pointer") != 9:
         errors.append("probe:C_by_value_wrong_to_correct:N_value")
     constants = record.get("constants") or {}
-    if not (isinstance(constants.get("int_checks"), int) and constants.get("int_checks", 0) > 0
-            and isinstance(constants.get("u32_checks"), int) and constants.get("u32_checks", 0) > 0):
+    if not (isinstance(constants.get("int_checks"), int) and constants.get("int_checks", 0) >= 96
+            and isinstance(constants.get("u32_checks"), int) and constants.get("u32_checks", 0) >= 96):
         errors.append("probe:no_constants_count")
     kser = record.get("K_series") or {}
-    if set(kser) != {"K0", "K1", "K2", "K3"} or any(not isinstance(v, int) or v < 0 for v in kser.values()):
+    expected_k = {"K0": 1, "K1": 2, "K2": 3, "K3": 4}
+    if set(kser) != set(expected_k) or any(type(v) is not int for v in kser.values()):
         errors.append("probe:empty_K_series")
-    # Real K outcomes are fixed by the maintenance fixture: K0..K3 return observables.
-    if kser.get("K0") != 1:
-        errors.append("probe:empty_K_series:window")
+    elif any(kser.get(key) != value for key, value in expected_k.items()):
+        errors.append("probe:empty_K_series:value")
     alias = record.get("alias_reference") or {}
-    if not alias.get("rows") or not isinstance(alias.get("assignments"), int) or alias.get("assignments", 0) <= 0 \
-            or not alias.get("last_values"):
+    if (alias.get("rows") != 27 or not isinstance(alias.get("assignments"), int)
+            or alias.get("assignments", 0) < 120 or not alias.get("last_values")
+            or not isinstance(alias.get("last_values"), dict)):
         errors.append("probe:alias_reference_loses_all_observations")
     if not record.get("graph_checks"):
         errors.append("probe:no_graph_checks")
     gp = record.get("graph_paths") or {}
     reachable = gp.get("reachable") or []
     unreachable = gp.get("unreachable") or []
+    edges = gp.get("edges") or [["a", "b"], ["b", "c"], ["a", "x"]]
+    edge_set = {(str(e[0]), str(e[1])) for e in edges if isinstance(e, list) and len(e) == 2}
     if not reachable or not unreachable:
         errors.append("probe:quotient_paths_empty")
-    for path in reachable:
-        if not isinstance(path, list) or len(path) < 2:
-            errors.append("probe:quotient_paths_empty:path_shape")
+    def _path_ok(path: Any) -> bool:
+        return (isinstance(path, list) and len(path) >= 2
+                and all((str(path[i]), str(path[i + 1])) in edge_set for i in range(len(path) - 1)))
+    if any(not _path_ok(p) for p in list(reachable) + list(unreachable)):
+        errors.append("probe:quotient_paths_empty:invalid_edge")
+    if any(list(p) in [list(q) for q in unreachable] for p in reachable):
+        errors.append("probe:graph_contradiction")
     sr = record.get("subject_resolution") or {}
-    if not sr.get("resolved_ids") or sr.get("renamed_alias") in set(sr.get("alias_must_not_resolve") or []) \
-            or not sr.get("alias_must_not_resolve"):
+    resolved = [str(x) for x in (sr.get("resolved_ids") or [])]
+    expected_resolved = [str(x) for x in (sr.get("expected_resolved_ids") or ["fn:a.py:hook"])]
+    excluded_ids = {str(x) for x in (sr.get("alias_must_not_resolve") or [])}
+    if (not resolved or resolved != expected_resolved or not excluded_ids
+            or set(resolved) & excluded_ids
+            or not str(sr.get("renamed_alias") or "").strip()
+            or str(sr.get("renamed_alias") or "") in set(resolved)):
         errors.append("probe:same_negative_result_renamed")
     replay = record.get("replay") or {}
     gens = replay.get("generations") or []
-    if len(gens) != 3 or any(not (g or {}).get("events") for g in gens) or not replay.get("appended_ops"):
+    gen_ids = [str((g or {}).get("generation") or "") for g in gens]
+    gen_events = [list((g or {}).get("events") or []) for g in gens]
+    appended = list(replay.get("appended_ops") or [])
+    if (len(gens) != 3 or gen_ids != ["g0", "g1", "g2"]
+            or any(not ev for ev in gen_events)
+            or not appended or appended != ["op1"]
+            or any(op not in gen_events[-1] for op in appended)
+            or any(op not in gen_events[-1] for evlist in gen_events[-2:] for op in evlist)):
         errors.append("probe:malformed_replay_empty")
     model = record.get("model_control") or {}
-    if not model.get("positive") or not model.get("negative") or not model.get("checks"):
+    pos = list(model.get("positive") or [])
+    neg = list(model.get("negative") or [])
+    if (not pos or not neg or not model.get("checks") or pos != ["model:pass"]
+            or neg != ["model:fail"] or set(pos) & set(neg)):
         errors.append("probe:no_model_checks")
     bytes_rec = record.get("bytes") or {}
     if bytes_rec.get("rows") != 13824 or bytes_rec.get("positive_mismatch") != 0:

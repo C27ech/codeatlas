@@ -12,6 +12,7 @@ M1 contract (v0.6.2, ch. 21/26):
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -142,8 +143,20 @@ def _atom_meta(val: Any) -> Dict[str, Any]:
     if op in ("param", "result", "fn"):
         out["name"] = str(value)
     if op == "field":
+        # Two fields may display the same leaf name/version (p.n and q.n);
+        # origin keeps the owning object/display/location identity distinct.
         out["field"] = str(meta[2]) if len(meta) >= 3 else str(value)
         out["read_version"] = int(meta[4]) if len(meta) >= 5 and isinstance(meta[4], int) else None
+        out["owner_type"] = str(meta[0]) if len(meta) >= 1 else None
+        out["field_name"] = str(meta[1]) if len(meta) >= 2 else None
+        out["display"] = str(meta[2]) if len(meta) >= 3 else None
+        out["origin_value"] = str(value)
+        out["object_param"] = (str(getattr(getattr(val, "args", ())[0], "value", ""))
+                               if getattr(val, "args", ()) else None)
+    else:
+        out["origin_value"] = str(getattr(val, "value", ""))
+    out["identity"] = json.dumps([str(op), str(value), str(getattr(val, "meta", ()))],
+                                 ensure_ascii=False, default=str)
     return out
 
 
@@ -184,6 +197,21 @@ def _check_terms(poly: Dict[Tuple[int, ...], int], budget: PolyBudget) -> None:
                             {"degree": deg, "limit": budget.limits.max_degree})
         if deg > budget.max_degree_seen:
             budget.max_degree_seen = deg
+
+
+ALLOWED_ATOM_OPS = {"param", "result", "field", "max", "min", "abs", "if"}
+
+
+def _subtree_height(val: Any, limit: int = 512) -> int:
+    """Height of an opaque atom's operand tree for termination accounting."""
+    op = getattr(val, "op", None)
+    args = tuple(getattr(val, "args", ()) or ())
+    if op in ("param", "result", "field") or not args:
+        return 1
+    h = 1
+    for a in args[:limit]:
+        h = max(h, 1 + _subtree_height(a, limit))
+    return h
 
 
 def _terms(val: Any, domain: str, atoms: Dict[Any, int],
@@ -229,12 +257,23 @@ def _terms(val: Any, domain: str, atoms: Dict[Any, int],
                     pairs, budget.product_pairs, budget.limits.max_product_pairs),
                     {"needed_pairs": pairs, "used_pairs": budget.product_pairs,
                      "limit": budget.limits.max_product_pairs})
-            # Pre-check coefficient bit growth before allocating huge integers.
+            # Coefficient bit length of a*b is either m+n or m+n-1.  Reject
+            # only when the minimum exceeds the limit; at the exact boundary
+            # compare the actual product before allocating it.
             max_left = max(abs(c).bit_length() for c in left.values())
             max_right = max(abs(c).bit_length() for c in right.values())
-            if domain == "int" and max_left + max_right > budget.limits.max_coeff_bits:
-                raise PolyError("coefficient_limit", "乘积累积系数位长预计超过预算",
-                                {"bits": max_left + max_right, "limit": budget.limits.max_coeff_bits})
+            if domain == "int":
+                if max_left + max_right - 1 > budget.limits.max_coeff_bits:
+                    raise PolyError("coefficient_limit", "乘积累积系数位长超过预算",
+                                    {"min_bits": max_left + max_right - 1,
+                                     "limit": budget.limits.max_coeff_bits})
+                if max_left + max_right - 1 == budget.limits.max_coeff_bits:
+                    bound = (1 << budget.limits.max_coeff_bits) - 1
+                    for ca in left.values():
+                        for cb in right.values():
+                            if abs(ca) > bound // max(1, abs(cb)):
+                                raise PolyError("coefficient_limit", "乘积累积系数位长超过预算",
+                                                {"limit": budget.limits.max_coeff_bits})
             budget.product_pairs += pairs
             for ma, ca in left.items():
                 for mb, cb in right.items():
@@ -264,6 +303,18 @@ def _terms(val: Any, domain: str, atoms: Dict[Any, int],
             _add_term(out, monomial, -coeff, domain, budget)
         _check_terms(out, budget)
         return out
+    # Opaque/result atoms are legitimate only for registered value-producing
+    # operations; an unknown operator must not silently acquire a fresh atom.
+    if op not in ALLOWED_ATOM_OPS:
+        raise PolyError("unsupported_value", "未登记的操作不能作为多项式原子：%s" % op)
+    height = _subtree_height(val)
+    total_depth = depth + height - 1
+    if total_depth > budget.limits.max_depth:
+        raise PolyError("depth_limit", "不透明子树深度超过预算：%d > %d" % (
+            total_depth, budget.limits.max_depth),
+            {"depth": total_depth, "limit": budget.limits.max_depth})
+    if total_depth > budget.max_depth_seen:
+        budget.max_depth_seen = total_depth
     # Any other pure NUM atom: scalar params, opaque result tokens, field read
     # results, max/min/abs/if results.  The atom identity is its full structural
     # value; one comparison shares the mapping for both sides.
@@ -323,6 +374,8 @@ def _value_to_val(value: Any) -> Any:
         if len(value) != 3:
             raise PolyError("unsupported_value", "表达式数组必须是 [left, op, right]")
         left, op, right = value
+        if op not in ("+", "-", "*"):
+            raise PolyError("unsupported_value", "未登记的多项式运算符：%s" % (op,))
         return Val(NUM, op, None, (_value_to_val(left), _value_to_val(right)))
     if isinstance(value, str):
         return Val(NUM, "param", value)
@@ -355,8 +408,16 @@ def _evaluate(val: Any, domain: str, env: Dict[str, int]) -> Optional[int]:
     if val.op == "unary" and val.value == "-" and len(val.args) == 1:
         a = _evaluate(val.args[0], domain, env)
         return None if a is None else _norm_coeff(-a, domain)
-    if val.op == "param" and str(val.value) in env:
-        return _norm_coeff(int(env[str(val.value)]), domain)
+    if val.op == "param":
+        name = str(val.value)
+        if name not in env:
+            return None
+        bound = env[name]
+        if type(bound) is not int:
+            return None
+        if domain == "u32" and not (0 <= bound < U32_MODULUS):
+            return None
+        return _norm_coeff(bound, domain)
     return None
 
 
@@ -377,7 +438,7 @@ def _find_witness(left: Any, right: Any, domain: str, atoms: Dict[Any, int],
                 params.append(name)
         else:
             non_param_atom = True
-    if non_param_atom or not params or len(params) > budget.limits.max_witness_atoms:
+    if non_param_atom or len(params) > budget.limits.max_witness_atoms:
         return None
     vals = [0, 1, 2, 3, U32_MODULUS - 1] if domain == "u32" else [0, 1, 2, -1, 3]
     tested = 0
@@ -512,9 +573,22 @@ def is_zero_polynomial(value: Any, domain: str) -> bool:
     return outcome.status == "equal"
 
 
+def _check_bindings(domain: str, bindings: Any) -> bool:
+    if not isinstance(bindings, dict):
+        return False
+    for key, val in bindings.items():
+        if not isinstance(key, str) or not key:
+            return False
+        if type(val) is not int:
+            return False
+        if domain == "u32" and not (0 <= val < U32_MODULUS):
+            return False
+    return True
+
+
 def evaluate_polynomial(value: Any, domain: str, bindings: Dict[str, int]) -> Optional[int]:
-    """Evaluate a pure canonical expression at concrete parameter bindings."""
-    if domain not in SUPPORTED_DOMAINS:
+    """Evaluate a pure canonical expression at strict concrete integer bindings."""
+    if domain not in SUPPORTED_DOMAINS or not _check_bindings(domain, bindings):
         return None
     try:
         return _evaluate(_value_to_val(value), domain, bindings)

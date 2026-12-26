@@ -145,7 +145,18 @@ def polynomial_certificate(a: Any, b: Any, domain: str,
 
 
 def verify_polynomial_witness(a: Any, b: Any, domain: str, bindings: Dict[str, int]) -> Optional[Dict[str, Any]]:
-    """Independently evaluate a supplied concrete input in the product evaluator."""
+    """Independently evaluate a supplied concrete input in the product evaluator.
+
+    Bindings must be strict integers in the declared domain (no bool/float/
+    string coercion; u32 inputs are canonical unsigned representatives).
+    Missing needed bindings or an input on which both sides are equal are not
+    witnesses and return None.
+    """
+    if domain not in ("int", "u32") or not isinstance(bindings, dict):
+        return None
+    from .polynomial import _check_bindings
+    if not _check_bindings(domain, bindings):
+        return None
     lv = evaluate_polynomial(a, domain, bindings)
     rv = evaluate_polynomial(b, domain, bindings)
     if lv is None or rv is None or lv == rv:
@@ -520,8 +531,15 @@ class _Analyzer:
                     raise EvalError("逻辑非需要布尔值", expr.span, "type_error")
                 if val.kind == BOOL and val.op == "literal":
                     return val_false() if val.value else val_true()
-                if val.kind == BOOL and val.op == "unary" and val.value == "not":
+                if (val.kind == BOOL and val.op == "unary" and val.value == "not"
+                        and val.args and val.args[0].kind == BOOL):
+                    # Double negation restores a boolean operand only; a NUM
+                    # operand was converted to truth (x != 0), never to x itself.
                     return val.args[0]
+                if val.kind == NUM:
+                    # Python `not <number>` yields bool; keep the truth relation
+                    # explicit rather than returning the original number.
+                    return Val(BOOL, "unary", "not", (val,))
                 return Val(BOOL, "unary", "not", (val,))
             raise EvalError(f"未建模的一元运算 {expr.op}", expr.span)
         if tag == "compare":
@@ -604,6 +622,14 @@ class _Analyzer:
         raise EvalError(f"未建模的表达式标签 {tag}", expr.span)
 
     def arithmetic(self, op: str, a: Val, b: Val, span: Span) -> Val:
+        # Python bool is an int subtype in arithmetic, but a plain annotated
+        # bool parameter stays outside the numeric proof domain in this M3
+        # phase.  Only an explicit truth-conversion node produced by `not`
+        # carries a numeric interpretation (e.g. `not not x`).
+        if a.kind == BOOL and a.op == "unary" and a.value == "not":
+            a = Val(NUM, "bool_as_int", None, (a,))
+        if b.kind == BOOL and b.op == "unary" and b.value == "not":
+            b = Val(NUM, "bool_as_int", None, (b,))
         if a.kind != NUM or b.kind != NUM:
             raise EvalError("算术运算需要两个普通整数", span, "type_error")
         if a.op == "literal" and b.op == "literal":
@@ -785,8 +811,8 @@ class _Analyzer:
                 raise EvalError("abs 需要数值", expr.span, "type_error")
             if v.op == "literal":
                 return Val(NUM, "literal", abs(v.value))
-            if v.op == "unary" and v.value == "-":
-                return v.args[0]
+            # |−x| = x requires x >= 0; without that premise keep an explicit
+            # abs application (M3 supplies full sign/contract reasoning).
             return Val(NUM, "abs", None, (v,))
         if name in ("max", "min"):
             if len(vals) < 2:

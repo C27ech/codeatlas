@@ -581,6 +581,12 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     # Real Python storage evidence (alias branches + actual write providers).
     snapshot["storage_evidence"] = build_storage_evidence(
         snapshot, inputs.source_programs, alias_assumptions=alias_assumptions)
+    # Proof finalization BEFORE P11: derive roots/groups/assertions, settle the
+    # forward dependency closure and project claims/tags/families.  P11 then
+    # assembles indexes/checks from already settled results (never reverse
+    # infers its own evidence from generated packets).
+    from .proof_finalize import finalize_proof, proof_graph_digest
+    snapshot = finalize_proof(snapshot)
     # P11a-d: indexes, automatic fixed checks, usage packets and validation.
     preprocess = run_preprocess(snapshot, batch_limit=prep_batch_limit, cursor=prep_cursor,
                                 requirements=check_requirements)
@@ -602,6 +608,18 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
                                                     "next_offset": inventory["batch"].get("next_offset")})
     snapshot["inventory"] = inventory
     snapshot["preprocess"]["manifest"]["inventory_digest"] = inventory.get("digest")
+    # Bind proof-bearing content to this exact run/snapshot/input digest and
+    # rule/analysis versions.  Legacy projections require both this binding
+    # and the top-level version; relabelling only the top-level field fails.
+    from . import ANALYSIS_VERSION, RULES_VERSION
+    snapshot["proof_binding"] = {
+        "schema": "proof-binding-1",
+        "analysis_version": ANALYSIS_VERSION,
+        "rules_version": RULES_VERSION,
+        "snapshot_id": snapshot.get("id"),
+        "input_digest": snapshot.get("source_hash") or "",
+        "proof_graph_digest": (snapshot.get("proof_graph") or {}).get("digest") or "",
+    }
     errs = validate_preprocess(snapshot)
     if errs:
         raise RuntimeError("预处理校验失败，拒绝发布：" + "; ".join(errs[:6]))
@@ -612,8 +630,21 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
 def canonical_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """Remove volatile fields for rebuild-consistency checks."""
     volatile = {"id", "seq", "label", "created_at", "published_at", "parent_id",
-                "is_current", "rebuild", "annotations", "effective_labels"}
+                "is_current", "rebuild", "annotations", "effective_labels", "proof_binding"}
     out = {k: v for k, v in snapshot.items() if k not in volatile}
+    if isinstance(out.get("proof_graph"), dict):
+        import copy as _copy
+        graph = _copy.deepcopy(out["proof_graph"])
+        run = graph.get("run") if isinstance(graph.get("run"), dict) else {}
+        run["snapshot_id"] = "<volatile>"
+        run["run_id"] = "<volatile>"
+        graph["run"] = run
+        graph["digest"] = "<volatile>"
+        out["proof_graph"] = graph
+        if isinstance(out.get("proof_summary"), dict):
+            summary = dict(out["proof_summary"])
+            summary["graph_digest"] = "<volatile>"
+            out["proof_summary"] = summary
     if isinstance(out.get("preprocess"), dict):
         prep = copy.deepcopy(out["preprocess"])
         sid = snapshot.get("id")

@@ -639,11 +639,8 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
     op = req["op"]
     # Old snapshots are readable, but their legacy proof-bearing projections
     # are quarantined; query never promotes them to current facts.
-    try:
-        from .proof_policy import isolate_snapshot_for_current_use
-        snapshot, _legacy_view = isolate_snapshot_for_current_use(snapshot)
-    except Exception:
-        _legacy_view = None
+    from .proof_policy import isolate_snapshot_for_current_use
+    snapshot, _legacy_view = isolate_snapshot_for_current_use(snapshot)
     args = req.get("args") or {}
     scope = req.get("scope") or {}
     snap_name = req.get("snapshot")
@@ -1065,5 +1062,52 @@ def execute_query(snapshot: Dict[str, Any], request: Any,
                 out["packet"] = row0.get("packet")
             if row0.get("provider_consumers"):
                 out["provider_consumers"] = row0.get("provider_consumers")
+        if "support" in parts and isinstance(snapshot.get("proof_graph"), dict):
+            from .proof_finalize import proof_view
+            views: List[Dict[str, Any]] = []
+            for row in page_rows:
+                if not isinstance(row, dict):
+                    continue
+                subj = None
+                if row.get("kind") == "function":
+                    subj = row.get("id")
+                elif row.get("entity_id"):
+                    subj = row.get("entity_id")
+                if not subj:
+                    continue
+                pv = proof_view(snapshot, subject_id=str(subj))
+                if pv and pv.get("assertions"):
+                    row["proof_assertion_ids"] = [a["id"] for a in pv["assertions"]]
+                    row["proof_decisions"] = {a["id"]: a.get("decision") for a in pv["assertions"]}
+                    views.append(pv)
+            if views:
+                # Deduplicate by graph digest+first assertion key.
+                uniq = []
+                seen_v = set()
+                for pv in views:
+                    key = (pv.get("graph_digest"), tuple(a["id"] for a in pv.get("assertions") or []))
+                    if key not in seen_v:
+                        seen_v.add(key); uniq.append(pv)
+                out["proof_dependency"] = uniq[0] if len(uniq) == 1 else uniq
+                first = uniq[0]
+                out["support_groups"] = first.get("groups") or []
+                out["proof_roots"] = first.get("roots") or []
+                out["proof_chain"] = first.get("finite_chain") or []
+                out["proof_settlement"] = first.get("settlement") or {}
+        if isinstance(_legacy_view, dict) and _legacy_view.get("applies"):
+            risks = [r.get("risk_id") for r in _legacy_view.get("risks") or []]
+            out["legacy_rule_unverified"] = True
+            out["proof_eligible"] = False
+            out["risk_visible"] = True
+            out["legacy_risk_ids"] = risks
+            out["legacy_reason"] = _legacy_view.get("reason")
+            for row in page_rows:
+                if "storage_evidence" in row:
+                    row["legacy_rule_unverified"] = True
+                    row["proof_eligible"] = False
+                    row["legacy_risk_ids"] = risks
+                    row["risk_visible"] = True
+            if "storage_evidence" in out:
+                out["storage_evidence"] = page_rows[0].get("storage_evidence") if page_rows else out.get("storage_evidence")
         return out
     return _err(snapshot, "unsupported", "操作 %s 尚未实现" % op, req)

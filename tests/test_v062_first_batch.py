@@ -241,17 +241,17 @@ class ProofContractTests(unittest.TestCase):
         # Valid positive for each of the four predicates.
         scale = assertion_record_from_parts(record_id="a:scale", predicate=ReturnScalePredicate(0, 2, "map:x"),
                                             support_group_ids=["proof:double"], closure_ids=["closure:normal"], **common)
-        self.assertTrue(validate_assertion(scale).eligible_for_positive_proof)
+        self.assertTrue(validate_assertion(scale, reg).eligible_for_positive_proof)
         ret = assertion_record_from_parts(record_id="a:ret", predicate=NormalReturnPredicate("expr:2x"),
                                           support_group_ids=["proof:expr"], closure_ids=["closure:normal"], **common)
-        self.assertTrue(validate_assertion(ret).eligible_for_positive_proof)
+        self.assertTrue(validate_assertion(ret, reg).eligible_for_positive_proof)
         ext = assertion_record_from_parts(record_id="a:ext", predicate=ExternalCallPredicate("absent", "transitive", "boundary:project"),
                                           observation="calls", domain="events", exit_kind="all_executions",
                                           support_group_ids=["proof:no_call"], closure_ids=["closure:all"],
                                           run_id="run:K0", subject_id="fn:calc.py:scale", scope=base_scope,
                                           conversion_profile="profile:events", quantifier="forall",
                                           decision="proved", coverage="closed")
-        self.assertTrue(validate_assertion(ext).eligible_for_positive_proof)
+        self.assertTrue(validate_assertion(ext, reg).eligible_for_positive_proof)
         hist = assertion_record_from_parts(record_id="a:hist", predicate=StrictDecreasePredicate("captured_read", "loc:h", "read:10", "post:8"),
                                            observation="writes", domain="math_int", exit_kind="event",
                                            support_group_ids=["proof:historical"], closure_ids=["closure:guard"],
@@ -259,40 +259,40 @@ class ProofContractTests(unittest.TestCase):
                                            scope=self.scope(snapshot="F", entry="fn:f", guard="guard:10_1_2"),
                                            conversion_profile="profile:py_int", quantifier="forall",
                                            decision="proved", coverage="closed")
-        self.assertTrue(validate_assertion(hist).eligible_for_positive_proof)
+        self.assertTrue(validate_assertion(hist, reg).eligible_for_positive_proof)
         self.assertIsInstance(parse_predicate(scale["predicate"]), ReturnScalePredicate)
         # Shape: empty domain / unknown decision / wrong quantifier for absent call.
         missing_domain = copy.deepcopy(scale); missing_domain.pop("domain")
-        self.assertFalse(validate_assertion(missing_domain).schema_valid)
+        self.assertFalse(validate_assertion(missing_domain, reg).schema_valid)
         bad_grade = copy.deepcopy(scale); bad_grade["decision"] = "not_verified"
-        self.assertFalse(validate_assertion(bad_grade).schema_valid)
+        self.assertFalse(validate_assertion(bad_grade, reg).schema_valid)
         wrong_q = copy.deepcopy(ext); wrong_q["quantifier"] = "exists"
-        self.assertFalse(validate_assertion(wrong_q).schema_valid)
+        self.assertFalse(validate_assertion(wrong_q, reg).schema_valid)
         wrong_exit = copy.deepcopy(hist)
         wrong_exit["predicate"]["basis"] = "entry_exit"  # observation/exit pair now wrong
-        self.assertFalse(validate_assertion(wrong_exit).schema_valid)
+        self.assertFalse(validate_assertion(wrong_exit, reg).schema_valid)
         # Semantic: foreign subject, wrong slot, expired rule, lifecycle, conflict.
         foreign = copy.deepcopy(scale); foreign["subject_id"] = "fn:other.py:x"
-        af = validate_assertion(foreign)
+        af = validate_assertion(foreign, reg)
         self.assertTrue(af.schema_valid)
         self.assertFalse(af.eligible_for_positive_proof)
         self.assertFalse(af.semantics_ok)
         slot = copy.deepcopy(scale); slot["predicate"]["input_slot"] = 1
-        self.assertFalse(validate_assertion(slot).eligible_for_positive_proof)
+        self.assertFalse(validate_assertion(slot, reg).eligible_for_positive_proof)
         stale = dict(reg.current_rules); stale["rule:B06"] = "rules-v9"
         reg_stale = copy.deepcopy(reg); reg_stale.current_rules = stale
         self.assertFalse(validate_assertion(scale, reg_stale).eligible_for_positive_proof)
         self.assertTrue(any("过期" in r or "版本" in r for r in validate_assertion(scale, reg_stale).reasons))
         quarant = copy.deepcopy(scale); quarant["lifecycle"] = "quarantined"
-        self.assertFalse(validate_assertion(quarant).eligible_for_positive_proof)
+        self.assertFalse(validate_assertion(quarant, reg).eligible_for_positive_proof)
         conflict = copy.deepcopy(scale); conflict["decision"] = "conflict"; conflict["counter_group_ids"] = ["counter:one"]
-        self.assertFalse(validate_assertion(conflict).eligible_for_positive_proof)
+        self.assertFalse(validate_assertion(conflict, reg).eligible_for_positive_proof)
         self.assertTrue(validate_assertion_shape(scale) == [])
         # Wrong basis/evidence: historical captured_read proof cannot back pre_store_value.
         wrong_basis = copy.deepcopy(hist)
         wrong_basis["predicate"] = {"kind": "strict_decrease", "basis": "pre_store_value",
                                     "location_id": "loc:h", "before_id": "pre:1", "after_id": "post:8"}
-        self.assertFalse(validate_assertion(wrong_basis).eligible_for_positive_proof)
+        self.assertFalse(validate_assertion(wrong_basis, reg).eligible_for_positive_proof)
         key1 = proposition_from_record(scale); key2 = proposition_from_record(slot)
         self.assertNotEqual(key1.digest(), key2.digest())
 
@@ -313,7 +313,7 @@ class ProofContractTests(unittest.TestCase):
             [dict(g1, rule_id="rule:B06", rule_version="rules-v0.3")],
             expired_rules=["rule:B06"])
         self.assertFalse(expired["eligible"])
-        self.assertEqual(expired["rejected"][0]["reasons"], ["expired_rule"])
+        self.assertEqual(expired["rejected"][0]["reasons"], ["expired_rule:rule:B06"])
         stale = resolve_support_groups(
             [dict(g1, rule_id="rule:B06", rule_version="rules-v0.3")],
             current_rules={"rule:B06": "rules-v9"})
@@ -369,19 +369,42 @@ class LegacyIsolationTests(unittest.TestCase):
         self.assertEqual(view["relations"][0]["certainty"], "quarantined")
         # Current snapshots are never projected.
         current = {"id": "snap_cur", "analysis_version": ANALYSIS_VERSION,
+                   "source_hash": "sha-current", "proof_binding": {
+                       "schema": "proof-binding-1", "analysis_version": ANALYSIS_VERSION,
+                       "snapshot_id": "snap_cur", "input_digest": "sha-current"},
                    "claims": [{"id": "c", "strength": "proved"}], "entities": []}
         same, st = isolate_snapshot_for_current_use(current)
         self.assertIs(same, current); self.assertFalse(st["applies"])
-        # Explicit independent current claim inside a legacy snapshot survives.
+        # A per-claim self mark inside a stale snapshot cannot re-enable proof;
+        # current eligibility needs the whole snapshot's registered version AND
+        # a matching proof-binding for its run/input digest.
         old2 = self.make_old()
         old2["claims"].append(dict(old["claims"][0], id="c2", legacy_rule_unverified=False,
                                    rule_version="rules-v0.3", independent_root=True,
-                                   current_analysis=True))
+                                   current_analysis=True, proof_eligible=True))
         view2, _ = isolate_snapshot_for_current_use(old2)
         by_id = {c["id"]: c for c in view2["claims"]}
-        self.assertTrue(by_id["c2"]["proof_eligible"])
-        self.assertTrue(by_id["c2"][LEGACY_RULE_UNVERIFIED] is False)
-        self.assertEqual(by_id["c2"]["strength"], "proved")
+        self.assertFalse(by_id["c2"]["proof_eligible"])
+        self.assertTrue(by_id["c2"][LEGACY_RULE_UNVERIFIED])
+        self.assertEqual(by_id["c2"]["strength"], "unknown")
+        # Re-labelling only the top-level version (or a future version, or a
+        # missing version on a full artifact) is still projected, not trusted.
+        for relabel in ("ca-2026.12.14", "ca-2099.12.99", None):
+            fake = self.make_old()
+            if relabel is None:
+                fake.pop("analysis_version")
+                fake["preprocess"] = {"manifest": {"publish_state": "complete"}}
+            else:
+                fake["analysis_version"] = relabel
+            vfake, stfake = isolate_snapshot_for_current_use(fake)
+            self.assertTrue(stfake["applies"], relabel)
+            self.assertEqual(vfake["claims"][0]["strength"], "unknown")
+        # Projection is idempotent: historical values are not overwritten on
+        # a second read and warning text is not duplicated.
+        twice, _ = isolate_snapshot_for_current_use(view)
+        self.assertEqual(twice["entities"][0]["legacy_original_result"], "0")
+        self.assertEqual(twice["claims"][0]["legacy_original_strength"], "proved")
+        self.assertEqual(twice["entities"][0]["summary"].count("[历史投影"), 1)
 
     def test_search_and_bootstrap_do_not_publish_legacy_proof(self):
         old = self.make_old()

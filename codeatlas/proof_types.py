@@ -370,6 +370,12 @@ class ProofRegistry:
     objects: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     current_rules: Dict[str, str] = field(default_factory=dict)
     run_lifecycle: Dict[str, str] = field(default_factory=dict)
+    run_entries: Dict[str, Set[str]] = field(default_factory=dict)
+    run_contexts: Dict[str, Set[str]] = field(default_factory=dict)
+    run_guards: Dict[str, Set[str]] = field(default_factory=dict)
+    run_assumptions: Dict[str, Set[str]] = field(default_factory=dict)
+    allowed_profiles: Set[str] = field(default_factory=set)
+    roots: Set[str] = field(default_factory=set)
 
     def add_run(self, run_id: str, project: str, snapshot: str, build: str,
                 lifecycle: str = "active") -> None:
@@ -393,13 +399,20 @@ class ProofRegistry:
                     observation: Optional[str] = None, exit: Optional[str] = None,
                     boundary_id: Optional[str] = None, location_id: Optional[str] = None,
                     before_id: Optional[str] = None, after_id: Optional[str] = None,
-                    expires_version: Optional[str] = None) -> None:
+                    expires_version: Optional[str] = None,
+                    premise_ids: Optional[Sequence[str]] = None) -> None:
+        if root_ids is None:
+            roots_value = ["root:" + sid] if not premise_ids else []
+        else:
+            roots_value = list(root_ids)
+        self.roots.update(str(x) for x in roots_value)
         self.support_groups[sid] = {
+            "id": sid, "premise_ids": list(premise_ids or ()),
             "rule_id": rule_id, "rule_version": rule_version,
             "subject_ids": list(subject_ids), "predicate": dict(predicate),
             "domain": domain, "run_ids": list(run_ids or []),
             "lifecycle": lifecycle,
-            "root_ids": list(root_ids if root_ids is not None else ["root:" + sid]),
+            "root_ids": roots_value,
             "basis": basis, "input_slots": list(input_slots or []),
             "observation": observation, "exit": exit, "boundary_id": boundary_id,
             "location_id": location_id, "before_id": before_id, "after_id": after_id,
@@ -428,6 +441,11 @@ def default_reference_registry() -> ProofRegistry:
     reg = ProofRegistry()
     reg.add_run("run:K0", "demo", "K0", "src")
     reg.add_run("run:F", "demo", "F", "src")
+    reg.run_entries.update({"run:K0": {"fn:calc.py:scale"}, "run:F": {"fn:f"}})
+    reg.run_contexts.update({"run:K0": {"call:root"}, "run:F": {"call:root"}})
+    reg.run_guards.update({"run:K0": {"guard:true"}, "run:F": {"guard:10_1_2"}})
+    reg.run_assumptions.update({"run:K0": {"env:int"}, "run:F": {"env:int"}})
+    reg.allowed_profiles.update({"profile:py_int", "profile:events"})
     reg.add_subject("fn:calc.py:scale", kind="function", slots=[0], domain="math_int",
                     slot_maps={"map:x": {0: 0}}, entry="scale")
     reg.add_subject("fn:f", kind="function", slots=[0], domain="math_int", entry="f")
@@ -506,9 +524,6 @@ def _support_check(reg: ProofRegistry, sid: str, *, role: str, record: Dict[str,
         return False, [f"{role} {sid} 未登记"], {}
     if item.get("lifecycle", "active") != "active":
         reasons.append(f"{role} {sid} 生命周期为 {item.get('lifecycle')}")
-    if sid.startswith("counter:"):
-        # Counter group records are checked with the same structural rules.
-        pass
     rule_id = str(item.get("rule_id") or "rule:unknown")
     current = reg.current_rules.get(rule_id)
     if current is None:
@@ -517,132 +532,128 @@ def _support_check(reg: ProofRegistry, sid: str, *, role: str, record: Dict[str,
         reasons.append(f"{rule_id} 版本过期：{item.get('rule_version')} != {current}")
     if item.get("expires_version") and item.get("expires_version") == item.get("rule_version"):
         reasons.append(f"{rule_id} 支持组已过期")
+    # Direct roots must be registered and currently available.
+    for root in item.get("root_ids") or []:
+        if reg.roots and str(root) not in reg.roots:
+            reasons.append(f"{sid} 使用了未登记根 {root}")
     subject = record.get("subject_id")
     if item.get("subject_ids") and subject not in item["subject_ids"]:
         reasons.append(f"{sid} 不支持主体 {subject}")
     if item.get("domain") and item.get("domain") != record.get("domain"):
         reasons.append(f"{sid} 域不匹配")
     scope = record.get("scope") or {}
-    scope_ref = {"project": scope.get("project"), "snapshot": scope.get("snapshot"),
-                 "build": scope.get("build")}
+    run_id = str(record.get("run_id") or "")
+    if item.get("run_ids") and run_id not in item["run_ids"]:
+        reasons.append(f"{sid} 不属于本次运行 {run_id}")
     for rid in item.get("run_ids") or []:
         if rid not in reg.active_run_ids:
             reasons.append(f"{sid} 引用的运行 {rid} 不活跃")
         elif reg.run_lifecycle.get(rid, "active") != "active":
             reasons.append(f"{sid} 运行 {rid} 生命周期异常")
-        elif reg.run_scopes.get(rid) != scope_ref:
+        elif reg.run_scopes.get(rid) != {"project": scope.get("project"),
+                                          "snapshot": scope.get("snapshot"),
+                                          "build": scope.get("build")}:
             reasons.append(f"{sid} 运行作用域不匹配：{rid}")
-    # Predicate structural matching for support groups (counterexample may
-    # intentionally negate value/basis; its subject/domain/rule must still match).
     spred = item.get("predicate") or {}
     if role == "support":
         if spred.get("kind") != pred.kind:
             reasons.append(f"{sid} 谓词种类不支持 {pred.kind}")
-        elif pred.kind == "return_scale":
-            if item.get("input_slots") and pred.input_slot not in item["input_slots"]:
-                reasons.append(f"{sid} 不支持输入槽 {pred.input_slot}")
-            if spred.get("factor") is not None and pred.factor != spred.get("factor"):
-                reasons.append(f"{sid} 倍率不匹配")
-            if spred.get("slot_map_id") is not None and pred.slot_map_id != spred.get("slot_map_id"):
-                reasons.append(f"{sid} 槽映射不匹配")
-        elif pred.kind == "normal_return":
-            if spred.get("expr_id") is not None and pred.expr_id != spred.get("expr_id"):
-                reasons.append(f"{sid} 表达式引用不匹配")
-        elif pred.kind == "strict_decrease":
-            if item.get("basis") and pred.basis != item.get("basis"):
-                reasons.append(f"{sid} 比较基准不支持 {pred.basis}")
-            for key in ("location_id", "before_id", "after_id"):
-                if item.get(key) and getattr(pred, key) != item.get(key):
-                    reasons.append(f"{sid} {key} 不匹配")
-        elif pred.kind == "external_call":
-            if spred.get("polarity") and pred.polarity != spred.get("polarity"):
-                reasons.append(f"{sid} 极性不匹配")
-            if spred.get("reach") and pred.reach != spred.get("reach"):
-                reasons.append(f"{sid} 到达范围不匹配")
-            if item.get("boundary_id") and pred.boundary_id != item.get("boundary_id"):
-                reasons.append(f"{sid} 边界不匹配")
+        else:
+            # The requested proposition's complete predicate parameters must
+            # match the support group; sharing a kind alone is insufficient.
+            if pred.kind == "return_scale":
+                if spred.get("input_slot") != pred.input_slot:
+                    reasons.append(f"{sid} 不支持输入槽 {pred.input_slot}")
+                if spred.get("factor") != pred.factor:
+                    reasons.append(f"{sid} 倍率不匹配")
+                if spred.get("slot_map_id") != pred.slot_map_id:
+                    reasons.append(f"{sid} 槽映射不匹配")
+            elif pred.kind == "normal_return":
+                if spred.get("expr_id") != pred.expr_id:
+                    reasons.append(f"{sid} 表达式引用不匹配")
+            elif pred.kind == "strict_decrease":
+                for key in ("basis", "location_id", "before_id", "after_id"):
+                    if spred.get(key) != getattr(pred, key) or (item.get(key) and item.get(key) != getattr(pred, key)):
+                        reasons.append(f"{sid} {key} 不匹配")
+            elif pred.kind == "external_call":
+                for key in ("polarity", "reach", "boundary_id"):
+                    if spred.get(key) != getattr(pred, key):
+                        reasons.append(f"{sid} {key} 不匹配")
+                if item.get("boundary_id") and item.get("boundary_id") != pred.boundary_id:
+                    reasons.append(f"{sid} 边界不匹配")
+            if item.get("observation") and item.get("observation") != record.get("observation"):
+                reasons.append(f"{sid} 观察项 {item.get('observation')} != 记录 {record.get('observation')}")
+            if item.get("exit") and item.get("exit") != record.get("exit"):
+                reasons.append(f"{sid} 出口 {item.get('exit')} != 记录 {record.get('exit')}")
+        # Named premises must resolve through rooted closure (checked globally
+        # in validate_assertion); direct REQUIRES roles are kept visible here.
+        if item.get("premise_ids"):
+            try:
+                from .proof_dependency import settle_support_groups
+                all_groups = list(reg.support_groups.values()) + list(reg.counter_groups.values())
+                closure = settle_support_groups(all_groups, current_rules=reg.current_rules)
+                if sid not in set(closure.get("conclusion_groups") or []):
+                    reasons.append(f"{sid} 必要前提未闭合：{list(item.get('premise_ids'))}")
+            except Exception as error:
+                reasons.append(f"{sid} 前提检查异常：{error}")
     return not reasons, reasons, item
-
 
 def resolve_independent_roots(support_groups: Iterable[Dict[str, Any]],
                               unavailable: Optional[Set[str]] = None) -> List[str]:
-    """Remove unavailable roots; a support remains iff it has an independent root.
-
-    Groups without root evidence (including mutually-referential cycles) cannot
-    prove each other.  A second independent group for the same conclusion keeps
-    the conclusion eligible when another group is removed.
-    """
-    unavailable = unavailable or set()
-    groups = [g for g in support_groups if isinstance(g, dict)]
-    active: Dict[str, Dict[str, Any]] = {}
-    for g in groups:
-        gid = str(g.get("id") or "")
-        if not gid or gid in unavailable or g.get("lifecycle", "active") != "active":
-            continue
-        active[gid] = g
-    # A group is usable if (a) it owns at least one non-group independent root
-    # not in unavailable, or (b) it cites another usable group's root.  Cycles
-    # with no such root never become usable.
-    def independent_roots(g: Dict[str, Any]) -> Set[str]:
-        roots = set()
-        for root in g.get("root_ids") or []:
-            rid = str(root)
-            if rid in unavailable or rid in active:
-                continue
-            roots.add(rid)
-        return roots
-    usable: Set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for gid, g in active.items():
-            if gid in usable:
-                continue
-            if independent_roots(g):
-                usable.add(gid); changed = True
-                continue
-            premises = [str(x) for x in (g.get("premise_ids") or [])]
-            if any(p in usable and p != gid for p in premises):
-                usable.add(gid); changed = True
-    roots: Set[str] = set()
-    for gid in usable:
-        g = active[gid]
-        roots.update(independent_roots(g))
-        for p in g.get("premise_ids") or []:
-            if str(p) in usable:
-                pg = active.get(str(p), {})
-                roots.update(independent_roots(pg))
-    return sorted(roots)
-
+    """Delegate to the single rooted-closure kernel (ch.27 §3.3)."""
+    from .proof_dependency import settle_support_groups
+    result = settle_support_groups(list(support_groups), corrupted_or_removed=unavailable)
+    return list(result["roots"])
 
 def validate_assertion(record: Any, registry: Optional[ProofRegistry] = None) -> AssertionAssessment:
-    """Validate shape, references and semantics in three distinct layers."""
+    """Validate shape, references and semantics in three distinct layers.
+
+    A registry must be passed explicitly by production/acceptance callers; the
+    built-in sample registry is never used implicitly.
+    """
     shape_errors = validate_assertion_shape(record)
     if not isinstance(record, dict):
         return AssertionAssessment(False, False, False, False, False, "invalid", "unknown",
                                    shape_errors=tuple(shape_errors))
-    reg = registry or default_reference_registry()
     shape_ok = not shape_errors
     lifecycle = str(record.get("lifecycle") or "")
     decision = str(record.get("decision") or "")
-    reasons: List[str] = []
-    sem_errors: List[str] = []
+    if registry is None:
+        return AssertionAssessment(shape_ok, shape_ok, False, False, False, lifecycle, decision,
+                                   reasons=("explicit_registry_required",),
+                                   shape_errors=tuple(shape_errors))
     if not shape_ok:
         return AssertionAssessment(False, False, False, False, False, lifecycle, decision,
                                    reasons=("schema_invalid",), shape_errors=tuple(shape_errors))
-    # Shape valid from here.
+    reg = registry
+    reasons: List[str] = []
+    sem_errors: List[str] = []
+    ref_errors: List[str] = []
     pred = parse_predicate(record["predicate"])
     scope = record.get("scope") or {}
     run_id = str(record.get("run_id") or "")
+    subject_id = str(record.get("subject_id") or "")
+    # Layer 2a: run/scope/registry identity.
     if run_id not in reg.active_run_ids:
         sem_errors.append(f"run {run_id} 未登记/不活跃")
     elif reg.run_lifecycle.get(run_id, "active") != "active":
         sem_errors.append(f"run {run_id} 生命周期非活跃")
-    elif reg.run_scopes.get(run_id) != {"project": scope.get("project"),
-                                         "snapshot": scope.get("snapshot"),
-                                         "build": scope.get("build")}:
-        sem_errors.append("record 作用域与声明运行不一致")
-    subject_id = str(record.get("subject_id") or "")
+    else:
+        expected_scope = {"project": scope.get("project"), "snapshot": scope.get("snapshot"),
+                          "build": scope.get("build")}
+        if reg.run_scopes.get(run_id) != expected_scope:
+            sem_errors.append("record 作用域与声明运行不一致")
+        if reg.run_entries.get(run_id) and scope.get("entry") not in reg.run_entries[run_id]:
+            sem_errors.append(f"入口 {scope.get('entry')} 未在本运行登记")
+        if reg.run_contexts.get(run_id) and scope.get("context") not in reg.run_contexts[run_id]:
+            sem_errors.append(f"上下文 {scope.get('context')} 未在本运行登记")
+        if reg.run_guards.get(run_id) and scope.get("guard") not in reg.run_guards[run_id]:
+            sem_errors.append(f"条件 {scope.get('guard')} 未在本运行登记")
+        if reg.run_assumptions.get(run_id) and scope.get("assumptions") not in reg.run_assumptions[run_id]:
+            sem_errors.append(f"假设环境 {scope.get('assumptions')} 未在本运行登记")
+    profile = str(record.get("conversion_profile") or "")
+    if reg.allowed_profiles and profile not in reg.allowed_profiles:
+        sem_errors.append(f"转换档 {profile} 未登记")
     subject = reg.subjects.get(subject_id)
     if subject is None:
         sem_errors.append(f"主体 {subject_id} 未登记")
@@ -657,127 +668,188 @@ def validate_assertion(record: Any, registry: Optional[ProofRegistry] = None) ->
                 sem_errors.append(f"未登记槽映射 {pred.slot_map_id}")
             elif pred.input_slot not in smap:
                 sem_errors.append(f"槽映射 {pred.slot_map_id} 不覆盖输入槽 {pred.input_slot}")
+            else:
+                target_slot = smap.get(pred.input_slot)
+                if target_slot not in (subject.get("slots") or []):
+                    sem_errors.append(f"槽映射目标 {target_slot} 不是主体有效槽")
+                if target_slot != pred.input_slot:
+                    sem_errors.append(f"槽映射目标 {target_slot} 与请求输入槽 {pred.input_slot} 不一致")
         if pred.kind == "strict_decrease":
             if subject.get("write_location") and subject.get("write_location") != pred.location_id:
                 sem_errors.append(f"主体写入位置与 {pred.location_id} 不一致")
-        if pred.kind == "external_call":
-            if pred.boundary_id and pred.boundary_id not in reg.objects:
-                sem_errors.append(f"未登记外部边界 {pred.boundary_id}")
-        if pred.kind == "normal_return":
-            if pred.expr_id and pred.expr_id not in reg.objects:
-                sem_errors.append(f"未登记返回表达式 {pred.expr_id}")
-    # Object-kind checks for strict decrease temporal anchors.
-    if pred.kind == "strict_decrease":
-        for key in ("location_id", "before_id", "after_id"):
-            oid = getattr(pred, key)
-            if oid not in reg.objects:
-                sem_errors.append(f"未登记时序对象 {oid}")
-        before = reg.objects.get(pred.before_id, {})
-        after = reg.objects.get(pred.after_id, {})
-        expected_before = {"captured_read": "captured_read", "pre_store_value": "pre_store_value",
-                           "entry_exit": "entry_exit"}.get(pred.basis)
-        if before and expected_before and before.get("basis") != expected_before:
-            sem_errors.append(f"{pred.before_id} 不是 {pred.basis} 基准对象")
-        if after and after.get("kind") != "write":
-            sem_errors.append(f"{pred.after_id} 不是写后值对象")
-    # All references must resolve before eligibility.
-    refs = list(record.get("support_group_ids") or []) + list(record.get("counter_group_ids") or [])
-    refs += list(record.get("witness_ids") or []) + list(record.get("closure_ids") or [])
-    refs += list(record.get("gaps") or [])
-    ref_errors: List[str] = []
+    # Layer 2b: typed objects/owners.
+    if pred.kind == "normal_return":
+        obj = reg.objects.get(pred.expr_id)
+        if obj is None:
+            sem_errors.append(f"未登记返回表达式 {pred.expr_id}")
+        else:
+            if obj.get("kind") != "expression":
+                sem_errors.append(f"{pred.expr_id} 不是表达式对象")
+            if obj.get("subject_id") and obj.get("subject_id") != subject_id:
+                sem_errors.append(f"{pred.expr_id} 不属于主体 {subject_id}")
+    elif pred.kind == "external_call":
+        obj = reg.objects.get(pred.boundary_id)
+        if obj is None:
+            sem_errors.append(f"未登记外部边界 {pred.boundary_id}")
+        else:
+            if obj.get("kind") != "boundary":
+                sem_errors.append(f"{pred.boundary_id} 不是边界对象")
+            if obj.get("scope") == "project" and "project" in obj and obj.get("project") != scope.get("project"):
+                sem_errors.append(f"{pred.boundary_id} 边界不属于当前项目")
+    elif pred.kind == "strict_decrease":
+        loc = reg.objects.get(pred.location_id)
+        before = reg.objects.get(pred.before_id)
+        after = reg.objects.get(pred.after_id)
+        if loc is None:
+            sem_errors.append(f"未登记时序位置 {pred.location_id}")
+        else:
+            if loc.get("kind") != "location":
+                sem_errors.append(f"{pred.location_id} 不是位置对象")
+            if loc.get("subject_id") and loc.get("subject_id") != subject_id:
+                sem_errors.append(f"{pred.location_id} 不属于主体 {subject_id}")
+        if before is None:
+            sem_errors.append(f"未登记时序对象 {pred.before_id}")
+        else:
+            expected = {"captured_read": ("read", "captured_read"),
+                        "pre_store_value": ("value", "pre_store_value"),
+                        "entry_exit": ("value", "entry_exit")}[pred.basis]
+            if before.get("kind") != expected[0] or before.get("basis") != expected[1]:
+                sem_errors.append(f"{pred.before_id} 不是 {pred.basis} 基准对象")
+            if before.get("subject_id") != subject_id:
+                sem_errors.append(f"{pred.before_id} 不属于主体 {subject_id}")
+        if after is None:
+            sem_errors.append(f"未登记时序对象 {pred.after_id}")
+        else:
+            if after.get("kind") != "write":
+                sem_errors.append(f"{pred.after_id} 不是写后值对象")
+            if after.get("subject_id") != subject_id:
+                sem_errors.append(f"{pred.after_id} 不属于主体 {subject_id}")
+    # Layer 2c: closure records must cover exactly this subject/observation/domain/exit.
     for cid in record.get("closure_ids") or []:
-        cl = reg.closures.get(cid)
+        cl = reg.closures.get(str(cid))
         if cl is None:
             ref_errors.append(f"闭合记录 {cid} 未登记")
             continue
-        if subject_id not in (cl.get("subject_ids") or []) and (reg.subjects.get(subject_id, {}).get("kind") != "function" or
-                                                               not any(str(x).startswith("fn:") for x in cl.get("subject_ids") or [])):
-            if subject_id not in (cl.get("subject_ids") or []):
-                ref_errors.append(f"闭合记录 {cid} 不覆盖主体 {subject_id}")
-        for key, field_name in (("observation", "observation"), ("domain", "domain")):
-            if cl.get(key) and cl.get(key) != record.get(field_name):
-                ref_errors.append(f"闭合记录 {cid} {field_name} 不匹配")
+        if subject_id not in (cl.get("subject_ids") or []):
+            ref_errors.append(f"闭合记录 {cid} 不覆盖主体 {subject_id}")
+        if cl.get("observation") and cl.get("observation") != record.get("observation"):
+            ref_errors.append(f"闭合记录 {cid} observation 不匹配")
+        if cl.get("domain") and cl.get("domain") != record.get("domain"):
+            ref_errors.append(f"闭合记录 {cid} domain 不匹配")
         if cl.get("exits") and record.get("exit") not in cl["exits"]:
             ref_errors.append(f"闭合记录 {cid} 不覆盖出口 {record.get('exit')}")
+    if decision == "proved" and not record.get("closure_ids"):
+        sem_errors.append("proved 缺闭合记录")
+    # Layer 2d: witnesses.
+    positive_witness = False
     for wid in record.get("witness_ids") or []:
-        w = reg.witnesses.get(wid)
+        w = reg.witnesses.get(str(wid))
         if w is None:
             ref_errors.append(f"见证 {wid} 未登记")
-        elif w.get("subject_id") and w.get("subject_id") != subject_id:
-            ref_errors.append(f"见证 {wid} 主体不匹配")
-    for gid in record.get("gaps") or []:
-        if gid not in reg.gaps and gid not in reg.objects:
-            ref_errors.append(f"缺口 {gid} 未登记")
+            continue
+        if w.get("lifecycle", "active") != "active":
+            sem_errors.append(f"见证 {wid} 生命周期非活跃")
+        if w.get("subject_id") and w.get("subject_id") != subject_id:
+            sem_errors.append(f"见证 {wid} 主体不匹配")
+        wp = w.get("predicate") or {}
+        if wp:
+            if wp.get("kind") and wp.get("kind") != pred.kind:
+                sem_errors.append(f"见证 {wid} 谓词种类不匹配")
+            for key, value in wp.items():
+                if key != "kind" and key in record["predicate"] and record["predicate"].get(key) != value:
+                    sem_errors.append(f"见证 {wid} {key} 不匹配")
+                elif key != "kind" and key not in record["predicate"]:
+                    sem_errors.append(f"见证 {wid} 携带未请求参数 {key}")
+        if w.get("kind") != "counterexample":
+            positive_witness = True
+    # Layer 2e: support / counter groups (predicate roles, runs, roots, premises).
     support_items = []
     for sid in record.get("support_group_ids") or []:
         ok, errs, item = _support_check(reg, str(sid), role="support", record=record, pred=pred)
         if not ok:
             sem_errors.extend(errs)
-        support_items.append((sid, item))
+        support_items.append((str(sid), item))
     counter_items = []
     for sid in record.get("counter_group_ids") or []:
         ok, errs, item = _support_check(reg, str(sid), role="counter", record=record, pred=pred)
         if not ok:
             sem_errors.extend(errs)
-        counter_items.append((sid, item))
-    # Decision/evidence coherence beyond schema (schema already enforces basic).
+        counter_items.append((str(sid), item))
+    for gid in record.get("gaps") or []:
+        if gid not in reg.gaps and gid not in reg.objects:
+            ref_errors.append(f"缺口 {gid} 未登记")
+    # Layer 3: decision semantics.
     if decision == "proved":
         if not support_items:
             sem_errors.append("proved 缺支持组")
-        if counter_items:
-            sem_errors.append("proved 不能带反证支持")
-        elif record.get("counter_group_ids"):
-            sem_errors.append("proved 的反证未登记")
+        if counter_items or record.get("counter_group_ids"):
+            sem_errors.append("proved 不能带反证")
         if record.get("quantifier") == "forall" and record.get("coverage") != "closed":
             sem_errors.append("全称 proved 需要 closed 覆盖")
-        if record.get("quantifier") == "exists" and not record.get("witness_ids"):
-            sem_errors.append("exists proved 缺见证")
-        # Support group's own separator: every positive support must be active.
-    if decision == "refuted":
+        if record.get("quantifier") == "exists":
+            if not record.get("witness_ids"):
+                sem_errors.append("exists proved 缺见证")
+            elif not positive_witness:
+                sem_errors.append("exists proved 的见证是反例/非正向见证")
+        if record.get("witness_ids") and not positive_witness and record.get("quantifier") == "forall":
+            sem_errors.append("全称 proved 不能只附反例见证")
+    elif decision == "refuted":
         if not counter_items:
             sem_errors.append("refuted 缺有效反证组")
         if record.get("quantifier") == "forall" and not record.get("witness_ids"):
             sem_errors.append("全称 refuted 缺具体反例见证")
+        if record.get("witness_ids") and not any(
+                (reg.witnesses.get(str(w)) or {}).get("kind") == "counterexample"
+                for w in record.get("witness_ids") or []):
+            sem_errors.append("refuted 见证不是反例")
+    elif decision == "unknown":
+        if not (record.get("gaps") or []):
+            sem_errors.append("unknown 缺缺口")
+    elif decision == "conflict":
+        if not support_items or not counter_items:
+            sem_errors.append("conflict 需要双向理由")
+        sem_errors.append("冲突记录不得用于普通肯定投影")
+    elif decision == "infeasible":
+        if not (record.get("support_group_ids") or []):
+            sem_errors.append("infeasible 缺前提不可行支持")
     if lifecycle != "active":
         sem_errors.append(f"生命周期 {lifecycle} 不得用于当前肯定证明")
-    if decision == "conflict":
-        sem_errors.append("冲突记录不得用于普通肯定投影")
-    if decision == "unknown" and not (record.get("gaps") or []):
-        sem_errors.append("unknown 缺缺口")
-    if decision == "infeasible" and not (record.get("support_group_ids") or []):
-        sem_errors.append("infeasible 缺前提不可行支持")
     ref_ok = not ref_errors
     sem_ok = not sem_errors
     roots: List[str] = []
-    if role_supports := [item for sid, item in support_items if item]:
-        roots = resolve_independent_roots(
-            [dict(item, id=str(sid)) for sid, item in support_items if item],
-            unavailable=set(record.get("counter_group_ids") or []))
+    if support_items:
+        from .proof_dependency import settle_support_groups
+        by_id = {str(sid): item for sid, item in support_items if item}
+        # Only groups relevant to this assertion: use registry root closure.
+        all_groups = list(reg.support_groups.values()) + list(reg.counter_groups.values())
+        closure = settle_support_groups(all_groups, current_rules=reg.current_rules)
+        usable = set(closure.get("conclusion_groups") or [])
+        for sid, _item in support_items:
+            if sid not in usable:
+                sem_errors.append(f"支持组 {sid} 未通过独立根/前提闭包")
+        used_groups = [g for g in all_groups if str(g.get("id")) in usable and str(g.get("id")) in record.get("support_group_ids", [])]
+        roots = sorted({str(r) for g in used_groups for r in (g.get("root_ids") or [])})
         if decision == "proved" and not roots:
             sem_errors.append("没有可用的独立根支持")
-            sem_ok = False
+        sem_ok = not sem_errors
     eligible = (shape_ok and ref_ok and sem_ok and decision == "proved"
                 and lifecycle == "active" and record.get("quantifier") in ("forall", "exists")
                 and not record.get("counter_group_ids"))
-    if decision == "refuted" and sem_ok and ref_ok and record.get("quantifier") == "forall":
-        # A valid refutation is reportable as a counterexample, but is not a
-        # positive proof for the requested universal proposition.
-        eligible = False
     reasons_list: List[str] = []
     if not shape_ok:
         reasons_list.append("schema_invalid")
-    if sem_errors:
-        reasons_list.extend(sem_errors)
-    if ref_errors:
+    if not ref_ok:
         reasons_list.extend(ref_errors)
+    if not sem_ok:
+        reasons_list.extend(sem_errors)
     if decision != "proved":
         reasons_list.append(f"decision_{decision}_not_positive_proof")
     if not eligible and not reasons_list:
         reasons_list.append("not_eligible")
     return AssertionAssessment(shape_ok, shape_ok, ref_ok, sem_ok, eligible, lifecycle,
                                decision, tuple(dict.fromkeys(reasons_list)),
-                               tuple(shape_errors), tuple(sem_errors + ref_errors), tuple(roots))
-
+                               tuple(shape_errors), tuple(dict.fromkeys(sem_errors + ref_errors)),
+                               tuple(roots))
 
 def assertion_record_from_parts(*, record_id: str, run_id: str, subject_id: str,
                                 scope: ProofScope, predicate: Any, observation: str,

@@ -100,25 +100,80 @@ def active_legacy_risks(analysis_version: Any) -> List[Dict[str, Any]]:
     return [copy.deepcopy(r) for r in LEGACY_RISKS if risk_is_current(r, analysis_version)]
 
 
+def _valid_current_binding(snapshot: Dict[str, Any]) -> bool:
+    binding = snapshot.get("proof_binding")
+    if not isinstance(binding, dict):
+        return False
+    if not (
+        str(binding.get("schema") or "") == "proof-binding-1"
+        and str(binding.get("analysis_version") or "") == str(ANALYSIS_VERSION)
+        and str(snapshot.get("analysis_version") or "") == str(ANALYSIS_VERSION)
+        and str(binding.get("snapshot_id") or "") == str(snapshot.get("id") or "")
+        and str(binding.get("input_digest") or "") == str(snapshot.get("source_hash") or "")
+    ):
+        return False
+    graph = snapshot.get("proof_graph")
+    if isinstance(graph, dict):
+        from .proof_finalize import proof_graph_digest
+        expected = str(binding.get("proof_graph_digest") or "")
+        if not expected or expected != proof_graph_digest(graph):
+            return False
+    return True
+
+
+def _looks_like_artifact_snapshot(snapshot: Dict[str, Any]) -> bool:
+    return any(k in snapshot for k in ("preprocess", "storage_evidence", "inventory", "rebuild",
+                                       "proof_binding"))
+
+
 def legacy_state(snapshot: Any) -> Dict[str, Any]:
-    """Return the isolation decision for one stored snapshot."""
+    """Return the fail-closed isolation decision for one stored snapshot.
+
+    Current proof status requires BOTH the exact registered analysis version
+    AND a matching proof-binding record (run/snapshot/input digest).  A stale
+    version, a future/unknown version, a re-labelled old snapshot, a missing
+    version on a full artifact, or a forged per-claim/self flag is never
+    promoted: it is projected read-only with legacy rules quarantined.
+    Minimal synthetic unit fixtures with no analysis version and no artifact
+    envelope remain unprojected for backward test compatibility only.
+    """
     if not isinstance(snapshot, dict):
         return {"applies": False, "risks": [], "reason": "not_a_snapshot",
-                "analysis_version": None}
+                "analysis_version": None, "binding_valid": False}
     explicit = snapshot.get(LEGACY_RULE_UNVERIFIED)
     version = snapshot.get("analysis_version")
-    risks: List[Dict[str, Any]] = []
-    if isinstance(explicit, list) and explicit:
-        risks = [r for r in LEGACY_RISKS]
-    elif explicit is True:
-        risks = active_legacy_risks(version) or [r for r in LEGACY_RISKS]
-    elif version:
-        risks = active_legacy_risks(version)
-        if str(version) != str(ANALYSIS_VERSION) and not risks:
-            # A future/different version is not automatically trusted as current;
-            # only the exact registered current analysis version is current proof.
-            if not _older_or_equal(ANALYSIS_VERSION, version):
-                risks = [r for r in LEGACY_RISKS]
+    binding_ok = _valid_current_binding(snapshot)
+    if binding_ok and not explicit:
+        return {"applies": False, "risks": [],
+                "reason": "current_version_and_proof_binding", "analysis_version": version,
+                "binding_valid": True}
+    if explicit:
+        risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+        reason = "explicit_legacy_rule_unverified"
+    elif version is None:
+        if _looks_like_artifact_snapshot(snapshot) and not binding_ok:
+            risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+            reason = "missing_analysis_version_on_artifact"
+        else:
+            return {"applies": False, "risks": [], "reason": "unversioned_synthetic_fixture",
+                    "analysis_version": None, "binding_valid": False}
+    elif str(version) != str(ANALYSIS_VERSION):
+        if _older_or_equal(version, ANALYSIS_VERSION):
+            risks = active_legacy_risks(version) or [copy.deepcopy(r) for r in LEGACY_RISKS]
+        else:
+            # Future/unknown version: never current unless exact registered
+            # version plus valid proof binding above.
+            risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+        reason = "analysis_version_mismatch:" + str(version)
+    elif not binding_ok:
+        # Same version string but no matching proof binding: a relabelled or
+        # old-unmarked snapshot cannot self-validate by its top-level field.
+        # Only genuinely unversioned minimal test fixtures are exempt above.
+        risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+        reason = "missing_or_invalid_proof_binding"
+    else:
+        risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+        reason = "legacy"
     applies = bool(risks)
     return {
         "applies": applies,
@@ -130,59 +185,36 @@ def legacy_state(snapshot: Any) -> Dict[str, Any]:
              "reason": r.get("reason")}
             for r in risks
         ],
-        "reason": ("旧分析版本或显式隔离标记：" + str(version)
-                   if applies else "current_or_unmarked"),
+        "reason": reason,
         "analysis_version": version,
+        "binding_valid": binding_ok,
     }
-
-
-def _claim_is_independent_current(claim: Dict[str, Any]) -> bool:
-    """Explicit current independent support survives a legacy snapshot projection."""
-    if not isinstance(claim, dict):
-        return False
-    if claim.get(LEGACY_RULE_UNVERIFIED) is False and \
-            str(claim.get("rule_version") or RULES_VERSION) == str(RULES_VERSION) and \
-            (claim.get("independent_root") is True or claim.get("current_analysis") is True):
-        return True
-    return False
 
 
 def _project_claim(claim: Dict[str, Any], risks: List[Dict[str, Any]],
                    analysis_version: Any) -> Dict[str, Any]:
     out = copy.deepcopy(claim)
-    if _claim_is_independent_current(out):
-        out["proof_eligible"] = True
-        out[LEGACY_RULE_UNVERIFIED] = False
-        return out
     affected = []
     for r in risks:
-        if not risk_is_current(r, analysis_version):
-            continue
-        # Rule/basis/version matching is conservative: legacy claimed proofs from
-        # the affected generation remain readable but unverified.
         affected.append(r["risk_id"])
-    if not affected and out.get("basis") not in ("rule", "model", "contract", None):
-        affected.append("legacy-risk:unclassified-basis")
     if not affected:
-        # Missing/unknown basis on a legacy snapshot is never promoted to current.
-        affected.append("legacy-risk:legacy-basis-unknown")
-    out["legacy_original_lifecycle"] = out.get("lifecycle")
-    out["legacy_original_strength"] = out.get("strength")
+        affected.append("legacy-risk:unclassified")
+    if "legacy_original_strength" not in out:
+        out["legacy_original_strength"] = out.get("strength")
+    if "legacy_original_lifecycle" not in out:
+        out["legacy_original_lifecycle"] = out.get("lifecycle")
     out[LEGACY_RULE_UNVERIFIED] = True
-    out["legacy_risk_ids"] = sorted(set(affected))
+    prior = [str(x) for x in (out.get("legacy_risk_ids") or [])]
+    out["legacy_risk_ids"] = sorted(set(prior + affected))
     out["proof_eligible"] = False
     out["lifecycle"] = "quarantined"
-    # Never present a legacy claim as a current proved claim; the original value
-    # and summary remain readable as historical material.
-    if out.get("strength") in ("proved", "verified", "conditional"):
-        # Use a strength token search normalizes to unknown; "unverified"
-        # must never alias into proved via substring matching.
+    if out.get("strength") in ("proved", "verified", "conditional", "unverified", None, ""):
+        # "unknown" is the only token search normalizes without substring alias.
         out["strength"] = "unknown"
     out["coverage"] = "not_recorded"
     if not out.get("gaps"):
         out["gaps"] = ["legacy_rule_unverified"]
     return out
-
 
 def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]]:
     """Project an old snapshot into a readable, non-propagating current view.
@@ -215,24 +247,25 @@ def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]
                 ents.append(raw); continue
             e = copy.deepcopy(raw)
             if e.get("kind") == "function":
-                e["legacy_original_behavior_tags"] = list(e.get("behavior_tags") or [])
+                if "legacy_original_behavior_tags" not in e:
+                    e["legacy_original_behavior_tags"] = list(e.get("behavior_tags") or [])
                 tags = [t for t in (e.get("behavior_tags") or [])
                         if t not in {"returns_double", "returns_zero", "returns_constant",
                                      "returns_input", "conditional_result", "pure_candidate",
                                      "strict_decrease", "clamp_decrement"}]
                 e["behavior_tags"] = tags
-                if e.get("poly_signature"):
+                if e.get("poly_signature") and "legacy_original_poly_signature" not in e:
                     e["legacy_original_poly_signature"] = e.get("poly_signature")
                 e["poly_signature"] = None
                 # Keep historical values readable under legacy_original_* but do
                 # not let old result expressions feed new numeric proof search.
                 for _orig in ("result", "summary", "status", "normal_return"):
-                    if _orig in e:
+                    if _orig in e and ("legacy_original_" + _orig) not in e:
                         e["legacy_original_" + _orig] = e.get(_orig)
                 e["result"] = None
                 e["normal_return"] = None
                 e["status"] = "legacy_unverified"
-                if e.get("summary"):
+                if e.get("summary") and not str(e.get("summary")).startswith("[历史投影"):
                     e["summary"] = "[历史投影，需按当前规则重建] " + str(e.get("summary"))
                 e[LEGACY_RULE_UNVERIFIED] = True
                 e["proof_eligible"] = False
@@ -247,7 +280,8 @@ def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]
             r = copy.deepcopy(raw)
             if r.get("type") in ("EQUIV_FOR", "SIMILAR_TO") or str(r.get("certainty")) in ("proved", "verified"):
                 if r.get("type") == "EQUIV_FOR":
-                    r["legacy_original_certainty"] = r.get("certainty")
+                    if "legacy_original_certainty" not in r:
+                        r["legacy_original_certainty"] = r.get("certainty")
                     r["certainty"] = "quarantined"
                     r[LEGACY_RULE_UNVERIFIED] = True
                     r["proof_eligible"] = False
@@ -260,12 +294,14 @@ def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]
             if not isinstance(fam, dict):
                 continue
             if fam.get("kind") == "value_equivalence" or fam.get("confidence") == "proved":
-                fam["legacy_original_confidence"] = fam.get("confidence")
+                if "legacy_original_confidence" not in fam:
+                    fam["legacy_original_confidence"] = fam.get("confidence")
                 fam["confidence"] = "quarantined"
                 fam[LEGACY_RULE_UNVERIFIED] = True
                 fam["proof_eligible"] = False
-                fam["shared_summary"] = ("旧版数值等价族已被隔离：不得作为当前证明；" +
-                                         str(fam.get("shared_summary") or ""))
+                if not str(fam.get("shared_summary") or "").startswith("旧版数值等价族已被隔离"):
+                    fam["shared_summary"] = ("旧版数值等价族已被隔离：不得作为当前证明；" +
+                                             str(fam.get("shared_summary") or ""))
         view["structure"] = st
     # Preprocess copies (if any): do not let old proof/check projections look current.
     if isinstance(snapshot.get("preprocess"), dict):
@@ -288,67 +324,19 @@ def resolve_support_groups(groups: Sequence[Dict[str, Any]], *,
                            corrupted_or_removed: Optional[Iterable[str]] = None,
                            expired_rules: Optional[Iterable[str]] = None,
                            current_rules: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Independent-root closure used by M0 and proof assertions.
-
-    - A conclusion remains available if at least one complete active support
-      group has an independent root unaffected by removals/expired rules.
-    - Mutually dependent groups without a usable independent root do not prove
-      each other.
-    """
-    removed = set(corrupted_or_removed or [])
-    expired = set(expired_rules or [])
-    current_rules = current_rules or {}
-    usable: List[Dict[str, Any]] = []
-    rejected: List[Dict[str, Any]] = []
-    for g in groups:
-        gid = str(g.get("id") or "")
-        reasons: List[str] = []
-        if gid in removed:
-            reasons.append("removed_or_corrupted")
-        if g.get("lifecycle", "active") != "active":
-            reasons.append("inactive_lifecycle")
-        rule_id = str(g.get("rule_id") or "")
-        if rule_id in expired:
-            reasons.append("expired_rule")
-        if current_rules and rule_id in current_rules:
-            if str(g.get("rule_version") or "") != str(current_rules[rule_id]):
-                reasons.append("stale_rule_version")
-        if reasons:
-            rejected.append({"id": gid, "reasons": reasons}); continue
-        usable.append(g)
-    active_ids = {str(g.get("id")) for g in usable}
-    usable_roots = resolve_independent_roots(usable, unavailable=removed)
-    surviving: List[Dict[str, Any]] = []
-    for g in usable:
-        gid = str(g.get("id"))
-        own_roots = [str(x) for x in (g.get("root_ids") or [])
-                     if str(x) not in removed and str(x) not in active_ids]
-        prem = [str(x) for x in (g.get("premise_ids") or [])]
-        if own_roots or any(p in active_ids for p in prem):
-            surviving.append(g)
-        else:
-            rejected.append({"id": gid, "reasons": ["no_independent_root"]})
-    roots: Set[str] = set()
-    for g in surviving:
-        roots.update(str(x) for x in (g.get("root_ids") or [])
-                     if str(x) not in removed and str(x) not in active_ids)
-    return {
-        "schema": "support-resolution-1",
-        "conclusion_groups": [str(g.get("id")) for g in surviving],
-        "roots": sorted(roots),
-        "rejected": rejected,
-        "eligible": bool(surviving and roots),
-        "rule": "one_complete_independent_root_group_suffices",
-    }
-
+    """Compatibility entry delegating to the common rooted-closure kernel."""
+    from .proof_dependency import settle_support_groups
+    result = settle_support_groups(groups, corrupted_or_removed=corrupted_or_removed,
+                                   expired_rules=expired_rules, current_rules=current_rules)
+    result["surviving"] = list(result["conclusion_groups"])
+    return result
 
 def current_proof_eligible(record: Any, snapshot: Any = None) -> bool:
     """Consumer guard: legacy/quarantined/conflict/candidate never counts as proof."""
     if not isinstance(record, dict):
         return False
     if snapshot is not None and legacy_state(snapshot).get("applies"):
-        if record.get(LEGACY_RULE_UNVERIFIED) or record.get("legacy_origin"):
-            return False
+        return False
     if record.get("proof_eligible") is False:
         return False
     if record.get(LEGACY_RULE_UNVERIFIED) is True:

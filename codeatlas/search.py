@@ -794,84 +794,124 @@ def _expr_is_zero(expr: Any) -> Optional[bool]:
     return None
 
 
-DOUBLE_SAMPLES = [0, 1, 2, 3, 5, 7, 11, 100, 1000, 65535]
+def _ast_to_poly_val(node: ast.AST) -> Any:
+    """Translate a restricted pure arithmetic AST to engine.Val for exact proof."""
+    from . import engine as _engine
+    if isinstance(node, ast.Expression):
+        return _ast_to_poly_val(node.body)
+    if isinstance(node, ast.Constant):
+        if type(node.value) is int:
+            return _engine.lit(node.value)
+        return None
+    if isinstance(node, ast.Name):
+        return _engine.Val(_engine.NUM, "param", node.id)
+    if isinstance(node, ast.UnaryOp):
+        if isinstance(node.op, ast.USub):
+            inner = _ast_to_poly_val(node.operand)
+            return None if inner is None else _engine.Val(_engine.NUM, "unary", "-", (inner,))
+        if isinstance(node.op, ast.UAdd):
+            return _ast_to_poly_val(node.operand)
+        return None
+    if isinstance(node, ast.BinOp):
+        left = _ast_to_poly_val(node.left)
+        right = _ast_to_poly_val(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Add):
+            return _engine.Val(_engine.NUM, "+", None, (left, right))
+        if isinstance(node.op, ast.Sub):
+            return _engine.Val(_engine.NUM, "-", None, (left, right))
+        if isinstance(node.op, ast.Mult):
+            return _engine.Val(_engine.NUM, "*", None, (left, right))
+        if isinstance(node.op, ast.LShift) and isinstance(node.right, ast.Constant) \
+                and type(node.right.value) is int and 0 <= node.right.value <= 16:
+            factor = _engine.lit(1 << node.right.value)
+            return _engine.Val(_engine.NUM, "*", None, (factor, left))
+        return None
+    return None
 
 
-def _expr_is_double(expr: Any, numeric_names: Sequence[str], bool_names: Sequence[str]) -> Optional[bool]:
-    """判断表达式是否对所有受支持输入都等于主数值输入的 2 倍。
+def _expr_is_double(expr: Any, numeric_names: Sequence[str], bool_names: Sequence[str],
+                    domain: str = "int") -> Optional[bool]:
+    """Prove (never sample) that a pure expression equals 2 * the numeric input.
 
-    返回 True / False / None（无法解析或缺少参数信息）。仅对白名单表达式求值；
-    对条件表达式同时枚举布尔取值，两个分支都等于两倍才为 True。
+    The proof calls the product canonical polynomial module with a shared atom
+    table and the entity's declared domain.  A finite sample grid is never used
+    to issue a universal claim (the finite-field polynomial counterexample is
+    excluded by exact certificate comparison).  Conditionals require both
+    branches to be exactly double; unsupported operators stay unproved (None).
     """
+    from . import engine as _engine
+    from .polynomial import compare_polynomials
     text = _norm_space(expr)
     if not text:
         return None
-    if "?" not in text and " if " not in text and "$" in text:
+    if domain not in ("int", "u32"):
         return None
-    node = _parse_expr(expr)
-    if node is None:
+    try:
+        tree = _parse_expr(text)
+    except Exception:
         return None
-    names = _expr_names(node)
-    bools = [n for n in bool_names if n in names]
-    nums = [n for n in numeric_names if n in names]
-    other = sorted(n for n in names if n not in bools and n not in nums)
-    if numeric_names:
-        if len(numeric_names) > 1 and len(nums) > 1:
-            # 双数值输入：若只依赖其中一个而忽略另一个，不称为“输入的两倍”
-            return False
-        if other:
-            # 表达式引用了不是数值/布尔参数的名字（如局部变量、$r1）→ 无法判定
+    if tree is None:
+        return None
+
+    def names_ok(node: ast.AST) -> Optional[Tuple[str, Set[str]]]:
+        names = _expr_names(node)
+        bools = {n for n in bool_names if n in names}
+        nums = [n for n in numeric_names if n in names]
+        other = names - bools - set(numeric_names) - set(bool_names)
+        if numeric_names:
+            if len(numeric_names) > 1 and len(nums) > 1:
+                return None
+            if other or not nums:
+                return None
+            return nums[0], names
+        if len(other) == 1 and not nums and not bools:
+            return next(iter(other)), names
+        return None
+
+    def prove(node: ast.AST) -> Optional[bool]:
+        if isinstance(node, ast.Expression):
+            return prove(node.body)
+        if isinstance(node, ast.IfExp):
+            a = prove(node.body)
+            b = prove(node.orelse)
+            if a is True and b is True:
+                return True
+            if a is False or b is False:
+                return False
             return None
-        if not nums:
-            return False
-    else:
-        # 没有参数信息：仅当表达式中恰好一个非布尔自由变量时，把它当作输入
-        if len(other) == 1 and not nums:
-            nums = other[:1]
-            other = []
-        elif not other and not nums:
-            return False
+        names = _expr_names(node)
+        bools = {n for n in bool_names if n in names}
+        nums = [n for n in numeric_names if n in names]
+        other = names - bools - set(numeric_names) - set(bool_names)
+        if numeric_names:
+            if len(numeric_names) > 1 and len(nums) > 1:
+                return False
+            if other or not nums:
+                return None
+            var = nums[0]
         else:
+            if len(other) == 1 and not nums and not bools:
+                var = next(iter(other))
+            else:
+                return None
+        val = _ast_to_poly_val(node)
+        if val is None:
             return None
-    if len(nums) != 1:
-        return False
-    var = nums[0]
-    # 枚举布尔变量（至多 4 个）
-    bool_assignments: List[Dict[str, Any]] = [{}]
-    for b in bools[:4]:
-        next_assignments: List[Dict[str, Any]] = []
-        for env in bool_assignments:
-            for val in (False, True):
-                e2 = dict(env)
-                e2[b] = val
-                next_assignments.append(e2)
-        bool_assignments = next_assignments
-    if len(bools) > 4:
-        return None
-    tested = 0
-    for value in DOUBLE_SAMPLES:
-        for base in bool_assignments:
-            env = dict(base)
-            env[var] = value
-            try:
-                got = _safe_eval_expr(node, env)
-            except Exception:
-                return False
-            if isinstance(got, bool) or not isinstance(got, (int, float)):
-                return False
-            if got != 2 * value:
-                # uint32 显式回绕写法（& 0xffffffff）在小样本下仍应相等
-                return False
-            tested += 1
-    if tested == 0:
-        return None
-    return True
+        target = _engine.Val(_engine.NUM, "*", None,
+                             (_engine.Val(_engine.NUM, "param", var), _engine.lit(2)))
+        out = compare_polynomials(val, target, domain, search_witness=False)
+        if out.status == "equal":
+            return True
+        if out.status == "different":
+            return False
+        # normal_forms_differ without a witness is not an equality proof; an
+        # explicit counterexample may exist but is not needed to refuse proof.
+        return False if out.reason in ("normal_forms_differ", "degree_limit", "terms_limit",
+                                       "product_limit", "coefficient_limit", "depth_limit") else None
 
-
-# ---------------------------------------------------------------------------
-# 标签（effective_labels）读取与回退
-# ---------------------------------------------------------------------------
-
+    return prove(tree)
 def _normalize_label(raw: Any, target_id: str) -> Dict[str, Any]:
     d = _as_dict(raw)
     aliases_raw = d.get("aliases")
@@ -1896,12 +1936,14 @@ class _Index:
                 zero_strength = "proved"
             # 双倍
             double_known = False
-            expr_double = _expr_is_double(expr_text, numeric_names, bool_names) if expr_text else None
+            expr_double = _expr_is_double(expr_text, numeric_names, bool_names,
+                                          _s(ent.get("domain")) or "int") if expr_text else None
             # 对 normal_return claim 的 value 也做表达式判定（result 缺失时）
             for ci in subj_claims:
                 if ci["predicate"] == "normal_return" and ci["value"]:
                     if "double" not in ci["classes"]:
-                        dv = _expr_is_double(ci["value"], numeric_names, bool_names)
+                        dv = _expr_is_double(ci["value"], numeric_names, bool_names,
+                                             _s(ent.get("domain")) or "int")
                         if dv is True:
                             ci["classes"].add("double")
             double_claims = [ci for ci in all_claims if "double" in ci["classes"]]
@@ -2732,7 +2774,7 @@ def _parse_entries(index: "_Index", cleaned: str, intent: str, target: Optional[
                     add(nm)
     if not entries and intent in ("returns_zero", "zero_return_external", "returns_double",
                                   "pure_candidates", "decrement_behavior", "conditional_calls",
-                                  "external_calls", "research", "structure"):
+                                  "external_calls", "no_external_calls", "research", "structure"):
         for nm in _known_names_in_order(index, cleaned):
             # 英文普通词与函数同名时（如 external callbacks、value/input 等）不当作入口限定
             if nm.casefold() in CALLERS_GENERIC_TARGETS:
@@ -2985,6 +3027,13 @@ def _build_plan(index: "_Index", query: str, filters: Any) -> Dict[str, Any]:
             params = {"categories": cat}
     # 行为：零返回 / 外部调用 / 两倍 / 条件调用 / 纯计算 / 扣减
     if not intent:
+        external_concept = "external" in concepts or any(k in low for k in ("外部", "回调", "callback", "side effect", "副作用"))
+        negative_external = bool(external_concept and (
+            re.search(r"(没有|无|不含|不包含|不调用|未调用|未发现|never|without|no)\s*(任何)?\s*(外部|回调|external|callback)", low)
+            or re.search(r"(no|without)\s+(external|callback|unbound)", low)))
+        if negative_external and any(k in low for k in ("哪些函数", "哪个函数", "哪些", "which function", "functions", "function")):
+            intent = "no_external_calls"
+    if not intent:
         zero_concept = "zero_return" in concepts
         external_concept = "external" in concepts or any(k in low for k in ("外部", "回调", "callback", "side effect", "副作用"))
         if zero_concept and external_concept:
@@ -3084,7 +3133,8 @@ def _explain_plan(index: "_Index", plan: Dict[str, Any]) -> str:
         "field_writes": "字段写入点检索", "field_reads": "字段读取点检索",
         "strict_decrease": "字段严格下降写回点检索", "returns_zero": "正常返回零的行为筛选",
         "zero_return_external": "正常返回零且仍可能调用外部函数的联合筛选",
-        "external_calls": "外部/回调调用筛选", "returns_double": "恒等于输入两倍的数值行为筛选",
+        "external_calls": "外部/回调调用筛选", "no_external_calls": "没有外部/回调调用的闭合筛选",
+        "returns_double": "恒等于输入两倍的数值行为筛选",
         "conditional_calls": "条件分支调用筛选", "pure_candidates": "纯计算候选筛选",
         "decrement_behavior": "下界扣减/严格下降行为筛选", "research": "未知与待研究缺口检索",
         "structure": "结构族与相似性检索", "build_difference": "跨构建/编译差异检索",
@@ -3658,6 +3708,7 @@ def _suggestions(plan: Dict[str, Any]) -> List[str]:
         "zero_return_external": ["谁调用 apply", "哪些函数恒等于输入的两倍？", "哪里会降低生命值", "哪些地方需要优先研究？"],
         "returns_zero": ["哪些函数正常返回零但仍会调用外部函数？", "哪些函数恒等于输入的两倍？", "哪里会降低生命值"],
         "external_calls": ["哪些函数正常返回零但仍会调用外部函数？", "哪些地方需要优先研究？", "谁调用 apply"],
+        "no_external_calls": ["哪些函数有外部调用", "哪些函数正常返回零但仍会调用外部函数？", "哪些函数返回输入的两倍"],
         "returns_double": ["经 apply 到 twice 的四个入口", "谁调用 apply", "哪些函数正常返回零但仍会调用外部函数？", "split_same 与 same_result 的编译差异"],
         "conditional_calls": ["哪些函数正常返回零但仍会调用外部函数？", "经 apply 到 twice 的四个入口", "哪些地方需要优先研究？"],
         "pure_candidates": ["哪些函数恒等于输入的两倍？", "哪些地方需要优先研究？", "谁调用 apply"],
@@ -6725,6 +6776,61 @@ def _run_zero(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[s
     return explain, note
 
 
+def _run_no_external(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
+    """Negative external-call query: only exhibit functions whose scope is closed
+    enough to establish no unbound external/callback call.
+
+    A function containing an unresolved/external call is never returned as a
+    positive 'no external call' answer; missing operations/unknown closure is
+    retained as a gap rather than treated as absence.
+    """
+    F = plan["F"]
+    funcs = _function_scope(index, F)
+    for ent in funcs:
+        eid = _s(ent.get("id"))
+        fact = index.facts.get(eid)
+        if fact is None or fact.get("has_external"):
+            continue
+        status = _s(ent.get("status") or "modeled").casefold()
+        tags = set(fact.get("tags") or [])
+        call_infos = fact.get("call_infos") or []
+        safe = (status == "modeled" and not ({"unknown", "proof_gap"} & tags)
+                and not fact.get("gap_claims") and not fact.get("conflict_claims")
+                and not any(ci.get("external") for ci in call_infos)
+                and all(str((ci.get("edges") or {}).get("closure") or "closed") in ("closed", "conditional")
+                        for ci in call_infos)
+                and not any("unknown" in _s(o.get("kind")) for o in fact.get("owner_ops") or []))
+        if not safe:
+            continue
+        st = "proved"
+        behavior = ("在已建模且闭合的范围内，未发现未绑定的外部/回调调用。"
+                    "该结论仅覆盖当前入口、声明域、正常返回及已登记操作；未分析区域仍需按覆盖缺口解释。")
+        ev: List[Dict[str, Any]] = []
+        ev.extend(_entity_evidence(index, ent, "%s 定义" % _s(ent.get("name"))))
+        ev = _merge_unique([], ev, key=_evidence_key)
+        result = _make_result(
+            rid="res:function:" + eid, kind="function", entity_id=eid, operation_id=None,
+            claim_id=None, title=_s(ent.get("name")) or eid, original_name=_s(ent.get("name")) or eid,
+            display_name=None, location=index.entity_location(ent), behavior=behavior,
+            strength=st, strength_label=STRENGTH_LABELS.get(st, st), evidence=ev, gaps=[],
+            tags=["no_external_call"], matched_by=["closed_external_boundary"],
+            reason="命中渠道：正常返回/调用边界闭合且无未绑定外部目标。",
+            highlight={"location": index.entity_location(ent).get("label") or ""},
+            entry=_s(ent.get("name")), result=_s(fact.get("expr")), condition=[], conditions=[],
+            claim_ids=[], external_targets=[], target_closure="closed")
+        entries = _dedup_keep([_s(ent.get("name")), eid])
+        meta = {"entries": entries, "languages": [x for x in [index.entity_scope(ent).get("language")] if x],
+                "paths": [p for p in [ent.get("path")] if p], "builds": _build_info_list(index, entities=[ent]),
+                "conditions": [], "condition_groups": [[]], "entity_kind": "function",
+                "entity_kinds": ["function"]}
+        resp.add("res:function:" + eid, result, tier="proved", directness=2.5, binding=1.0,
+                 complete=1.0, path_len=0.0, meta=meta)
+    n = resp.count_passing()
+    explain = "按已登记的闭合调用边界与行为标签筛选没有未绑定外部/回调调用的函数，命中 %d 个；存在未解外部调用或闭合缺口者不进入否定答案。" % n
+    note = "" if n else "当前筛选范围内没有可证明无外部调用的函数；未把未找到或未闭合当作不存在。"
+    return explain, note
+
+
 def _run_double(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
     F = plan["F"]
     funcs = _function_scope(index, F)
@@ -7914,11 +8020,8 @@ def _cached_index(snapshot: Any) -> "_Index":
             return entry[1]
     # Legacy snapshots stay readable, but old rule outputs are quarantined in
     # the read view before search can classify them as current proof.
-    try:
-        from .proof_policy import isolate_snapshot_for_current_use
-        view, _isolation = isolate_snapshot_for_current_use(snapshot)
-    except Exception:
-        view = snapshot
+    from .proof_policy import isolate_snapshot_for_current_use
+    view, _isolation = isolate_snapshot_for_current_use(snapshot)
     index = _Index(view)
     with _INDEX_CACHE_LOCK:
         _INDEX_CACHE[key] = (snapshot, index)
@@ -7995,6 +8098,8 @@ def search_snapshot(snapshot: Any, query: Any, limit: int = DEFAULT_LIMIT, filte
             explain, note = _run_field_query(index, plan, resp)
         elif intent in ("returns_zero", "zero_return_external", "external_calls"):
             explain, note = _run_zero(index, plan, resp)
+        elif intent == "no_external_calls":
+            explain, note = _run_no_external(index, plan, resp)
         elif intent == "returns_double":
             explain, note = _run_double(index, plan, resp)
         elif intent == "pure_candidates":
