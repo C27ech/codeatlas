@@ -1,0 +1,11 @@
+{
+  "status": "unavailable_due_to_historical_interface",
+  "reason": "audit-full/run.py --gate invokes historical audit-full/evidence/random_check.py which expects saving a partial preprocess snapshot as current; new store policy intentionally refuses that unsafe publication. Historical script was not modified; use the 114-row R1 audits and D-checkpoint control instead.",
+  "historical_baseline_previous_commit": {
+    "commit": "a6aaf44",
+    "legacy_gate_passed": 39,
+    "contracts": 110,
+    "note": "measured before R1 store safety change; not a current pass"
+  },
+  "error_tail": "Traceback (most recent call last):\n  File \"/Users/czt/Documents/ChatGPT/代码可读性改良/audit-full/evidence/random_check.py\", line 39, in <module>\n    file.write_text('def f(x:int)->int: return x+x\\n');s=build_snapshot(root,prep_batch_limit=1);db=Store(t/'t.db',root);db.save_snapshot(s);out['partial']=[s['status'],s['preprocess']['manifest']['publish_state'],db.current_snapshot_id()==s['id']]\n  File \"/Users/czt/Documents/ChatGPT/代码可读性改良/codeatlas/store.py\", line 185, in save_snapshot\n    raise ValueError(\"partial preprocessing checkpoint cannot be published as current; resume to completion first\")\nValueError: partial preprocessing checkpoint cannot be published as current; resume to completion first\n"
+}

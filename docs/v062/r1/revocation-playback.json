@@ -1,0 +1,462 @@
+{
+  "schema": "r1-revocation-playback-1",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "targets": {
+    "scale_factor": "as:fn:calc.py:scale:return_scale:math_int:2",
+    "preview_factor": "as:fn:calc.py:preview:return_scale:math_int:2",
+    "preview_call": "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1",
+    "scale_definition_root": "root:fn:calc.py:scale:definition:6db6dab4e278:1-2",
+    "preview_call_scan_root": "root:fn:calc.py:preview:call_scan:fn:calc.py:scale:ed583b359f8f"
+  },
+  "input_k0_after_playback_unchanged": true,
+  "steps": [
+    {
+      "step": 1,
+      "action": "K0 settled; shared scale root and independent call event root active",
+      "snapshot_id": "K0",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "scale_factor": "proved",
+      "preview_factor": "proved",
+      "preview_normal": "proved",
+      "preview_call": "proved",
+      "publish_factor": "proved",
+      "claims": {
+        "preview": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "publish": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "scale": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "publish": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "scale": [
+          "returns_double",
+          "pure_candidate"
+        ]
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "input_unchanged": true
+    },
+    {
+      "step": 2,
+      "action": "re-settle without revocation: decisions unchanged",
+      "snapshot_id": "K0",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "scale_factor": "proved",
+      "preview_factor": "proved",
+      "preview_normal": "proved",
+      "preview_call": "proved",
+      "publish_factor": "proved",
+      "claims": {
+        "preview": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "publish": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "scale": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "publish": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "scale": [
+          "returns_double",
+          "pure_candidate"
+        ]
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "input_unchanged": true
+    },
+    {
+      "step": 3,
+      "action": "revoke shared scale definition root: P/Q/J lose support, C keeps its own call evidence",
+      "snapshot_id": "K0:rev:454a2ddf",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "unknown",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "unknown",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "unknown",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "unknown",
+        "as:fn:calc.py:scale:normal_return:math_int": "unknown",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "unknown"
+      },
+      "scale_factor": "unknown",
+      "preview_factor": "unknown",
+      "preview_normal": "unknown",
+      "preview_call": "proved",
+      "publish_factor": "unknown",
+      "claims": {
+        "preview": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        },
+        "publish": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        },
+        "scale": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls"
+        ],
+        "publish": [
+          "has_calls"
+        ],
+        "scale": []
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "quarantined"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "unknown"
+        ],
+        [
+          "preview",
+          "unknown"
+        ],
+        [
+          "publish",
+          "unknown"
+        ]
+      ],
+      "input_unchanged": true
+    },
+    {
+      "step": 4,
+      "action": "additionally revoke preview call-scan root: C becomes unknown as well",
+      "snapshot_id": "K0:rev:454a2ddf:rev:c124a7c0",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "unknown",
+        "as:fn:calc.py:preview:normal_return:math_int": "unknown",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "unknown",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "unknown",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "unknown",
+        "as:fn:calc.py:scale:normal_return:math_int": "unknown",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "unknown"
+      },
+      "scale_factor": "unknown",
+      "preview_factor": "unknown",
+      "preview_normal": "unknown",
+      "preview_call": "unknown",
+      "publish_factor": "unknown",
+      "claims": {
+        "preview": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        },
+        "publish": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        },
+        "scale": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "unknown",
+          "coverage": "unproved"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls"
+        ],
+        "publish": [
+          "has_calls"
+        ],
+        "scale": []
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "quarantined"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "unknown"
+        ],
+        [
+          "preview",
+          "unknown"
+        ],
+        [
+          "publish",
+          "unknown"
+        ]
+      ],
+      "input_unchanged": true
+    },
+    {
+      "step": 5,
+      "action": "re-settle from immutable projection base with empty revocation set: all proved again",
+      "snapshot_id": "K0:rev:466a7c9e",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "proved",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "scale_factor": "proved",
+      "preview_factor": "proved",
+      "preview_normal": "proved",
+      "preview_call": "proved",
+      "publish_factor": "proved",
+      "claims": {
+        "preview": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "publish": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "scale": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "publish": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "scale": [
+          "returns_double",
+          "pure_candidate"
+        ]
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "proved"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "input_unchanged": true
+    },
+    {
+      "step": 6,
+      "action": "add a concrete counterexample group for preview factor: Q conflicts, preview claim/tags/family quarantined; P/J/C remain",
+      "snapshot_id": "K0:ev:7e0ec672",
+      "decisions": {
+        "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:preview:normal_return:math_int": "unknown",
+        "as:fn:calc.py:preview:return_scale:math_int:2": "conflict",
+        "as:fn:calc.py:publish:call_count:fn:calc.py:scale:1": "proved",
+        "as:fn:calc.py:publish:normal_return:math_int": "proved",
+        "as:fn:calc.py:publish:return_scale:math_int:2": "proved",
+        "as:fn:calc.py:scale:normal_return:math_int": "proved",
+        "as:fn:calc.py:scale:return_scale:math_int:2": "proved"
+      },
+      "scale_factor": "proved",
+      "preview_factor": "conflict",
+      "preview_normal": "unknown",
+      "preview_call": "proved",
+      "publish_factor": "proved",
+      "claims": {
+        "preview": {
+          "strength": "unknown",
+          "lifecycle": "quarantined",
+          "proof_decision": "conflict",
+          "coverage": "unproved"
+        },
+        "publish": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        },
+        "scale": {
+          "strength": "proved",
+          "lifecycle": "active",
+          "proof_decision": "proved",
+          "coverage": "closed"
+        }
+      },
+      "tags": {
+        "preview": [
+          "has_calls"
+        ],
+        "publish": [
+          "has_calls",
+          "returns_double",
+          "pure_candidate"
+        ],
+        "scale": [
+          "returns_double",
+          "pure_candidate"
+        ]
+      },
+      "families": [
+        [
+          "family:value:int:d5a5f318",
+          "quarantined"
+        ]
+      ],
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ],
+        [
+          "preview",
+          "unknown"
+        ]
+      ],
+      "input_unchanged": true
+    }
+  ],
+  "incremental_matches_fresh_closure": true
+}

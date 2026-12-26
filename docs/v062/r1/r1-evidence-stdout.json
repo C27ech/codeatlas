@@ -1,0 +1,122 @@
+{
+  "status": "observed",
+  "cases": {
+    "K0": {
+      "proof_graph_digest": "0385e4c9e06a36c017c6feaec307161fd89e97e11ea92a213d594f54db72777e",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ]
+    },
+    "K1": {
+      "proof_graph_digest": "bbb2f801fc6fc8f770f1038e7509af5bc07d32bb62d8719edd8356e9e9263ea5",
+      "search_double": []
+    },
+    "K2": {
+      "proof_graph_digest": "4f36991b4b91740bb65e40f6e8a77a9c0dc1176f955a72047e9cc9cd0ed68f7a",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ]
+    },
+    "K3": {
+      "proof_graph_digest": "7fa046ec0b7f178efe198d56114f3f6871259ecb7835d4dc1d8d32f399588026",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ]
+    },
+    "K4": {
+      "proof_graph_digest": "8b9236afcf6f3da08bab2c4e821367503cc0b4134bf34fc8ee207f62cf59f4d8",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ]
+    }
+  },
+  "playback_steps": [
+    [
+      1,
+      "K0 settled; shared scale root and independent call event root active",
+      "proved",
+      "proved",
+      "proved",
+      "proved",
+      "proved"
+    ],
+    [
+      2,
+      "re-settle without revocation: decisions unchanged",
+      "proved",
+      "proved",
+      "proved",
+      "proved",
+      "proved"
+    ],
+    [
+      3,
+      "revoke shared scale definition root: P/Q/J lose support, C keeps its own call evidence",
+      "unknown",
+      "unknown",
+      "unknown",
+      "proved",
+      "unknown"
+    ],
+    [
+      4,
+      "additionally revoke preview call-scan root: C becomes unknown as well",
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown"
+    ],
+    [
+      5,
+      "re-settle from immutable projection base with empty revocation set: all proved again",
+      "proved",
+      "proved",
+      "proved",
+      "proved",
+      "proved"
+    ],
+    [
+      6,
+      "add a concrete counterexample group for preview factor: Q conflicts, preview claim/tags/family quarantined; P/J/C remain",
+      "proved",
+      "conflict",
+      "unknown",
+      "proved",
+      "proved"
+    ]
+  ],
+  "incremental_matches_fresh_closure": true
+}

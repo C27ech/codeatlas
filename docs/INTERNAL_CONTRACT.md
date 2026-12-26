@@ -552,3 +552,11 @@ class OpenAICompatibleProvider(Provider)
 | QA / 验收 | qa agent | `tests/test_acceptance.py`, `tests/test_e2e.py`, `scripts/verify_all.sh` |
 
 并行期间不要修改他人作用域；需要接口变动先通知 lead。所有模块遵守 Python 3.9+ 语法（系统 `python3` 为 3.9.6）与标准库优先；汇编模块只用标准库；补义模块只用标准库 + `urllib.request`。
+
+
+## 4. v0.6.2 R1 增补契约（2026-12-26，代码 `0f3a582`）
+
+- `proof_dependency.settle_dependency_graph(claims, active_roots, groups)`：每组含 `id,target,direction(+|-),roots,premises`；先候选正向闭包（前提须 proved），冲突为同断言正反均有候选；冲突断言及其组阻断后清空重算，仅将禁用本组目标后仍可导出全部前提的组收入 `finite_groups`；返回 `decisions/finite_groups/conflict_groups` 等。`settle_support_groups(groups, corrupted_or_removed, expired_rules, current_rules)` 为根/前提统一结算；`observe_dependency_rows` 只读输入行。
+- `proof_types.validate_assertion(record, registry=None)`：`registry=None` 不再默认样例表，直接不可授予；`default_reference_registry()` 只用于样例/验收显式传入；形状/引用/语义分层与 scope/entry/context/guard/assumption/profile、对象属主、槽、闭合、见证、前提闭包均由语义层判定。
+- `proof_finalize`：`finalize_proof(snapshot)` 在 `run_preprocess` 之前写入 `proof_graph`（schema `proof-graph-1`）、`proof_summary`、`proof_binding`（含 `proof_graph_digest`）并投影；`settle_snapshot_proof(snapshot, revoked_roots, revoked_groups, extra_groups, replace)` 只读重结算；`revoke_snapshot_proof`/`add_proof_group` 生成新快照 ID/唯一 seq、刷新 preprocess 内的快照标识与证明绑定、保留旧版本；`proof_view(snapshot, subject_id|assertion_id|group_id)` 返回夹带有限链的子图；`verify_reverse_indexes(graph)` 必须为空。`proof_policy.legacy_state` 仅对“当前版本+匹配 proof_binding+摘要”判当前；版本不符/未来/缺失（完整制品）/仅改顶层/旧 `.13`/自报标记一律投影；旧投影幂等，自报 claim 不豁免；`Store.save_snapshot` 拒绝 partial 预处理或输入分批中间态成为 current。
+- `scripts/v062_acceptance.py --out ... [--bundle --audit --audit-full --dependency-dir]`：外部锚点+一次读取；独立重放 `poly-terms-1` 全部左/右/差项与见证；调真实 `proof_dependency` 内核并由独立 `核对图结果.py` 判 576 行；任何输入异常 `invalid_run` 2，范围通过 0、有效行为失败 1。旧独立脚本/参考表不改。

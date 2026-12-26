@@ -1,0 +1,321 @@
+{
+  "schema": "r1-first-repair-summary-1",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "code_commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+  "start_commit": "a6aaf44",
+  "previous_code_commit": "0b7dd24",
+  "review_114": {
+    "total": 114,
+    "baseline_already_matching": 39,
+    "previously_unsatisfied": 75,
+    "now_passed": 114,
+    "actions": {
+      "保持通过（既有正控/符合项）": 39,
+      "已修复（独立判卷/证书重放/入口异常）": 17,
+      "已修复（完整命题契约/统一支持组结算）": 25,
+      "已修复（否定约束独立判定，不再返回被否定目标）": 4,
+      "已隔离/短期拦截（M3 完整数值与布尔语义后置）": 3,
+      "已修复（精确规范形证等；有限采样不再签发全称）": 1,
+      "已隔离（旧规则只读投影/版本与证明绑定/幂等风险清单）": 8,
+      "已修复/加固（消费端资格或检索边界）": 1,
+      "已修复（投影异常 fail-closed，禁止回退原始 proved）": 1,
+      "已隔离（半成品/续批检查点不得切 current）": 1,
+      "已隔离（错误模型断言不发布；完整证明合同后置）": 4,
+      "已修复/加固": 10
+    }
+  },
+  "proof_graph_576": {
+    "rows": 576,
+    "status": "match",
+    "counts": {
+      "M": {
+        "pass": 64
+      },
+      "L": {
+        "pass": 512
+      }
+    },
+    "observed_sha256": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c",
+    "identical_bytes_to_reference": true
+  },
+  "original_429_tests": {
+    "passed": 429,
+    "total": 429,
+    "note": "same test IDs preserved; 3 fixtures explicitly migrated to explicit registry/fail-closed legacy policy"
+  },
+  "new_tests": {
+    "file": "tests/test_r1_proof.py",
+    "count": 5,
+    "passed": 5
+  },
+  "total_tests": {
+    "passed": 434,
+    "total": 434
+  },
+  "identity_review": {
+    "baseline": 21,
+    "after_first_batch": 48,
+    "after_r1": 49,
+    "total": 59,
+    "remaining_failed": [
+      "C-if",
+      "V-normal-return",
+      "V-alias-tags",
+      "V-alias-signature",
+      "V-references",
+      "V-slot-map",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice"
+    ],
+    "newly_fixed_this_round": [
+      "L-finite"
+    ]
+  },
+  "reference_recheck": {
+    "deviations_before": 561,
+    "after_first_batch": 441,
+    "after_r1": 441,
+    "groups": {
+      "algebra.int": {
+        "match": 3160
+      },
+      "algebra.u32": {
+        "match": 3160
+      },
+      "guards.compatible": {
+        "match": 441,
+        "false_negative": 84,
+        "false_positive": 204
+      },
+      "machine.x86_64": {
+        "match": 442,
+        "wrong": 48
+      },
+      "machine.arm64": {
+        "match": 435,
+        "wrong": 60,
+        "unresolved": 45
+      },
+      "bytes.model": {
+        "match": 13824
+      }
+    }
+  },
+  "legacy_gate_historical": {
+    "a6aaf44_previous_measured": 39,
+    "contracts": 110,
+    "current_old_script": "unavailable_due_to_historical_random_check_partial_publish_expectation (old audit left unmodified)"
+  },
+  "acceptance_r1": {
+    "status": "pass",
+    "commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+    "dependency_graph": {
+      "status": "pass",
+      "rows": 576,
+      "models": {
+        "M": {
+          "pass": 64
+        },
+        "L": {
+          "pass": 512
+        }
+      },
+      "input_sha256": "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707",
+      "observed_sha256": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c",
+      "checker_exit": 0,
+      "checker_status": "match",
+      "identical_bytes_to_reference": true,
+      "kernel": "codeatlas.proof_dependency.settle_dependency_graph",
+      "checker": "工程框架/v0.6.2-首批补修与证明依赖图/核对图结果.py"
+    },
+    "algebra": "pass",
+    "assertion_samples": "pass",
+    "gate_probes": 12,
+    "legacy_isolation": "pass",
+    "core59": "not_run"
+  },
+  "real_chain": {
+    "K0": {
+      "graph_digest": "0385e4c9e06a36c017c6feaec307161fd89e97e11ea92a213d594f54db72777e",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "preview",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "settlement_counts": {
+        "proved": 8
+      }
+    },
+    "K1": {
+      "graph_digest": "bbb2f801fc6fc8f770f1038e7509af5bc07d32bb62d8719edd8356e9e9263ea5",
+      "search_double": [],
+      "settlement_counts": {
+        "proved": 8
+      }
+    },
+    "K2": {
+      "graph_digest": "4f36991b4b91740bb65e40f6e8a77a9c0dc1176f955a72047e9cc9cd0ed68f7a",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "settlement_counts": {
+        "proved": 7,
+        "refuted": 1
+      }
+    },
+    "K3": {
+      "graph_digest": "7fa046ec0b7f178efe198d56114f3f6871259ecb7835d4dc1d8d32f399588026",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "settlement_counts": {
+        "proved": 8
+      }
+    },
+    "K4": {
+      "graph_digest": "8b9236afcf6f3da08bab2c4e821367503cc0b4134bf34fc8ee207f62cf59f4d8",
+      "search_double": [
+        [
+          "scale",
+          "proved"
+        ],
+        [
+          "publish",
+          "proved"
+        ]
+      ],
+      "settlement_counts": {
+        "proved": 7
+      }
+    }
+  },
+  "revocation_playback": {
+    "steps": 6,
+    "incremental_matches_fresh_closure": true,
+    "input_k0_after_playback_unchanged": true,
+    "step_summary": [
+      [
+        1,
+        "K0 settled; shared scale root and independent call event root active",
+        "proved",
+        "proved",
+        "proved",
+        "proved",
+        "proved"
+      ],
+      [
+        2,
+        "re-settle without revocation: decisions unchanged",
+        "proved",
+        "proved",
+        "proved",
+        "proved",
+        "proved"
+      ],
+      [
+        3,
+        "revoke shared scale definition root: P/Q/J lose support, C keeps its own call evidence",
+        "unknown",
+        "unknown",
+        "unknown",
+        "proved",
+        "unknown"
+      ],
+      [
+        4,
+        "additionally revoke preview call-scan root: C becomes unknown as well",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown"
+      ],
+      [
+        5,
+        "re-settle from immutable projection base with empty revocation set: all proved again",
+        "proved",
+        "proved",
+        "proved",
+        "proved",
+        "proved"
+      ],
+      [
+        6,
+        "add a concrete counterexample group for preview factor: Q conflicts, preview claim/tags/family quarantined; P/J/C remain",
+        "proved",
+        "conflict",
+        "unknown",
+        "proved",
+        "proved"
+      ]
+    ]
+  },
+  "remaining": {
+    "math_reference_deviations": 441,
+    "guards_compatible": {
+      "match": 441,
+      "false_positive": 204,
+      "false_negative": 84
+    },
+    "machine": {
+      "x86_64_wrong": 48,
+      "arm64_wrong": 60,
+      "arm64_unresolved": 45
+    },
+    "identity_failed": [
+      "C-if",
+      "V-normal-return",
+      "V-alias-tags",
+      "V-alias-signature",
+      "V-references",
+      "V-slot-map",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice"
+    ],
+    "core59": "not_run",
+    "guards_entails_729": "not_run (CA62-08 not started)",
+    "other_math_tables": [
+      "aliases",
+      "temporal",
+      "machine",
+      "guards",
+      "bytes",
+      "graph"
+    ],
+    "real_models": false,
+    "external_large_samples": false,
+    "browser_webkit_recheck": "pending after docs commit"
+  },
+  "compatibility_mapping": {
+    "old_partial_checkpoint_expectation": "audit-full/evidence/random_check.py expects saving partial preprocess as current; replaced by fail-closed Store.save_snapshot plus validator D-checkpoint and tests/test_v062_first_batch.py; old audit not modified",
+    "old_default_registry_call": "validate_assertion now requires explicit registry; test_v062_first_batch migrated to pass default_reference_registry explicitly and A-no-explicit-registry proves omission fails"
+  }
+}

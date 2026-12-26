@@ -311,3 +311,11 @@ tests/                   自动化与集成测试
 - **为什么强保留 open/unknown，而不是“尽力猜”**：保证所有结论可追溯到范围；未知影响搜索召回与排序（置后、列缺口），但不阻断已证部分。`limit`/节点上限截断明确显示；路径/函数展开预算触发 unknown，不静默裁剪。
 - **为什么模型不能直接写 facts**：模型只产出候选批注与待核实断言；数值/调用/下降等断言回到分析器核验。`ScriptedProvider` 只验证编排和校验，不是“模型准确性”证据。
 - **为什么搜索结果不是单分数**：先按资格与证据强度分桶，再做可解释排序；相似度仅用于候选召回与探索，不跨证据层级。
+
+
+## 12. v0.6.2 R1 首批补验与证明依赖（代码 `0f3a582`）
+
+- **统一内核**：`proof_dependency.py` 提供正向闭包、冲突固定阻断、独立可导出性筛选 `settle_dependency_graph` 与 `settle_support_groups`；`proof_types.resolve_independent_roots`、`proof_policy.resolve_support_groups` 均委托同一实现；576 行依赖输入由该内核 576/576 match（观测字节与独立参考一致 `6c9c1afa…`）。
+- **代码侧**：`proof_types.validate_assertion` 必须显式登记表，按形状/引用/语义三层检查主体、槽映射、闭合、前提、见证与冲突；`proof_finalize.py` 在 P11 前从真实源码生成根/断言/支持组/前提/证书（`return.direct_poly`、`return.compose_call`、`call.count_exact`），结算并投影 claims/tags/families/relations；`proof_binding` 绑定输入与分析规则；`revoke_snapshot_proof`/`add_proof_group` 以不可变基线重算并产出可保存新快照。
+- **消费端**：inspect `support` 返回 `proof_dependency/support_groups/proof_roots/proof_chain`；`/api/proof` 与 `AppState.proof` 只读返回有限子图；搜索/结构族读投影；冲突/撤销后不再给 proved；旧库 fail-closed 投影、半成品不可切 current、投影异常不回落 raw。
+- **范围与残余**：真实 K0–K4 链已贯通；参考 441 偏差（guards/machine）、identity 余 10 项、`core59`/六表/CA62-08 之后仍未运行，不声明 v0.6.2 放行。详见 [R1 报告](v062/R1_FIRST_REPAIR_DELIVERY.md)。

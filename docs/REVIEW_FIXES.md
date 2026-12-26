@@ -205,3 +205,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 ## 17. v0.6.2 首批 CA62-00–07（M1 / M6a / M10a / M0）
 
 按 `工程框架/v0.6.2/` 开工单与第 19/20/25/26 章完成首批，分析版本 `ca-2026.12.14`。独立验收：`scripts/v062_acceptance.py` 输出 `pass`（algebra 6320/6320、500×2 变形 0 误证/0 漏证、19/19 断言 shape+资格、12/12 gate probes、旧库隔离通过；其余六表与 core59 显式 `not_run`）。旧参考适配器偏差 561→441，algebra 各 3160/3160；identity 复审 21→48/59（余 11 留 M3/M4/M6b/M7）；旧 gate 33→39/110 仍红；原 417 项与新增 12 项共 429/429 通过；旧 context/preprocess/alias/byte-origin/storage/temporal/vg-1/ownership 独立审计全部保持。详细前后差异、规则卡、资源预算与残余见 [V062_CA62_00_07_DELIVERY.md](V062_CA62_00_07_DELIVERY.md) 与 [v062/CA62_M1_RULES.md](v062/CA62_M1_RULES.md)。不宣称 v0.6.2 正式放行。
+
+
+## 18. v0.6.2 R1 首批补验（a6aaf44 → 0f3a582）
+
+按 `工程框架/v0.6.2-首批补修与证明依赖图` 第 27/28 章与 `docs/review/first-a6aaf44`：114 项独立复审当前全通过（39 保持、59 修复/加固、16 隔离/短期拦截，逐项见 `docs/v062/r1/逐项复审-修复后.csv`）；576 行证明依赖图经真实内核 576/576 match；自动化 429+5=434/434；identity 48→49/59（L-finite 修复，余 10）；参考 441 偏差保持不变（guards/machine）。新增 `proof_dependency.py`、`proof_finalize.py`、`scripts/v062_proof_graph.py`、`scripts/r1_proof_evidence.py`、`tests/test_r1_proof.py`；`scripts/v062_acceptance.py` 使用外部锚点/独立证书重放/依赖内核+独立 checker。真实 K0–K4 链、六步撤销回放、冲突隔离与 HTTP/SQLite/查询/检索消费已交付；详情、残余（旧 gate 历史脚本接口冲突、CA62-08 未开始、core59 等 not_run）见 [R1_FIRST_REPAIR_DELIVERY.md](v062/R1_FIRST_REPAIR_DELIVERY.md)。

@@ -1,0 +1,20 @@
+{
+  "schema": "r1-commit-metadata-1",
+  "code_commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+  "parent_commit": "a6aaf449c504116b05f609670d51b0dd06605857",
+  "code_tree_sha": "4721ea7a2f6cb93e2f0af001974f7d4a0caffc0b",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "reference_inputs": {
+    "冻结清单.json": "5133c7b8a7fbe1b65084af3bf9f88a120d1854b084ebaa2bba453c3bd0157066",
+    "核心案例.csv": "bcec019c2a45fe0eba9f3e34a49c57c83ee210909bf665869e04d05597a5bcc1",
+    "断言样例.json": "69cc3f4f7cb084cdd721da1a9aacaede3db7396cfd5416b295184f30eccb699b",
+    "断言.schema.json": "6351d43dfd29cbe5a90801f377c6648fe739b4f42a9bf5f08ab829a659445491",
+    "验算表/algebra.jsonl": "ff76f5d72ed5880199c22b7617a3abf2daa80cdca51b90b3c2779baff25a7a20",
+    "证明依赖图输入.jsonl": "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707"
+  },
+  "scope": "R1 first repair (28 ch. steps 1-5): 114-row review closure, 576-row dependency kernel verification, proof finalize/revocation/conflict and K0-K4 real chain; CA62-08+ not started",
+  "independent_material_policy": "工程框架/**, docs/review/**, audit-full/**, historical zips/root audit reports remain unmodified and are not part of the product commit.",
+  "worktree_note": "At capture time README.md, pyproject.toml description and docs/TECHNICAL_REFERENCE.md were changed separately by another editor and were not included in the R1 code commit; independent bundles remain untracked.",
+  "final_code_test": "434/434 OK at 0f3a582 (docs/v062/r1/tests-434.log)"
+}

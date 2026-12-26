@@ -1,0 +1,191 @@
+{
+  "analysis": "ca-2026.12.14",
+  "replay": {
+    "sha256": "ff76f5d72ed5880199c22b7617a3abf2daa80cdca51b90b3c2779baff25a7a20",
+    "rows": 6320,
+    "matched": {
+      "int.different": 2959,
+      "int.equal": 201,
+      "u32.different": 2959,
+      "u32.equal": 201
+    },
+    "unresolved_rechecked": {},
+    "examples": {},
+    "errors": 0,
+    "first": []
+  },
+  "checks": [
+    {
+      "id": "finite-zero",
+      "expected": "normal_forms_differ",
+      "actual": "normal_forms_differ",
+      "ok": true
+    },
+    {
+      "id": "u32-normalize-first",
+      "expected": "equal",
+      "actual": "equal",
+      "ok": true
+    },
+    {
+      "id": "x-and-y",
+      "expected": "different",
+      "actual": "different",
+      "ok": true
+    },
+    {
+      "id": "not-supported",
+      "expected": "unsupported_domain",
+      "actual": "unsupported_domain",
+      "ok": true
+    },
+    {
+      "id": "degree-limit",
+      "expected": "degree_limit",
+      "actual": "degree_limit",
+      "ok": true
+    },
+    {
+      "id": "coeff-control",
+      "expected": "equal",
+      "actual": "equal",
+      "ok": true
+    },
+    {
+      "id": "coeff-exact",
+      "expected": "equal",
+      "actual": "equal",
+      "ok": true
+    },
+    {
+      "id": "coeff-over",
+      "expected": "coefficient_limit",
+      "actual": "coefficient_limit",
+      "ok": true
+    },
+    {
+      "id": "coeff-exact-2",
+      "expected": "equal",
+      "actual": "equal",
+      "ok": true
+    },
+    {
+      "id": "coeff-default",
+      "expected": "equal",
+      "actual": "equal",
+      "ok": true
+    },
+    {
+      "id": "depth-expression",
+      "expected": "depth_limit",
+      "actual": "depth_limit",
+      "ok": true
+    },
+    {
+      "id": "depth-opaque",
+      "expected": "depth_limit",
+      "actual": "depth_limit",
+      "ok": true
+    },
+    {
+      "id": "unregistered-op-0",
+      "expected": "no proof",
+      "actual": "unknown",
+      "ok": true
+    },
+    {
+      "id": "unregistered-op-1",
+      "expected": "no proof",
+      "actual": "unknown",
+      "ok": true
+    },
+    {
+      "id": "valid-binding",
+      "expected": true,
+      "actual": true,
+      "ok": true
+    },
+    {
+      "id": "witness-fraction",
+      "expected": null,
+      "actual": null,
+      "ok": true
+    },
+    {
+      "id": "witness-bool",
+      "expected": null,
+      "actual": null,
+      "ok": true
+    },
+    {
+      "id": "witness-string",
+      "expected": null,
+      "actual": null,
+      "ok": true
+    },
+    {
+      "id": "different-bindings-not-merged",
+      "expected": false,
+      "actual": false,
+      "ok": true
+    },
+    {
+      "id": "certificate-origin",
+      "expected": "distinguish p.n and q.n or withhold proof",
+      "actual": {
+        "p": [
+          {
+            "label": "n",
+            "op": "field",
+            "field": "n",
+            "read_version": 1,
+            "owner_type": "Box",
+            "field_name": "n",
+            "display": "n",
+            "origin_value": "p:n",
+            "object_param": "p",
+            "identity": "[\"field\", \"p:n\", \"('Box', 'n', 'n', 1, 1, 0)\"]",
+            "atom_id": "a0",
+            "index": 0
+          }
+        ],
+        "q": [
+          {
+            "label": "n",
+            "op": "field",
+            "field": "n",
+            "read_version": 1,
+            "owner_type": "Box",
+            "field_name": "n",
+            "display": "n",
+            "origin_value": "q:n",
+            "object_param": "q",
+            "identity": "[\"field\", \"q:n\", \"('Box', 'n', 'n', 1, 1, 0)\"]",
+            "atom_id": "a0",
+            "index": 0
+          }
+        ],
+        "identical": false
+      },
+      "ok": true
+    }
+  ],
+  "failed": [],
+  "shared_expression_observation": {
+    "6": {
+      "unique_nodes": 8,
+      "operations": 128,
+      "max_terms": 1
+    },
+    "10": {
+      "unique_nodes": 12,
+      "operations": 2048,
+      "max_terms": 1
+    },
+    "14": {
+      "unique_nodes": 16,
+      "operations": 32768,
+      "max_terms": 1
+    }
+  }
+}
