@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from . import ANALYSIS_VERSION
+
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -170,6 +172,14 @@ class Store:
 
     # ---------------- snapshots ----------------
     def save_snapshot(self, raw: Dict[str, Any], *, set_current: bool = True) -> None:
+        # Validate the candidate proof/binding and derived projections before
+        # any transaction or current-pointer move.  Historical snapshots stay
+        # readable through the legacy projection; current-version material
+        # must recompute cleanly from its source/operations.
+        from .proof_finalize import proof_snapshot_validation_errors
+        proof_errors = proof_snapshot_validation_errors(raw, deep=True)
+        if proof_errors:
+            raise ValueError("proof validation failed: " + "; ".join(proof_errors[:8]))
         # Validate preprocess evidence endpoints before any transaction/pointer move.
         # Snapshots without preprocess (old format) remain readable; broken new
         # preprocess blocks are rejected while the previous publication stays live.
@@ -199,11 +209,28 @@ class Store:
             conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (now_iso(), self.project_id))
 
     def activate_snapshot(self, snapshot_id: str) -> bool:
+        """Validate the target inside the activation transaction, then switch.
+
+        Invalid candidates raise ValueError and the current pointer/old rows
+        remain untouched; a corrupt stored candidate cannot be reactivated.
+        """
+        from .proof_finalize import proof_snapshot_validation_errors
+        from .preprocess import validate_preprocess
         with self.tx() as conn:
-            row = conn.execute("SELECT id FROM snapshots WHERE id=? AND project_id=?",
+            row = conn.execute("SELECT raw_json FROM snapshots WHERE id=? AND project_id=?",
                                (snapshot_id, self.project_id)).fetchone()
             if row is None:
                 return False
+            try:
+                raw = json.loads(row["raw_json"])
+            except Exception as exc:
+                raise ValueError("stored snapshot JSON unreadable: %s" % type(exc).__name__)
+            proof_errors = proof_snapshot_validation_errors(raw, deep=True)
+            if proof_errors:
+                raise ValueError("cannot activate invalid proof snapshot: " + "; ".join(proof_errors[:8]))
+            prep_errors = validate_preprocess(raw)
+            if prep_errors:
+                raise ValueError("cannot activate invalid preprocess snapshot: " + "; ".join(prep_errors[:8]))
             conn.execute("UPDATE project_state SET current_snapshot_id=?, updated_at=? WHERE project_id=?",
                          (snapshot_id, now_iso(), self.project_id))
             return True
@@ -224,7 +251,17 @@ class Store:
                                (snapshot_id, self.project_id)).fetchone()
             if row is None:
                 return None
-            return json.loads(row["raw_json"])
+            raw = json.loads(row["raw_json"])
+            if isinstance(raw, dict) and str(raw.get("analysis_version") or "") == ANALYSIS_VERSION:
+                from .proof_finalize import proof_snapshot_validation_errors
+                try:
+                    qerrs = proof_snapshot_validation_errors(raw, deep=False)
+                except Exception as exc:
+                    qerrs = ["quick_validation_exception:" + type(exc).__name__]
+                if qerrs:
+                    raw = dict(raw)
+                    raw["proof_validation_errors"] = qerrs[:12]
+            return raw
 
     def get_snapshot_row(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
         with self.read() as conn:

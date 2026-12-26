@@ -367,14 +367,16 @@ class LegacyIsolationTests(unittest.TestCase):
         self.assertEqual(ent["status"], "legacy_unverified")
         self.assertEqual(view["structure"]["families"][0]["confidence"], "quarantined")
         self.assertEqual(view["relations"][0]["certainty"], "quarantined")
-        # Current snapshots are never projected.
+        # A current-version snapshot with no proof graph/binding is fail-closed
+        # under the R1 supplement: it is not accepted as current evidence.
         current = {"id": "snap_cur", "analysis_version": ANALYSIS_VERSION,
                    "source_hash": "sha-current", "proof_binding": {
                        "schema": "proof-binding-1", "analysis_version": ANALYSIS_VERSION,
                        "snapshot_id": "snap_cur", "input_digest": "sha-current"},
                    "claims": [{"id": "c", "strength": "proved"}], "entities": []}
         same, st = isolate_snapshot_for_current_use(current)
-        self.assertIs(same, current); self.assertFalse(st["applies"])
+        self.assertIsNot(same, current); self.assertTrue(st["applies"])
+        self.assertEqual(same["claims"][0]["strength"], "unknown")
         # A per-claim self mark inside a stale snapshot cannot re-enable proof;
         # current eligibility needs the whole snapshot's registered version AND
         # a matching proof-binding for its run/input digest.

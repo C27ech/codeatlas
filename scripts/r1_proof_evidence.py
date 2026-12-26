@@ -16,18 +16,82 @@ from codeatlas.store import Store
 from codeatlas.query_api import execute_query
 from codeatlas.search import search_snapshot
 from codeatlas.server import AppState, make_server
-from codeatlas.proof_finalize import (revoke_snapshot_proof, settle_snapshot_proof, add_proof_group,
+from codeatlas.proof_finalize import (revoke_snapshot_proof, settle_snapshot_proof,
                                       proof_view, verify_reverse_indexes)
 from codeatlas.proof_policy import legacy_state
 
 
+FIXTURES = ROOT / "tests/fixtures/r1"
+
+
 def source_lines(data, name):
-    spec = data[name]
-    if "lines" in spec:
-        return list(spec["lines"])
-    base = source_lines(data, spec["base"])
-    base[spec["line"] - 1] = spec["replacement"]
-    return base
+    return list(data[name]["lines"])
+
+
+def inject_synthetic_conflict_fixture(snapshot, target, root,
+                                      gid="g:test:counterexample:preview-double"):
+    """Test-only graph-kernel conflict fixture (never accepted by add_proof_group)."""
+    import copy
+    from codeatlas.proof_finalize import (proof_graph_digest, project_snapshot_from_graph,
+                                          _kernel_groups)
+    from codeatlas.proof_dependency import settle_dependency_graph
+    out = copy.deepcopy(snapshot); graph = out["proof_graph"]
+    assertions = graph["assertions"]; groups = graph["groups"]
+    groups[gid] = {"id": gid, "rule": {"id": "return.direct_poly", "version": 2},
+                   "target": target, "direction": "-", "scope_id": "scope:test:conflict",
+                   "roots": [{"role": "root", "id": root}], "root_ids": [root],
+                   "premises": [], "premise_ids": [], "events": [], "event_ids": [],
+                   "certificate": {"type": "poly-counterexample-1", "payload": {"fault_injection": True}},
+                   "watch": [], "lifecycle": "active", "status": "blocked", "eligible": False}
+    rev = graph["reverse"]
+    rev.setdefault("assertion_to_groups", {}).setdefault(target, []).append(gid)
+    rev.setdefault("root_to_dependent_groups", {}).setdefault(root, []).append(gid)
+    rev.setdefault("rule_to_dependent_groups", {}).setdefault("return.direct_poly", []).append(gid)
+    for mp in rev.values():
+        if isinstance(mp, dict):
+            for k in list(mp):
+                mp[k] = sorted(set(mp[k]))
+    revoked_r = set(graph.get("revoked_roots") or [])
+    revoked_g = set(graph.get("revoked_groups") or [])
+    available = sorted(r for r in graph["roots"] if r not in revoked_r)
+    settled = settle_dependency_graph(sorted(assertions), available, _kernel_groups(groups, revoked_g))
+    decisions = dict(settled.decisions)
+    graph["settlement"] = {"schema": "proof-settlement-1", "decisions": decisions,
+                           "finite_groups": list(settled.finite_groups),
+                           "conflict_groups": list(settled.conflict_groups),
+                           "conflict_assertions": sorted(a for a, d in decisions.items() if d == "conflict"),
+                           "used_groups": list(settled.used_groups),
+                           "cycles_removed": list(settled.cycles_removed),
+                           "revoked_roots": sorted(revoked_r), "revoked_groups": sorted(revoked_g),
+                           "available_roots": available,
+                           "unknown_revoked_roots": sorted(r for r in revoked_r if r not in graph["roots"]),
+                           "unknown_revoked_groups": sorted(g for g in revoked_g if g not in groups)}
+    for aid, a in assertions.items():
+        dec = decisions.get(aid, "unknown")
+        a["decision"] = dec; a["proof_eligible"] = dec == "proved"
+        a["lifecycle"] = "active" if dec in ("proved", "refuted") else "quarantined"
+        a["conflict"] = dec == "conflict"
+    for gidx, g in groups.items():
+        dec = decisions.get(g["target"], "unknown")
+        g["status"] = ("retired" if gidx in revoked_g else "conflict" if dec == "conflict"
+                       else "usable" if gidx in set(settled.used_groups or []) else "blocked")
+        g["eligible"] = gidx in set(settled.finite_groups or [])
+    q_possible = {}
+    for aid, a in assertions.items():
+        qk = a["proposition"]["question_key"]
+        if decisions.get(aid) == "conflict":
+            q_possible.setdefault(qk, []).extend(sorted(gidx for gidx, g in groups.items()
+                                                       if g["target"] == aid and gidx not in revoked_g))
+        else:
+            q_possible.setdefault(qk, [])
+    rev["question_to_possible_conflicts"] = {k: sorted(set(v)) for k, v in sorted(q_possible.items())}
+    graph["reverse"] = rev
+    graph["digest"] = proof_graph_digest(graph)
+    out = project_snapshot_from_graph(out, graph)
+    out["proof_binding"]["proof_graph_digest"] = graph["digest"]
+    if isinstance(out.get("proof_summary"), dict):
+        out["proof_summary"]["graph_digest"] = graph["digest"]
+    return out
 
 
 def brief(snap, names=("scale", "preview", "publish")):
@@ -58,11 +122,8 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "docs/v062/r1")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    qd = json.loads((ROOT / "工程框架/查询与维护-固定样例.json").read_text(encoding="utf-8"))["inputs"]
-    md = json.loads((ROOT / "工程框架/v0.6.2/维护对照.json").read_text(encoding="utf-8"))["inputs"]
-    lines = {name: source_lines(md if name in md else qd, name) for name in ("K0", "K1", "K2", "K3")}
-    lines["K4"] = source_lines(qd, "K0")
-    lines["K4"][4] = "    return scale(x + 1) + x"
+    cases = json.loads((FIXTURES / "k_cases.json").read_text(encoding="utf-8"))["cases"]
+    lines = {name: source_lines(cases, name) for name in ("K0", "K1", "K2", "K3", "K4")}
     evidence = {"schema": "r1-real-chain-1", "analysis_version": ANALYSIS_VERSION,
                 "rules_version": RULES_VERSION, "cases": {}}
     with tempfile.TemporaryDirectory(prefix="r1-evidence-") as tmp:
@@ -162,7 +223,7 @@ def main() -> int:
                  "root_ids": [q_group["root_ids"][0]],
                  "certificate": {"type": "poly-counterexample-1", "input": {"x": 1},
                                  "observed": 3, "expected": 2}, "payload": {"fault_injection": True}}
-        conflict = add_proof_group(k0, extra)
+        conflict = inject_synthetic_conflict_fixture(k0, preview_factor["id"], q_group["root_ids"][0])
         record("conflict-isolated", "add a concrete counterexample group for preview factor: Q conflicts, preview claim/tags/family quarantined; P/J/C remain", conflict)
         playback = {"schema": "r1-revocation-playback-1", "analysis_version": ANALYSIS_VERSION,
                     "rules_version": RULES_VERSION,

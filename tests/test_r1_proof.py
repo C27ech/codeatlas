@@ -24,28 +24,90 @@ from codeatlas.server import AppState, make_server
 from codeatlas.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
-DEP = ROOT / "工程框架/v0.6.2-首批补修与证明依赖图"
-Q = ROOT / "工程框架/查询与维护-固定样例.json"
-M = ROOT / "工程框架/v0.6.2/维护对照.json"
+DEP = ROOT / "tests/fixtures/r1"
+K_CASES = DEP / "k_cases.json"
 
 
 def _lines(data, name):
-    if name == "K4":
-        # K3-style context plus one extra unit: scale(x + 1) + x = 3x + 2.
-        base = _lines(data, "K0")
-        base[4] = "    return scale(x + 1) + x"
-        return base
-    spec = data[name]
-    if "lines" in spec:
-        return list(spec["lines"])
-    base = _lines(data, spec["base"])
-    base[spec["line"] - 1] = spec["replacement"]
-    return base
+    # Self-contained tracked fixture: expanded minimal K0-K4 sources only.
+    return list(data[name]["lines"])
 
 
 def _build(root, data, name, seq=1):
     (root / "calc.py").write_text("\n".join(_lines(data, name)) + "\n", encoding="utf-8")
     return build_snapshot(root, snapshot_id=name, seq=seq)
+
+
+def _inject_synthetic_conflict_fixture(snapshot, target, root, gid="g:test:counterexample:preview-double"):
+    """Test-only fault injection: mutate a temporary graph copy directly.
+
+    Production add_proof_group validates/rejects invented refutations; this
+    helper exists solely to exercise the settlement/projection kernel's
+    conflict isolation and is never used by product runtime code.
+    """
+    from codeatlas.proof_finalize import (proof_graph_digest, project_snapshot_from_graph,
+                                          _kernel_groups)
+    from codeatlas.proof_dependency import settle_dependency_graph
+    out = copy.deepcopy(snapshot)
+    graph = out["proof_graph"]
+    assertions = graph["assertions"]
+    groups = graph["groups"]
+    groups[gid] = {
+        "id": gid, "rule": {"id": "return.direct_poly", "version": 2}, "target": target,
+        "direction": "-", "scope_id": "scope:test:conflict", "roots": [{"role": "root", "id": root}],
+        "root_ids": [root], "premises": [], "premise_ids": [], "events": [], "event_ids": [],
+        "certificate": {"type": "poly-counterexample-1", "payload": {"fault_injection": True}},
+        "watch": [], "lifecycle": "active", "status": "blocked", "eligible": False,
+    }
+    rev = graph["reverse"]
+    rev.setdefault("assertion_to_groups", {}).setdefault(target, []).append(gid)
+    rev.setdefault("root_to_dependent_groups", {}).setdefault(root, []).append(gid)
+    rev.setdefault("rule_to_dependent_groups", {}).setdefault("return.direct_poly", []).append(gid)
+    for key, mp in rev.items():
+        if isinstance(mp, dict):
+            for k in list(mp):
+                mp[k] = sorted(set(mp[k]))
+    revoked_r = set(graph.get("revoked_roots") or [])
+    revoked_g = set(graph.get("revoked_groups") or [])
+    available = sorted(r for r in graph["roots"] if r not in revoked_r)
+    settled = settle_dependency_graph(sorted(assertions), available, _kernel_groups(groups, revoked_g))
+    decisions = dict(settled.decisions)
+    graph["settlement"] = {
+        "schema": "proof-settlement-1", "decisions": decisions,
+        "finite_groups": list(settled.finite_groups), "conflict_groups": list(settled.conflict_groups),
+        "conflict_assertions": sorted(a for a, d in decisions.items() if d == "conflict"),
+        "used_groups": list(settled.used_groups), "cycles_removed": list(settled.cycles_removed),
+        "revoked_roots": sorted(revoked_r), "revoked_groups": sorted(revoked_g),
+        "available_roots": available,
+        "unknown_revoked_roots": sorted(r for r in revoked_r if r not in graph["roots"]),
+        "unknown_revoked_groups": sorted(g for g in revoked_g if g not in groups),
+    }
+    for aid, a in assertions.items():
+        dec = decisions.get(aid, "unknown")
+        a["decision"] = dec; a["proof_eligible"] = dec == "proved"
+        a["lifecycle"] = "active" if dec in ("proved", "refuted") else "quarantined"
+        a["conflict"] = dec == "conflict"
+    for gidx, g in groups.items():
+        dec = decisions.get(g["target"], "unknown")
+        g["status"] = ("retired" if gidx in revoked_g else "conflict" if dec == "conflict"
+                       else "usable" if gidx in set(settled.used_groups or []) else "blocked")
+        g["eligible"] = gidx in set(settled.finite_groups or [])
+    q_possible = {}
+    for aid, a in assertions.items():
+        qk = a["proposition"]["question_key"]
+        if decisions.get(aid) == "conflict":
+            q_possible.setdefault(qk, []).extend(sorted(
+                gidx for gidx, g in groups.items() if g["target"] == aid and gidx not in revoked_g))
+        else:
+            q_possible.setdefault(qk, [])
+    rev["question_to_possible_conflicts"] = {k: sorted(set(v)) for k, v in sorted(q_possible.items())}
+    graph["reverse"] = rev
+    graph["digest"] = proof_graph_digest(graph)
+    out = project_snapshot_from_graph(out, graph)
+    out["proof_binding"]["proof_graph_digest"] = graph["digest"]
+    if isinstance(out.get("proof_summary"), dict):
+        out["proof_summary"]["graph_digest"] = graph["digest"]
+    return out
 
 
 def _by_subject(graph):
@@ -55,12 +117,12 @@ def _by_subject(graph):
     return out
 
 
-@unittest.skipUnless((DEP / "图输入.jsonl").is_file() and (DEP / "图期望.jsonl").is_file(),
+@unittest.skipUnless((DEP / "proof_graph_input.jsonl").is_file() and (DEP / "proof_graph_expected.jsonl").is_file(),
                      "proof dependency design fixtures not present")
 class Dependency576Tests(unittest.TestCase):
     def test_576_rows_match_independent_expected_and_byte_digest(self):
-        raw = (DEP / "图输入.jsonl").read_bytes()
-        expected_raw = (DEP / "图期望.jsonl").read_bytes()
+        raw = (DEP / "proof_graph_input.jsonl").read_bytes()
+        expected_raw = (DEP / "proof_graph_expected.jsonl").read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(),
                          "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707")
         rows = [json.loads(line) for line in raw.splitlines()]
@@ -86,7 +148,7 @@ class Dependency576Tests(unittest.TestCase):
 
     def test_conflict_isolated_and_independent_c_survives_in_kernel(self):
         # M-... shape: P has two positive groups and one counter; C is independent.
-        rows = [json.loads(line) for line in (DEP / "图输入.jsonl").read_text().splitlines()]
+        rows = [json.loads(line) for line in (DEP / "proof_graph_input.jsonl").read_text().splitlines()]
         sample = next(r for r in rows if r.get("model") == "M"
                       and set(r["active_roots"]) == {"S", "B", "U", "W"})
         got = settle_dependency_graph(sample["claims"], sample["active_roots"], sample["groups"])
@@ -104,17 +166,15 @@ class RealProofChainTests(unittest.TestCase):
         self.root = Path(self.tmp.name) / "proj"
         self.root.mkdir()
         self.db = Path(self.tmp.name) / "db.sqlite3"
-        self.q = json.loads(Q.read_text(encoding="utf-8"))["inputs"]
-        self.m = json.loads(M.read_text(encoding="utf-8"))["inputs"]
+        self.cases = json.loads(K_CASES.read_text(encoding="utf-8"))["cases"]
         self.snaps = {}
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def _snap(self, name, seq=None):
-        src = self.m if name in self.m else self.q
         seq = seq if seq is not None else {"K0": 1, "K1": 2, "K2": 3, "K3": 4, "K4": 5}[name]
-        snap = _build(self.root, src, name, seq=seq)
+        snap = _build(self.root, self.cases, name, seq=seq)
         self.snaps[name] = snap
         return snap
 
@@ -128,12 +188,22 @@ class RealProofChainTests(unittest.TestCase):
                           if a["predicate"]["kind"] == "return_scale"}, {2})
         self.assertEqual({a["predicate"].get("factor") for a in by_subject["fn:calc.py:preview"]
                           if a["predicate"]["kind"] == "return_scale"}, {2})
-        # Preview factor assertion has a real premise on scale's factor assertion.
-        q_group = next(g for g in graph["groups"].values()
-                       if g["target"] == "as:fn:calc.py:preview:return_scale:math_int:2")
-        p_aid = "as:fn:calc.py:scale:return_scale:math_int:2"
-        self.assertIn(p_aid, q_group["premise_ids"])
+        # Acyclic dependency: callee normal_return -> caller normal_return ->
+        # caller factor (same-layer return/factor are never mutual premises).
+        q_aid = "as:fn:calc.py:preview:return_scale:math_int:2"
+        q_group = next(g for g in graph["groups"].values() if g["target"] == q_aid)
+        q_normal = "as:fn:calc.py:preview:normal_return:math_int"
+        p_normal = "as:fn:calc.py:scale:normal_return:math_int"
+        p_factor = "as:fn:calc.py:scale:return_scale:math_int:2"
+        p_aid = p_factor
+        self.assertEqual(q_group["premise_ids"], [q_normal])
         self.assertTrue(q_group["eligible"])
+        q_nr_group = next(g for g in graph["groups"].values() if g["target"] == q_normal)
+        self.assertEqual(q_nr_group["premise_ids"], [p_normal])
+        p_factor_group = next(g for g in graph["groups"].values() if g["target"] == p_factor)
+        self.assertEqual(p_factor_group["premise_ids"], [p_normal])
+        self.assertNotIn(p_factor, q_nr_group["premise_ids"])
+        self.assertNotIn(q_aid, q_nr_group["premise_ids"])
         self.assertIn(q_group["rule"]["id"], graph["rules"])
         self.assertTrue(all(r["id"] in graph["roots"] for r in q_group["roots"]))
         self.assertEqual(verify_reverse_indexes(graph), [])
@@ -167,8 +237,10 @@ class RealProofChainTests(unittest.TestCase):
         k3 = self._snap("K3")
         preview3 = k3["proof_graph"]["assertions"]["as:fn:calc.py:preview:return_scale:math_int:3"]
         self.assertEqual(preview3["decision"], "proved")
-        self.assertIn("as:fn:calc.py:scale:return_scale:math_int:2",
-                      k3["proof_graph"]["groups"]["g:fn:calc.py:preview:return_scale:3:compose"]["premise_ids"])
+        self.assertEqual(k3["proof_graph"]["groups"]["g:fn:calc.py:preview:return_scale:3:compose"]["premise_ids"],
+                         ["as:fn:calc.py:preview:normal_return:math_int"])
+        nr3_group = k3["proof_graph"]["groups"]["g:fn:calc.py:preview:normal_return:compose"]
+        self.assertEqual(nr3_group["premise_ids"], ["as:fn:calc.py:scale:normal_return:math_int"])
         self.assertEqual(k3["proof_graph"]["assertions"]["as:fn:calc.py:preview:call_count:fn:calc.py:scale:1"]["decision"], "proved")
         self.assertEqual([r["title"] for r in search_snapshot(k3, "哪些函数返回输入的两倍")["results"]],
                          ["scale", "publish"])
@@ -247,15 +319,17 @@ class RealProofChainTests(unittest.TestCase):
     def test_conflict_evidence_isolated_and_reverse_indexes_consistent(self):
         k0 = self._snap("K0")
         target = "as:fn:calc.py:preview:return_scale:math_int:2"
-        proot = k0["proof_graph"]["groups"]["g:fn:calc.py:preview:return_scale:2:compose"]["root_ids"][0]
-        extra = {"id": "g:test:counterexample:preview-double", "target": target, "direction": "-",
-                 "rule_id": "return.direct_poly", "root_ids": [proot],
-                 "certificate": {"type": "poly-counterexample-1", "input": {"x": 1},
-                                 "observed": 3, "expected": 2}, "payload": {"fault_injection": True}}
-        conflict = add_proof_group(k0, extra)
+        proot = next(r for r in k0["proof_graph"]["roots"]
+                     if k0["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:preview"
+                     and k0["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+        # Test-only direct kernel fixture (not accepted by production append API).
+        conflict = _inject_synthetic_conflict_fixture(k0, target, proot)
         dec = conflict["proof_graph"]["settlement"]["decisions"]
         self.assertEqual(dec[target], "conflict")
-        self.assertEqual(dec["as:fn:calc.py:preview:normal_return:math_int"], "unknown")
+        # A factor conflict does not invalidate the separate exact-value
+        # normal_return assertion; it does quarantine the carried claim,
+        # numeric tags and equivalence family in the public projection.
+        self.assertEqual(dec["as:fn:calc.py:preview:normal_return:math_int"], "proved")
         self.assertEqual(dec["as:fn:calc.py:preview:call_count:fn:calc.py:scale:1"], "proved")
         self.assertEqual(dec["as:fn:calc.py:publish:return_scale:math_int:2"], "proved")
         claims = {c["subject"].split(":")[-1]: c for c in conflict["claims"]}
@@ -267,15 +341,249 @@ class RealProofChainTests(unittest.TestCase):
         question = conflict["proof_graph"]["assertions"][target]["proposition"]["question_key"]
         self.assertIn("g:test:counterexample:preview-double", rev["question_to_possible_conflicts"][question])
         self.assertEqual(verify_reverse_indexes(conflict["proof_graph"]), [])
-        # Removing a forward premise without updating reverse is detected.
+        # Removing a forward root without updating reverse is detected.
         bad = copy.deepcopy(conflict["proof_graph"])
         bad["groups"]["g:fn:calc.py:preview:return_scale:2:compose"]["root_ids"].append("root:missing")
         self.assertTrue(verify_reverse_indexes(bad))
-        Store(self.db, self.root).save_snapshot(conflict)
-        reopened = Store(self.db, self.root).get_snapshot_raw(conflict["id"])
-        self.assertEqual({c["strength"] for c in reopened["claims"] if c["subject"].endswith("preview")}, {"unknown"})
-        self.assertNotIn("preview", [r["title"] for r in search_snapshot(reopened, "哪些函数返回输入的两倍")["results"]
-                                     if r.get("strength") == "proved"])
+
+    def test_production_appendix_rejects_forged_certificates_and_roots(self):
+        k0 = self._snap("K0")
+        scale_src = next(r for r in k0["proof_graph"]["roots"]
+                         if k0["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:scale"
+                         and k0["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+        other_subject_root = next(r for r in k0["proof_graph"]["roots"]
+                                  if k0["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:preview"
+                                  and k0["proof_graph"]["roots"][r]["kind"] == "binding_contract")
+        revoked = revoke_snapshot_proof(k0, root_ids=[scale_src])
+        before = copy.deepcopy(revoked["proof_graph"]["settlement"]["decisions"])
+        for kind in ("return_scale", "normal_return"):
+            aid = next(k for k, v in k0["proof_graph"]["assertions"].items()
+                       if v["subject_id"] == "fn:calc.py:scale" and v["predicate"]["kind"] == kind)
+            for mode in ("invented", "poly-cert-1"):
+                extra = {"id": "extra-%s-%s" % (kind, mode), "target": aid,
+                         "direction": "+", "rule_id": "return.direct_poly",
+                         "scope_id": "scope:test:forged", "root_ids": [other_subject_root],
+                         "certificate": {"type": mode}}
+                with self.assertRaises(ValueError):
+                    add_proof_group(revoked, extra)
+        self.assertEqual(revoked["proof_graph"]["settlement"]["decisions"], before)
+        self.assertEqual([r["title"] for r in search_snapshot(revoked, "哪些函数返回输入的两倍")["results"]
+                          if r.get("strength") == "proved"], [])
+
+    def test_publication_and_activation_reject_corrupt_proof_material(self):
+        import sqlite3
+        from codeatlas.proof_finalize import finalize_proof, proof_graph_digest
+        old = self._snap("K0", seq=1)
+        clean = self._snap("K0", seq=2)
+        clean = copy.deepcopy(clean)
+        clean["id"] = "D2"; clean["seq"] = 2
+        clean["proof_graph"]["run"]["snapshot_id"] = "D2"
+        clean["proof_graph"]["run"]["run_id"] = "run:proof:D2"
+        clean["proof_graph"]["digest"] = proof_graph_digest(clean["proof_graph"])
+        clean["proof_binding"]["snapshot_id"] = "D2"
+        clean["proof_binding"]["proof_graph_digest"] = clean["proof_graph"]["digest"]
+        # A separately built snapshot at this id is the clean baseline for modes.
+        clean = build_snapshot(self.root, snapshot_id="D2", seq=2)
+        scale_src = next(r for r in clean["proof_graph"]["roots"]
+                         if clean["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:scale"
+                         and clean["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+        modes = ("no-graph", "no-binding", "wrong-claim", "missing-root", "bad-index",
+                 "stale-decision", "empty-certificate")
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                t = copy.deepcopy(clean); g = t["proof_graph"]
+                if mode == "no-graph": del t["proof_graph"]
+                if mode == "no-binding": del t["proof_binding"]
+                if mode == "wrong-claim":
+                    next(c for c in t["claims"] if c["subject"] == "fn:calc.py:preview"
+                         and c["predicate"] == "normal_return")["value"] = "999"
+                if mode == "missing-root": del g["roots"][scale_src]
+                if mode == "bad-index": g["reverse"]["root_to_dependent_groups"] = {}
+                if mode == "stale-decision":
+                    k = next(k for k, v in g["assertions"].items() if v["subject_id"] == "fn:calc.py:scale"
+                             and v["predicate"]["kind"] == "return_scale")
+                    g["settlement"]["decisions"][k] = "unknown"
+                if mode == "empty-certificate":
+                    grp = next(v for v in g["groups"].values() if v["rule"]["id"] == "return.direct_poly")
+                    grp["certificate"] = {"type": "poly-cert-1"}
+                if mode in ("missing-root", "bad-index", "empty-certificate"):
+                    g["digest"] = proof_graph_digest(g)
+                    t["proof_binding"]["proof_graph_digest"] = g["digest"]
+                db = Path(td) / "temp.db"; st = Store(db, Path(td))
+                st.save_snapshot(old)
+                with self.assertRaises(ValueError):
+                    st.save_snapshot(t)
+                self.assertEqual(Store(db, Path(td)).current_snapshot_id(), old["id"])
+                # Activating a stored candidate damaged after save also fails closed.
+                if mode == "missing-root":
+                    st.save_snapshot(clean, set_current=False)
+                    with sqlite3.connect(db) as conn:
+                        conn.execute("UPDATE snapshots SET raw_json=? WHERE id=?", (json.dumps(t), t["id"]))
+                    with self.assertRaises(ValueError):
+                        st.activate_snapshot(t["id"])
+                    self.assertEqual(Store(db, Path(td)).current_snapshot_id(), old["id"])
+
+    def test_source_transforms_and_local_alias_revocation_chain(self):
+        head = "def scale(x: int) -> int:\n    return 2*x\n\n"
+        from codeatlas.proof_finalize import proof_graph_digest
+        def doubles(snapshot):
+            return sorted(r["title"] for r in search_snapshot(snapshot, "哪些函数返回输入的两倍")["results"]
+                          if r["strength"] == "proved")
+        def build_src(text, seq):
+            (self.root / "calc.py").write_text(text, encoding="utf-8")
+            return build_snapshot(self.root, snapshot_id="R%d" % seq, seq=seq)
+        # B: the callee has no constant factor (x+1), yet callers reduce to 2x
+        # through legal substitution/context and must build/prove without KeyError.
+        for idx, expr in enumerate(["scale(x)-1+x", "scale(x-1)*2", "scale(x)+scale(x)-2"]):
+            src = ("def scale(x: int) -> int:\n    return x+1\n\n"
+                   "def outer(x: int) -> int:\n    return " + expr + "\n")
+            b = build_src(src, 10 + idx)
+            self.assertEqual(doubles(b), ["outer"])
+            factors = [a for a in b["proof_graph"]["assertions"].values()
+                       if a["subject_id"] == "fn:calc.py:scale" and a["predicate"]["kind"] == "return_scale"]
+            self.assertEqual(factors, [])
+            values = [c["value"] for c in b["claims"] if c["subject"] == "fn:calc.py:outer"
+                      and c["predicate"] == "normal_return" and c["strength"] == "proved"]
+            self.assertEqual(len(values), 1)
+        # R: direct/local/relay/two-call callers all depend on scale's normal
+        # return; revoking its source root drops all of them. Independent x+x stays.
+        for idx, (tag, body) in enumerate([
+                ("direct", "return scale(x)"),
+                ("local", "v = scale(x)\nreturn v"),
+                ("relay", "a = scale(x)\nb = a\nreturn b"),
+                ("double-call", "return scale(x)+scale(x)-2*x"),
+                ("independent", "return x+x")]):
+            src = head + "def outer(x: int) -> int:\n    " + body.replace("\n", "\n    ") + "\n"
+            snap = build_src(src, 20 + idx)
+            self.assertIn("outer", doubles(snap), tag)
+            scale_src = next(r for r in snap["proof_graph"]["roots"]
+                             if snap["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:scale"
+                             and snap["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+            revoked = revoke_snapshot_proof(snap, root_ids=[scale_src])
+            expected = ["outer"] if tag == "independent" else []
+            self.assertEqual(doubles(revoked), expected, tag)
+            decisions = revoked["proof_graph"]["settlement"]["decisions"]
+            if tag != "independent":
+                self.assertFalse(any(v == "proved" and "call_count" not in k
+                                     for k, v in decisions.items()), tag)
+            # Two distinct call sites are retained as two premise occurrences.
+            if tag == "double-call":
+                group = revoked["proof_graph"]["groups"]["g:fn:calc.py:outer:normal_return:compose"]
+                self.assertEqual(len(group["premise_ids"]), 2)
+                self.assertEqual(len(group["premises"]), 2)
+                self.assertEqual(len(group["event_ids"]), 2)
+
+    def test_conditional_call_count_matrix_exact_and_linear_claims(self):
+        head = "def scale(x: int) -> int:\n    return 2*x\n\n"
+        for n in range(3):
+            for i in range(3):
+                for j in range(3):
+                    body = "    scale(x)\n" * n
+                    if i or j:
+                        body += "    if flag:\n" + ("        scale(x)\n" * i or "        r = x\n")
+                        body += "    else:\n" + ("        scale(x)\n" * j or "        r = x\n")
+                    src = (head + "def outer(x: int, flag: bool) -> int:\n" + body + "    return 2*x\n"
+                           "def spare(x: int) -> int:\n    return scale(x)\n")
+                    (self.root / "calc.py").write_text(src, encoding="utf-8")
+                    snap = build_snapshot(self.root, snapshot_id="C-%d%d%d" % (n, i, j), seq=1)
+                    out = execute_query(snap, {"v": "ca-query-1", "snapshot": snap["id"], "op": "inspect",
+                                               "args": {"ids": ["fn:calc.py:outer"], "parts": ["support"]}})
+                    got = [a["decision"] for a in out.get("proof_dependency", {}).get("assertions", [])
+                           if a["subject_id"] == "fn:calc.py:outer"
+                           and a["predicate"].get("kind") == "call_count"
+                           and a["predicate"].get("callee_id") == "fn:calc.py:scale"]
+                    expected = "proved" if (n + i, n + j) == (1, 1) else "refuted"
+                    self.assertEqual(got, [expected], (n, i, j))
+        # N unrelated caller/callee pairs produce only N count claims, not N^2.
+        for count in (4, 8, 16):
+            src = "\n".join("def callee%d(x: int) -> int:\n    return x*2\n"
+                            "def user%d(x: int) -> int:\n    return callee%d(x)\n" % (k, k, k)
+                            for k in range(count))
+            (self.root / "calc.py").write_text(src, encoding="utf-8")
+            snap = build_snapshot(self.root, snapshot_id="N%d" % count, seq=1)
+            claims = [a for a in snap["proof_graph"]["assertions"].values()
+                      if a["predicate"]["kind"] == "call_count"]
+            self.assertEqual(len(claims), count)
+            self.assertEqual(sum(a["decision"] == "refuted" for a in claims), 0)
+
+    def test_inconsistent_producer_claim_does_not_promote_wrong_factor(self):
+        from codeatlas.proof_finalize import finalize_proof
+        src = "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int) -> int:\n    return scale(x)\n"
+        (self.root / "calc.py").write_text(src, encoding="utf-8")
+        seed = build_snapshot(self.root, snapshot_id="V1", seq=1)
+        for c in seed["claims"]:
+            if c["subject"] == "fn:calc.py:scale" and c["predicate"] == "normal_return":
+                c["value"] = "3 * x"
+        result = finalize_proof(seed)
+        proved = [a["predicate"]["factor"] for a in result["proof_graph"]["assertions"].values()
+                  if a["subject_id"] == "fn:calc.py:scale" and a["predicate"]["kind"] == "return_scale"
+                  and a["decision"] == "proved"]
+        self.assertTrue(all(v == 2 for v in proved))
+        scale_claim = next(c for c in result["claims"] if c["subject"] == "fn:calc.py:scale"
+                           and c["predicate"] == "normal_return")
+        self.assertNotEqual(scale_claim.get("strength"), "proved")
+
+    def test_valid_registered_append_succeeds_but_reopen_detects_stored_damage(self):
+        from codeatlas.proof_finalize import (_poly_equal, _seal_certificate, proof_graph_digest)
+        k0 = self._snap("K0")
+        g = k0["proof_graph"]
+        aid = "as:fn:calc.py:preview:return_scale:math_int:2"
+        normal = "as:fn:calc.py:preview:normal_return:math_int"
+        subject = g["assertions"][aid]["subject_id"]
+        roots = [r for r, v in g["roots"].items() if v["subject_id"] == subject
+                 and v["kind"] in ("source_anchor", "binding_contract", "closure_record")]
+        cert = _seal_certificate({"type": "poly-cert-1", "subject": subject, "domain": "math_int",
+                                  "expression": "2 * x", "target_expression": "2 * x",
+                                  "premise_normal_assertion": normal,
+                                  "poly_certificate": _poly_equal("2 * x", "2 * x", "int")})
+        extra = {"id": "g:extra:valid-support", "target": aid, "direction": "+",
+                 "rule_id": "return.direct_poly", "rule_version": 2, "scope_id": "scope:extra:valid",
+                 "root_ids": roots, "premise_ids": [normal], "certificate": cert}
+        appended = add_proof_group(k0, extra, new_snapshot_id="K0-extra", new_seq=50)
+        self.assertEqual(appended["proof_graph"]["settlement"]["decisions"][aid], "proved")
+        self.assertIn("g:extra:valid-support", appended["proof_graph"]["groups"])
+        self.assertEqual(verify_reverse_indexes(appended["proof_graph"]), [])
+        # Validated attachment persists through save/reopen and can be revoked.
+        import sqlite3
+        old = self._snap("K0", seq=1)
+        Store(self.db, self.root).save_snapshot(old)
+        Store(self.db, self.root).save_snapshot(appended)
+        reopened_extra = Store(self.db, self.root).get_snapshot_raw("K0-extra")
+        self.assertEqual(reopened_extra["proof_graph"]["settlement"]["decisions"][aid], "proved")
+        self.assertTrue(reopened_extra["proof_graph"].get("attachments"))
+        extra_scale_src = next(r for r in k0["proof_graph"]["roots"]
+                               if k0["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:scale"
+                               and k0["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+        revoked_extra = revoke_snapshot_proof(appended, root_ids=[extra_scale_src])
+        Store(self.db, self.root).save_snapshot(revoked_extra)
+        self.assertEqual(Store(self.db, self.root).current_snapshot_id(), revoked_extra["id"])
+        # Store save/activate validation; then simulate damage to stored row.
+        damaged = copy.deepcopy(k0)
+        damaged["id"] = "D2"; damaged["seq"] = 2
+        damaged["proof_graph"]["run"]["snapshot_id"] = "D2"
+        damaged["proof_graph"]["run"]["run_id"] = "run:proof:D2"
+        damaged["proof_binding"]["snapshot_id"] = "D2"
+        # Rebuild a damage-ready clean snapshot via pipeline at D2.
+        (self.root / "calc.py").write_text("\n".join(_lines(self.cases, "K0")) + "\n", encoding="utf-8")
+        clean = build_snapshot(self.root, snapshot_id="D2", seq=2)
+        st = Store(self.db, self.root)
+        st.save_snapshot(clean, set_current=False)
+        broke = copy.deepcopy(clean)
+        scale_src = next(r for r in broke["proof_graph"]["roots"]
+                         if broke["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:scale"
+                         and broke["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+        del broke["proof_graph"]["roots"][scale_src]
+        broke["proof_graph"]["digest"] = proof_graph_digest(broke["proof_graph"])
+        broke["proof_binding"]["proof_graph_digest"] = broke["proof_graph"]["digest"]
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE snapshots SET raw_json=? WHERE id=?", (json.dumps(broke), "D2"))
+        reopened = Store(self.db, self.root).get_snapshot_raw("D2")
+        self.assertTrue(reopened.get("proof_validation_errors"))
+        self.assertTrue(legacy_state(reopened)["applies"])
+        self.assertTrue(all(r["strength"] != "proved" for r in
+                            search_snapshot(reopened, "哪些函数返回输入的两倍")["results"]))
+        with self.assertRaises(ValueError):
+            Store(self.db, self.root).activate_snapshot("D2")
 
 
 if __name__ == "__main__":

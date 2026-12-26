@@ -100,9 +100,12 @@ def active_legacy_risks(analysis_version: Any) -> List[Dict[str, Any]]:
     return [copy.deepcopy(r) for r in LEGACY_RISKS if risk_is_current(r, analysis_version)]
 
 
-def _valid_current_binding(snapshot: Dict[str, Any]) -> bool:
+def _binding_fields_ok(snapshot: Dict[str, Any]) -> bool:
     binding = snapshot.get("proof_binding")
-    if not isinstance(binding, dict):
+    graph = snapshot.get("proof_graph")
+    if not isinstance(binding, dict) or not isinstance(graph, dict):
+        return False
+    if graph.get("schema") != "proof-graph-1":
         return False
     if not (
         str(binding.get("schema") or "") == "proof-binding-1"
@@ -112,14 +115,26 @@ def _valid_current_binding(snapshot: Dict[str, Any]) -> bool:
         and str(binding.get("input_digest") or "") == str(snapshot.get("source_hash") or "")
     ):
         return False
-    graph = snapshot.get("proof_graph")
-    if isinstance(graph, dict):
-        from .proof_finalize import proof_graph_digest
-        expected = str(binding.get("proof_graph_digest") or "")
-        if not expected or expected != proof_graph_digest(graph):
-            return False
-    return True
+    from .proof_finalize import proof_graph_digest
+    expected = str(binding.get("proof_graph_digest") or "")
+    return bool(expected) and expected == proof_graph_digest(graph)
 
+
+def _proof_validation_errors(snapshot: Dict[str, Any]) -> List[str]:
+    marked = snapshot.get("proof_validation_errors")
+    if isinstance(marked, list) and marked:
+        return [str(x) for x in marked]
+    try:
+        from .proof_finalize import proof_snapshot_validation_errors
+        return proof_snapshot_validation_errors(snapshot, deep=False)
+    except Exception as exc:
+        return ["quick_validation_exception:" + type(exc).__name__]
+
+
+def _valid_current_binding(snapshot: Dict[str, Any]) -> bool:
+    if not _binding_fields_ok(snapshot):
+        return False
+    return not _proof_validation_errors(snapshot)
 
 def _looks_like_artifact_snapshot(snapshot: Dict[str, Any]) -> bool:
     return any(k in snapshot for k in ("preprocess", "storage_evidence", "inventory", "rebuild",
@@ -142,11 +157,13 @@ def legacy_state(snapshot: Any) -> Dict[str, Any]:
                 "analysis_version": None, "binding_valid": False}
     explicit = snapshot.get(LEGACY_RULE_UNVERIFIED)
     version = snapshot.get("analysis_version")
-    binding_ok = _valid_current_binding(snapshot)
+    binding_fields_ok = _binding_fields_ok(snapshot)
+    validation_errors = _proof_validation_errors(snapshot) if binding_fields_ok else []
+    binding_ok = bool(binding_fields_ok and not validation_errors)
     if binding_ok and not explicit:
         return {"applies": False, "risks": [],
                 "reason": "current_version_and_proof_binding", "analysis_version": version,
-                "binding_valid": True}
+                "binding_valid": True, "validation_errors": []}
     if explicit:
         risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
         reason = "explicit_legacy_rule_unverified"
@@ -165,6 +182,13 @@ def legacy_state(snapshot: Any) -> Dict[str, Any]:
             # version plus valid proof binding above.
             risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
         reason = "analysis_version_mismatch:" + str(version)
+    elif validation_errors:
+        # Structurally present binding/graph/digest but forward content,
+        # certificates, settlement or projection disagree: fail closed.
+        risks = [copy.deepcopy(r) for r in LEGACY_RISKS]
+        reason = "proof_validation_failed:" + str(validation_errors[0])
+        for r in risks:
+            r["reason"] = reason
     elif not binding_ok:
         # Same version string but no matching proof binding: a relabelled or
         # old-unmarked snapshot cannot self-validate by its top-level field.
@@ -188,6 +212,7 @@ def legacy_state(snapshot: Any) -> Dict[str, Any]:
         "reason": reason,
         "analysis_version": version,
         "binding_valid": binding_ok,
+        "validation_errors": validation_errors if isinstance(validation_errors, list) else [],
     }
 
 

@@ -73,8 +73,12 @@ class InventoryAndRecoveryTests(unittest.TestCase):
             good = build_snapshot(root, mode="full", snapshot_id="good", seq=1)
             store = Store(Path(tmp) / "db.sqlite3", root)
             store.save_snapshot(good, set_current=True)
+            # Historical-version fixture (pre-R1 contract): a full artifact
+            # without preprocess/proof graph is readable only as legacy.
             legacy = copy.deepcopy(good); legacy["id"] = "legacy"; legacy["seq"] = 2
-            for k in ("preprocess", "storage_evidence", "inventory"):
+            legacy["analysis_version"] = "ca-2026.12.13"
+            for k in ("preprocess", "storage_evidence", "inventory", "proof_graph",
+                      "proof_summary", "proof_binding"):
                 legacy.pop(k, None)
             store.save_snapshot(legacy, set_current=False)
             legacy_q = execute_query(legacy, {"v": "ca-query-1", "snapshot": "legacy", "op": "inspect",

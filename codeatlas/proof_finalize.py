@@ -26,33 +26,33 @@ GRAPH_SCHEMA = "proof-graph-1"
 BINDING_SCHEMA = "proof-binding-1"
 RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
     "return.direct_poly": {
-        "id": "return.direct_poly", "version": 1,
-        "inputs": ["definition", "binding", "normal_exits"],
+        "id": "return.direct_poly", "version": 2,
+        "inputs": ["definition", "binding", "normal_exits", "optional:return_value_premise"],
         "predicates": ["normal_return", "return_scale"],
         "quantifier": "forall", "certificate": "poly-cert-1",
-        "checker": "poly-replay-1", "budget": {"witness_atoms": 3, "terms": 4096},
-        "positive_example": "scale(x)=x*2 under math_int with weighted root/certificate match",
-        "negative_example": "x*2 vs x*3 or hidden/guarded exit without closure",
+        "checker": "poly-source-replay-2", "budget": {"witness_atoms": 3, "terms": 4096},
+        "positive_example": "source-verified scale(x)=2*x; caller normal return then k*x factor from its own normal_return premise",
+        "negative_example": "claim/source mismatch (2x vs 3x), empty certificate, wrong subject root, or return/factor mutual support",
         "failure_reasons": ["missing_root", "unproved_closure", "certificate_replay_failed"],
     },
     "return.compose_call": {
-        "id": "return.compose_call", "version": 1,
-        "inputs": ["callee_return_premise", "definition", "binding", "normal_exits", "call_binding"],
+        "id": "return.compose_call", "version": 2,
+        "inputs": ["all_callee_normal_return_premises", "definition", "binding", "normal_exits", "all_call_bindings"],
         "predicates": ["normal_return", "return_scale"],
         "quantifier": "forall", "certificate": "poly-substitution-1",
-        "checker": "poly-replay-1", "budget": {"witness_atoms": 3, "terms": 4096},
-        "positive_example": "preview(x)=scale(x) with scale(x)=x*2 gives 2x; K3 scale(x)+x gives 3x",
-        "negative_example": "callee premise refuted/unknown, wrong argument substitution or changed implementation",
+        "checker": "poly-substitution-replay-2", "budget": {"witness_atoms": 3, "terms": 4096},
+        "positive_example": "direct call, local/relay alias and two-call expression each substitute callee normal_return at every call occurrence",
+        "negative_example": "missing/extra premise, wrong argument or local binding, or callee premise refuted/unknown/revoked",
         "failure_reasons": ["unresolved_premise", "argument_mapping_mismatch", "certificate_replay_failed"],
     },
     "call.count_exact": {
-        "id": "call.count_exact", "version": 1,
+        "id": "call.count_exact", "version": 2,
         "inputs": ["definition", "call_events", "normal_exits"],
         "predicates": ["call_count"],
-        "quantifier": "per_normal_execution", "certificate": "event-count-1",
-        "checker": "direct-call-scan-1", "budget": {"events": 256},
-        "positive_example": "preview has exactly one direct closed call to scale",
-        "negative_example": "zero calls (K2) or unresolved/multiple call targets",
+        "quantifier": "per_normal_execution", "certificate": "event-count-paths-1",
+        "checker": "direct-call-path-count-2", "budget": {"events": 256},
+        "positive_example": "every feasible normal path has exactly one direct closed call to the target",
+        "negative_example": "zero calls (K2), a feasible normal path with zero/two calls, or unresolved branch/target",
         "failure_reasons": ["event_unresolved", "coverage_open", "count_mismatch"],
     },
 }
@@ -396,6 +396,478 @@ def _kernel_groups(groups: Dict[str, Dict[str, Any]], revoked_groups: Set[str]) 
     return out
 
 
+BUILTIN_NUMERIC_TYPES = ("int", "u32")
+
+
+class _UnsupportedSource(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _seal_certificate(cert: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(cert)
+    out["digest"] = _sha_json({k: v for k, v in out.items() if k != "digest"})
+    return out
+
+
+def _op_target(op: Dict[str, Any], functions: Dict[str, Any]) -> Optional[str]:
+    direct = op.get("callee_entity")
+    if isinstance(direct, str) and direct in functions:
+        # A direct field must agree with the resolved targets when both exist.
+        listed = {t.get("entity_id") for t in (op.get("targets") or [])
+                  if isinstance(t, dict) and t.get("entity_id") in functions}
+        if listed and direct not in listed:
+            return None
+        return direct
+    listed = {t.get("entity_id") for t in (op.get("targets") or [])
+              if isinstance(t, dict) and t.get("entity_id") in functions}
+    if len(listed) == 1:
+        return next(iter(listed))
+    return None
+
+
+def _free_names(node: ast.AST) -> Set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _subst_names(node: ast.AST, env: Dict[str, ast.AST]) -> ast.AST:
+    class Subst(ast.NodeTransformer):
+        def visit_Name(self, n: ast.Name):
+            if n.id in env:
+                return ast.copy_location(copy.deepcopy(env[n.id]), n)
+            return n
+    return ast.fix_missing_locations(Subst().visit(copy.deepcopy(node)))
+
+
+def _straight_line_fragment(fn: ast.FunctionDef) -> bool:
+    """A small pure fragment: local assignments then one final return.
+
+    Control flow, loops, try/raise and expression statements with effects are
+    deliberately outside this fragment.  Such functions are not promoted by
+    the numeric proof minimizer; call counting has its own path analysis.
+    """
+    body = list(fn.body)
+    while body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body.pop(0)
+    if not body:
+        return False
+    for i, st in enumerate(body):
+        if isinstance(st, ast.Pass):
+            continue
+        if isinstance(st, ast.Assign):
+            if len(st.targets) != 1 or not isinstance(st.targets[0], ast.Name):
+                return False
+            continue
+        if isinstance(st, ast.AnnAssign):
+            if not isinstance(st.target, ast.Name) or st.value is None:
+                return False
+            continue
+        if isinstance(st, ast.Return):
+            # The return must be the last executable statement.
+            return all(isinstance(rest, (ast.Pass,)) for rest in body[i + 1:]) and st.value is not None
+        return False
+    return False
+
+
+def _inline_function_return(sid: str, ctx: Dict[str, Any], *, stack: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """Rebuild a function's normal-return expression from actual source + ops.
+
+    Local assignments and aliases are resolved; every direct call is matched
+    to its resolved operation by source span and substituted with the callee's
+    own source-derived return expression.  Each call occurrence keeps its
+    operation ID, argument expressions and parameter map.  No claim value or
+    previously cached proof text is consulted.
+    """
+    if sid in stack:
+        return {"supported": False, "reason": "recursive_call_outside_fragment"}
+    functions = ctx["functions"]
+    info = ctx["source_info"][sid]
+    fn = info["fn"]
+    owner = sid
+    params = list(info["param_names"])
+    num_params = list(info["numeric_params"])
+    if not _straight_line_fragment(fn):
+        return {"supported": False, "reason": "control_flow_not_in_fragment"}
+    local_env: Dict[str, ast.AST] = {}
+    occurrences: List[Dict[str, Any]] = []
+
+    def locate(call: ast.Call) -> Dict[str, Any]:
+        key = (owner, getattr(call, "lineno", None), getattr(call, "col_offset", -1) + 1)
+        ops = ctx["ops_by_loc"].get(key) or []
+        if len(ops) != 1:
+            # Some frontends record the call at the function-name expression
+            # span; fall back only when the line has a single call op and its
+            # callee name matches the AST name.
+            line_ops = [o for o in ctx["ops_by_line"].get((owner, key[1]), [])
+                        if isinstance(call.func, ast.Name) and o.get("callee_name") == call.func.id]
+            if len(line_ops) > 1:
+                # Disambiguate by closest column distance if needed.
+                line_ops.sort(key=lambda o: abs(int((o.get("span") or {}).get("start_col") or 0) - key[2]))
+                if len(line_ops) > 1 and abs(int((line_ops[0].get("span") or {}).get("start_col") or 0) - key[2]) == \
+                        abs(int((line_ops[1].get("span") or {}).get("start_col") or 0) - key[2]):
+                    line_ops = []
+            if len(line_ops) != 1 or (ops and ops[0].get("id") not in {o.get("id") for o in line_ops}):
+                raise _UnsupportedSource("unresolved_call_operation")
+            ops = line_ops
+        return ops[0]
+
+    def inline_expr(node: ast.AST) -> ast.AST:
+        if isinstance(node, ast.Constant):
+            if type(node.value) is int:
+                return copy.deepcopy(node)
+            raise _UnsupportedSource("non_integer_constant")
+        if isinstance(node, ast.Name):
+            if node.id in local_env:
+                return copy.deepcopy(local_env[node.id])
+            if node.id in params:
+                if node.id not in num_params:
+                    raise _UnsupportedSource("boolean_or_non_numeric_parameter")
+                return ast.copy_location(ast.Name(id=node.id, ctx=ast.Load()), node)
+            raise _UnsupportedSource("free_name_or_global:" + node.id)
+        if isinstance(node, ast.BinOp):
+            left = inline_expr(node.left)
+            right = inline_expr(node.right)
+            op = {"Add": ast.Add, "Sub": ast.Sub, "Mult": ast.Mult}.get(type(node.op).__name__)
+            if op is None:
+                raise _UnsupportedSource("unsupported_expression_operator")
+            return ast.copy_location(ast.BinOp(left=left, op=op(), right=right), node)
+        if isinstance(node, ast.UnaryOp):
+            inner = inline_expr(node.operand)
+            if isinstance(node.op, ast.USub):
+                op = ast.USub()
+            elif isinstance(node.op, ast.UAdd):
+                op = ast.UAdd()
+            else:
+                raise _UnsupportedSource("unsupported_unary_operator")
+            return ast.copy_location(ast.UnaryOp(op=op, operand=inner), node)
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name):
+                raise _UnsupportedSource("indirect_call_not_in_fragment")
+            if node.keywords:
+                raise _UnsupportedSource("keyword_call_not_in_fragment")
+            op = locate(node)
+            target = _op_target(op, functions)
+            if not target:
+                raise _UnsupportedSource("unresolved_or_ambiguous_call_target")
+            if target not in ctx["source_info"] or target not in ctx["fragment_ok"]:
+                raise _UnsupportedSource("callee_not_in_source_fragment")
+            if str(op.get("strength") or "") not in ("proved", "verified") or op.get("condition"):
+                raise _UnsupportedSource("conditional_call_in_straight_line_fragment")
+            if str(op.get("target_closure") or "closed") != "closed":
+                raise _UnsupportedSource("callee_target_closure_not_closed")
+            args = [inline_expr(a) for a in node.args]
+            callee = _inline_function_return(target, ctx, stack=stack + (sid,))
+            if not callee.get("supported"):
+                raise _UnsupportedSource("callee:" + str(callee.get("reason")))
+            cparams = ctx["source_info"][target]["param_names"]
+            if len(cparams) != len(args):
+                raise _UnsupportedSource("argument_arity_mismatch")
+            # Callee return may mention only its parameters; substitute them.
+            leftover = _free_names(callee["expression_ast"]) - set(cparams)
+            if leftover:
+                raise _UnsupportedSource("callee_unresolved_names")
+            env = {p: a for p, a in zip(cparams, args)}
+            substituted = _subst_names(callee["expression_ast"], env)
+            try:
+                sub_text = _expr_text_from(substituted)
+            except Exception:
+                raise _UnsupportedSource("expression_serialization_failed")
+            occurrences.append({
+                "operation_id": op.get("id"), "callee_entity": target,
+                "callee_name": str(functions[target].get("name") or ""),
+                "callee_return_expression": callee["expression_text"],
+                "arguments": [(_expr_text_from(a) if isinstance(a, ast.AST) else str(a)) for a in args],
+                "parameter_map": {p: _expr_text_from(a) for p, a in zip(cparams, args)},
+                "substituted_expression": sub_text,
+            })
+            return ast.copy_location(substituted, node)
+        raise _UnsupportedSource("unsupported_expression:" + type(node).__name__)
+
+    ret_expr = None
+    covered_ops: List[str] = []
+    try:
+        for stmt in fn.body:
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
+                    and isinstance(stmt.value.value, str):
+                continue
+            if isinstance(stmt, ast.Pass):
+                continue
+            if isinstance(stmt, ast.Assign):
+                if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+                    raise _UnsupportedSource("unsupported_assignment_target")
+                before = len(occurrences)
+                local_env[stmt.targets[0].id] = inline_expr(stmt.value)
+                active_ids = {o["operation_id"] for o in occurrences}
+                covered_ops.extend(o["operation_id"] for o in occurrences)
+                continue
+            if isinstance(stmt, ast.AnnAssign):
+                if not isinstance(stmt.target, ast.Name) or stmt.value is None:
+                    raise _UnsupportedSource("unsupported_annassign")
+                local_env[stmt.target.id] = inline_expr(stmt.value)
+                covered_ops.extend(o["operation_id"] for o in occurrences)
+                continue
+            if isinstance(stmt, ast.Return):
+                if stmt.value is None:
+                    raise _UnsupportedSource("bare_return")
+                ret_expr = inline_expr(stmt.value)
+                covered_ops.extend(o["operation_id"] for o in occurrences)
+                break
+            raise _UnsupportedSource("unsupported_statement:" + type(stmt).__name__)
+        if ret_expr is None:
+            raise _UnsupportedSource("missing_return_expression")
+        # Every call operation the engine recorded in this function must have
+        # been accounted for by the source-derived expression.  Dead or
+        # unparsed calls must not silently vanish from a universal proof.
+        all_ops = {o.get("id") for o in ctx["calls_from"].get(sid, [])}
+        seen_ops = {o["operation_id"] for o in occurrences}
+        if all_ops != seen_ops:
+            raise _UnsupportedSource("call_operations_not_fully_accounted")
+        expr_text = _expr_text_from(ast.fix_missing_locations(ret_expr))
+        free = _free_names(ret_expr)
+        if free - set(num_params):
+            raise _UnsupportedSource("non_numeric_or_unknown_free_name")
+        if _poly_expr_val(expr_text) is None:
+            raise _UnsupportedSource("non_polynomial_return_expression")
+        return {"supported": True, "expression_ast": ret_expr, "expression_text": expr_text,
+                "occurrences": occurrences, "numeric_params": num_params,
+                "all_call_ops": sorted(all_ops)}
+    except _UnsupportedSource as exc:
+        return {"supported": False, "reason": exc.reason}
+
+
+def _path_test_literals(test: ast.AST) -> Optional[Tuple[List[str], List[str]]]:
+    """Supported boolean condition subset: Name / not Name / bool constants."""
+    if isinstance(test, ast.Constant) and type(test.value) is bool:
+        return ([], ["__never__"]) if test.value else (["__never__"], [])
+    if isinstance(test, ast.Name):
+        return ([test.id], ["!" + test.id])
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _path_test_literals(test.operand)
+        if inner is None:
+            return None
+        return (inner[1], inner[0])
+    return None
+
+
+def _condition_consistent(literals: Sequence[str]) -> Optional[Dict[str, bool]]:
+    vals: Dict[str, bool] = {}
+    for lit in literals:
+        if lit in ("", "__never__"):
+            return None
+        neg = lit.startswith("!")
+        name = lit[1:] if neg else lit
+        if not name:
+            return None
+        want = not neg
+        if name in vals and vals[name] != want:
+            return None
+        vals[name] = want
+    return vals
+
+
+def analyze_call_paths(sid: str, callee: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Enumerate feasible normal-return paths and count direct calls to callee.
+
+    Supports straight-line statements and if/else over boolean Names (and
+    negations), plus benign assignments/expressions.  Any unsupported control
+    flow, unresolved/multi-target call, open target closure or non-normal exit
+    makes the result unsupported (never silently zero).
+    """
+    info = ctx["source_info"][sid]
+    fn = info["fn"]
+    owner = sid
+    functions = ctx["functions"]
+    calls = ctx["calls_from"].get(sid, [])
+    all_ops_by_id = {o.get("id"): o for o in calls}
+
+    def resolve_event(call: ast.Call) -> Tuple[str, Optional[str]]:
+        key = (owner, getattr(call, "lineno", None), getattr(call, "col_offset", -1) + 1)
+        ops = ctx["ops_by_loc"].get(key) or []
+        if len(ops) != 1:
+            line_ops = [o for o in ctx["ops_by_line"].get((owner, key[1]), [])
+                        if isinstance(call.func, ast.Name) and o.get("callee_name") == call.func.id]
+            if len(line_ops) != 1:
+                raise _UnsupportedSource("unresolved_call_operation_in_path")
+            ops = line_ops
+        op = ops[0]
+        target = _op_target(op, functions)
+        if not target:
+            # Calls to unresolved externals make normal-path coverage unknown.
+            raise _UnsupportedSource("unresolved_call_target_in_path")
+        if str(op.get("condition") or []) and False:
+            pass
+        if str(op.get("target_closure") or "closed") not in ("closed", "conditional"):
+            raise _UnsupportedSource("call_target_closure_open")
+        if str(op.get("strength") or "") not in ("proved", "verified", "conditional"):
+            raise _UnsupportedSource("call_strength_not_closed")
+        return str(op.get("id")), target
+
+    def calls_in_expr(expr: ast.AST) -> List[str]:
+        out: List[str] = []
+        def visit(node: ast.AST) -> None:
+            if isinstance(node, ast.Call):
+                # Record nested argument calls before the enclosing call.
+                for arg in node.args:
+                    visit(arg)
+                if node.keywords:
+                    raise _UnsupportedSource("keyword_call_in_path")
+                oid, _target = resolve_event(node)
+                out.append(oid)
+                if isinstance(node.func, ast.Attribute):
+                    visit(node.func.value)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+        visit(expr)
+        return out
+
+    def exec_stmt(stmt: ast.AST, literals: List[str], events: List[str]) -> List[Tuple[List[str], List[str], bool]]:
+        if isinstance(stmt, ast.Return):
+            if stmt.value is None:
+                raise _UnsupportedSource("bare_return_path")
+            ev = list(events) + calls_in_expr(stmt.value)
+            return [(list(literals), ev, True)]
+        if isinstance(stmt, ast.Expr):
+            if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                return [(list(literals), list(events), False)]
+            ev = list(events) + calls_in_expr(stmt.value)
+            return [(list(literals), ev, False)]
+        if isinstance(stmt, ast.Assign):
+            ev = list(events)
+            for t in stmt.targets:
+                if isinstance(t, ast.Name):
+                    continue
+                if isinstance(t, ast.Attribute) or isinstance(t, ast.Subscript):
+                    raise _UnsupportedSource("store_effect_in_path")
+                raise _UnsupportedSource("assignment_shape_in_path")
+            ev = ev + calls_in_expr(stmt.value)
+            return [(list(literals), ev, False)]
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            ev = list(events) + calls_in_expr(stmt.value)
+            return [(list(literals), ev, False)]
+        if isinstance(stmt, ast.Pass):
+            return [(list(literals), list(events), False)]
+        if isinstance(stmt, ast.If):
+            lits = _path_test_literals(stmt.test)
+            if lits is None:
+                raise _UnsupportedSource("unsupported_branch_condition")
+            positive, negative = lits
+            output: List[Tuple[List[str], List[str], bool]] = []
+            for branch_cond, branch_body in ((positive, stmt.body), (negative, stmt.orelse)):
+                base = list(literals) + list(branch_cond)
+                if _condition_consistent(base) is None:
+                    continue
+                substates = [(base, list(events), False)]
+                for body_stmt in branch_body:
+                    next_states = []
+                    for c, ev, done in substates:
+                        if done:
+                            next_states.append((c, ev, done)); continue
+                        next_states.extend(exec_stmt(body_stmt, c, ev))
+                    substates = next_states
+                output.extend(substates)
+            return output
+        raise _UnsupportedSource("unsupported_control_flow:" + type(stmt).__name__)
+
+    try:
+        states: List[Tuple[List[str], List[str], bool]] = [([], [], False)]
+        for stmt in fn.body:
+            next_states = []
+            for lits, ev, done in states:
+                if done:
+                    next_states.append((lits, ev, done)); continue
+                next_states.extend(exec_stmt(stmt, lits, ev))
+            states = next_states
+        seen_ops: Set[str] = set()
+        paths: List[Dict[str, Any]] = []
+        for lits, ev, returned in states:
+            if not returned:
+                raise _UnsupportedSource("normal_fallthrough_without_return")
+            if any(e not in all_ops_by_id for e in ev):
+                raise _UnsupportedSource("path_event_not_in_operations")
+            if len(set(ev)) != len(ev):
+                raise _UnsupportedSource("duplicate_event_on_same_path")
+            seen_ops.update(ev)
+            witness = _condition_consistent(lits)
+            if witness is None:
+                continue
+            target_events = [e for e in ev if _op_target(all_ops_by_id[e], functions) == callee]
+            count = len(target_events)
+            paths.append({"conditions": sorted(lits), "witness": witness,
+                          "all_event_ids": list(ev), "event_ids": target_events,
+                          "count": count})
+        # Every recorded call op must be reachable on at least one supported
+        # normal path; otherwise coverage is incomplete.
+        if {o.get("id") for o in calls} != seen_ops:
+            raise _UnsupportedSource("unreached_call_operation")
+        if not paths:
+            raise _UnsupportedSource("no_feasible_normal_path")
+        # Dedupe identical path condition/event/count summaries while retaining
+        # the first concrete witness.
+        uniq = []
+        keys = set()
+        for p in paths:
+            key = (tuple(p["conditions"]), tuple(p["event_ids"]), p["count"])
+            if key not in keys:
+                keys.add(key); uniq.append(p)
+        return {"supported": True, "paths": uniq,
+                "all_paths_one": all(p["count"] == 1 for p in uniq),
+                "witness": next((p for p in uniq if p["count"] != 1), None),
+                "operations": sorted(calls, key=lambda o: str(o.get("id")))}
+    except _UnsupportedSource as exc:
+        return {"supported": False, "reason": exc.reason}
+
+
+def _select_count_targets(snapshot: Dict[str, Any], functions: Dict[str, Any], source_info: Dict[str, Any],
+                          calls_from: Dict[str, List[Dict[str, Any]]], actual_by_subject: Dict[str, Set[str]],
+                          called_targets: Set[str]) -> List[Tuple[str, str]]:
+    """Only actual call targets, explicit protections and legacy targets.
+
+    Never the Cartesian product of every caller and every called function.
+    A function with no actual calls still gets zero-call control claims for
+    registered targets (K2 preview->scale; a standalone outer in the 27-row
+    matrix), while leaf callees are not asked empty questions.
+    """
+    explicit: Dict[str, Set[str]] = {}
+    raw_specs = snapshot.get("proof_call_targets") or snapshot.get("call_count_protections") \
+        or snapshot.get("previous_call_count_targets") or []
+    if isinstance(raw_specs, dict):
+        for subj, tgts in raw_specs.items():
+            if isinstance(tgts, list):
+                explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
+    elif isinstance(raw_specs, list):
+        for item in raw_specs:
+            if isinstance(item, dict) and item.get("subject_id") and item.get("callee_id"):
+                explicit.setdefault(str(item["subject_id"]), set()).add(str(item["callee_id"]))
+            elif isinstance(item, dict):
+                for subj, tgts in item.items():
+                    if isinstance(tgts, list):
+                        explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
+    pairs: List[Tuple[str, str]] = []
+    for sid in sorted(source_info):
+        if sid not in functions:
+            continue
+        actual = set(actual_by_subject.get(sid, set()))
+        explicit_targets = {t for t in explicit.get(sid, set()) if t in functions and t != sid}
+        if actual:
+            targets = actual | explicit_targets
+        else:
+            if sid in called_targets or not called_targets:
+                # A leaf callee is not asked how often it calls others; if no
+                # target is registered anywhere there is no count goal.
+                if explicit_targets:
+                    targets = explicit_targets
+                else:
+                    continue
+            else:
+                targets = explicit_targets or {t for t in called_targets if t != sid}
+        for callee in sorted(targets):
+            pairs.append((sid, callee))
+    return pairs
+
+
 def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (),
                       revoked_groups: Iterable[str] = ()) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     functions = {e["id"]: e for e in snapshot.get("entities") or []
@@ -405,24 +877,36 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         if isinstance(c, dict) and c.get("subject") in functions:
             claims_by_subject.setdefault(c["subject"], []).append(c)
     ops = [o for o in snapshot.get("operations") or [] if isinstance(o, dict)]
+    ops_by_id: Dict[str, Dict[str, Any]] = {str(o.get("id")): o for o in ops if o.get("id")}
     calls_from: Dict[str, List[Dict[str, Any]]] = {}
+    ops_by_loc: Dict[Tuple[str, int, int], List[Dict[str, Any]]] = {}
+    ops_by_line: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
     called_targets: Set[str] = set()
+    actual_by_subject: Dict[str, Set[str]] = {}
     for o in ops:
-        if o.get("kind") == "call" and o.get("entity_id") in functions:
-            calls_from.setdefault(o["entity_id"], []).append(o)
-            if o.get("callee_entity") in functions:
-                called_targets.add(o["callee_entity"])
-    # Source/binding/exit roots and normal-return assertions.
+        if o.get("kind") != "call" or o.get("entity_id") not in functions:
+            continue
+        owner = str(o["entity_id"])
+        calls_from.setdefault(owner, []).append(o)
+        target = _op_target(o, functions)
+        if target:
+            called_targets.add(target)
+            actual_by_subject.setdefault(owner, set()).add(target)
+        span = o.get("span") if isinstance(o.get("span"), dict) else {}
+        line = int(span.get("start_line") or o.get("line") or 0)
+        col = int(span.get("start_col") or o.get("col") or 0)
+        if line and col:
+            ops_by_loc.setdefault((owner, line, col), []).append(o)
+        if line:
+            ops_by_line.setdefault((owner, line), []).append(o)
     roots: Dict[str, Dict[str, Any]] = {}
     assertions: Dict[str, Dict[str, Any]] = {}
     groups: Dict[str, Dict[str, Any]] = {}
-    base_claims: Dict[str, Dict[str, Any]] = {}
-    base_tags: Dict[str, List[str]] = {}
     claim_assertion: Dict[str, str] = {}
     normal_assertion: Dict[str, str] = {}
     factor_assertion: Dict[str, str] = {}
     source_info: Dict[str, Dict[str, Any]] = {}
-    entity_core: Dict[str, Dict[str, Any]] = {}
+    fragment_ok: Dict[str, bool] = {}
     files_by_path = {str(f.get("path")): f for f in snapshot.get("files") or [] if isinstance(f, dict)}
     tree_cache: Dict[str, Optional[ast.AST]] = {}
     fn_cache: Dict[Tuple[str, str], Optional[ast.FunctionDef]] = {}
@@ -465,218 +949,288 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
                          and c.get("coverage") == "closed" and c.get("lifecycle", "active") == "active"), None)
         if nr_claim is None:
             continue
-        base_claims[nr_claim["id"]] = copy.deepcopy(nr_claim)
-        claim_result = str(nr_claim.get("value") or ent.get("result") or "")
         exit_root = _exit_root(ent, nr_claim, domain)
         roots[exit_root["id"]] = exit_root
         scope = {"entry": ent.get("name"), "domain": canonical, "coverage": nr_claim.get("coverage"),
                  "guards": [], "assumptions": ["env:math_int" if domain == "int" else "env:u32"]}
-        param_names = _param_names(fn)
         entry_scope = dict(nr_claim.get("scope") or {})
+        params_meta = [p for p in (ent.get("params") or []) if isinstance(p, dict) and p.get("name")]
+        param_names = _param_names(fn)
+        numeric_params = [str(p["name"]) for p in params_meta
+                          if str(p.get("kind") or "") == "num" and p.get("name") in param_names]
+        if not numeric_params:
+            numeric_params = [p for p in param_names if p not in
+                              {str(x["name"]) for x in params_meta if x.get("kind") == "bool"}]
         source_info[sid] = {"source": source, "file": file_rec, "fn": fn, "ret": ret_ast,
                             "domain": domain, "canonical": canonical, "param_names": param_names,
+                            "numeric_params": numeric_params,
                             "source_root": src_root["id"], "binding_root": bind_root["id"],
                             "exit_root": exit_root["id"], "nr_claim": nr_claim,
-                            "scope": scope, "entry_scope": entry_scope, "result": claim_result}
-        # normal_return assertion (carries the existing claim identity)
+                            "scope": scope, "entry_scope": entry_scope,
+                            "result": str(ent.get("result") or nr_claim.get("value") or "")}
+        frag = _straight_line_fragment(fn)
+        fragment_ok[sid] = frag
+    ctx = {"snapshot": snapshot, "functions": functions, "source_info": source_info,
+           "fragment_ok": fragment_ok, "calls_from": calls_from, "ops_by_id": ops_by_id,
+           "ops_by_loc": ops_by_loc, "ops_by_line": ops_by_line}
+    # Rebuild candidate return expressions first.  A function whose direct
+    # source expression cannot be reconstructed (indirect callbacks, ternary,
+    # loops, etc.) is outside this migration fragment: its pre-existing claims
+    # and tags are left untouched rather than silently promoted or downgraded.
+    raw_inline: Dict[str, Dict[str, Any]] = {}
+    for sid in sorted(fragment_ok):
+        if not fragment_ok.get(sid):
+            continue
+        raw_inline[sid] = _inline_function_return(sid, ctx, stack=())
+    migrated = [sid for sid in sorted(fragment_ok)
+                if fragment_ok.get(sid) and raw_inline[sid].get("supported")]
+    for sid in migrated:
+        info = source_info[sid]
+        nr_claim = info["nr_claim"]
+        canonical = info["canonical"]
+        provisional = str(nr_claim.get("value") or info.get("result") or "")
         aid = "as:%s:normal_return:%s" % (sid, canonical)
-        qkey = _sha_json({"subject": sid, "predicate": "normal_return", "expr": claim_result,
-                          "domain": canonical, "quantifier": "forall", "scope": entry_scope})
+        qkey = _sha_json({"subject": sid, "predicate": "normal_return", "expr": provisional,
+                          "domain": canonical, "quantifier": "forall", "scope": info["entry_scope"]})
         assertions[aid] = _assertion(
-            aid, sid, {"kind": "normal_return", "expr_id": "expr:%s:normal_return" % _short(claim_result)},
-            {"value": claim_result, "satisfies": True}, entry_scope, qkey, "return", canonical,
+            aid, sid, {"kind": "normal_return", "expr_id": "expr:%s:normal_return" % _short(provisional)},
+            {"value": provisional, "satisfies": False}, info["entry_scope"], qkey, "return", canonical,
             "forall", carried_claim_id=nr_claim["id"])
         normal_assertion[sid] = aid
         claim_assertion[nr_claim["id"]] = aid
-        # factor assertion where the return value is exactly k*x for one numeric param
-        factor = None
-        var = None
-        if len(param_names) >= 1:
-            # One numeric input: use the declared parameter name.
-            var = param_names[0]
-            factor = _factor_of(claim_result, var, domain)
-        if factor is not None and var is not None:
-            faid = "as:%s:return_scale:%s:%d" % (sid, canonical, factor)
-            fscope = {"entry": ent.get("name"), "domain": canonical, "input_slot": 0,
-                      "param": var, "coverage": nr_claim.get("coverage"), "guards": [],
-                      "assumptions": list(scope["assumptions"])}
-            fq = _sha_json({"subject": sid, "predicate": "return_scale", "input_slot": 0,
-                            "factor": factor, "domain": canonical, "quantifier": "forall",
-                            "scope": fscope})
-            assertions[faid] = _assertion(
-                faid, sid, {"kind": "return_scale", "input_slot": 0, "factor": factor,
-                            "slot_map_id": "map:%s:%s" % (sid, var)},
-                {"factor": factor, "param": var}, fscope, fq, "return", canonical, "forall")
-            factor_assertion[sid] = faid
-    # Build direct roots and composition groups per subject in deterministic order.
-    for sid in sorted(source_info):
+    # Rebuild and verify every migrated return expression from source + ops.
+    inline_results: Dict[str, Dict[str, Any]] = {}
+    for sid in migrated:
+        res = raw_inline[sid]
         info = source_info[sid]
-        ent = functions[sid]
         domain = info["domain"]
         canonical = info["canonical"]
-        nr_aid = normal_assertion[sid]
-        f_aid = factor_assertion.get(sid)
         nr_claim = info["nr_claim"]
-        result = info["result"]
-        calls = sorted(calls_from.get(sid, []), key=lambda o: str(o.get("id")))
-        # Find direct calls whose callee has an assertion already (normal / factor).
-        compose: List[Tuple[Dict[str, Any], Dict[str, Any], str, str, str]] = []
-        for op in calls:
-            callee = op.get("callee_entity")
-            if callee not in source_info or callee == sid:
-                continue
-            cinfo = source_info[callee]
-            if str(op.get("target_closure") or "closed") != "closed":
-                continue
-            inlined = _inline_call_in_caller(info["ret"], str(functions[callee].get("name") or ""), cinfo["fn"])
-            if not inlined:
-                continue
-            # The caller's engine result must agree with the source inlining.
-            agree = _poly_equal(inlined, result, domain)
-            if not agree or agree.get("status") != "equal":
-                continue
-            compose.append((op, cinfo, inlined, "ok", ""))
-        if compose:
-            # Compose only on resolved direct calls (one call chain; more calls
-            # remain explicit in events and certificate but premise per call).
-            op, cinfo, inlined, _, _ = compose[0]
-            call_root = _call_root(op, sid)
-            roots[call_root["id"]] = call_root
-            callee_sid = cinfo["nr_claim"]["subject"]
-            premise_nr = normal_assertion[callee_sid]
-            factor_group_ok = False
-            if f_aid and len(compose) == 1:
-                factor = assertions[f_aid]["predicate"]["factor"]
-                var = assertions[f_aid]["predicate"].get("param") or info["param_names"][0]
-                target_expr = "%d * %s" % (factor, var)
-                composed = _inline_call_in_caller(info["ret"], str(functions[callee_sid].get("name") or ""), cinfo["fn"])
-                cert_f = {"type": "poly-substitution-1",
-                          "inlined_expression": composed or inlined,
-                          "target_expression": target_expr,
-                          "callee_assertion": factor_assertion[callee_sid],
-                          "poly_certificate": _poly_equal(composed or inlined, target_expr, domain),
-                          "digest": _sha_json({"inlined": composed or inlined, "target": target_expr,
-                                               "premise": factor_assertion[callee_sid]})}
-                if cert_f["poly_certificate"] and cert_f["poly_certificate"].get("status") == "equal":
-                    gid = "g:%s:return_scale:%d:compose" % (sid, factor)
-                    _add_group(groups, assertions, roots, gid, "return.compose_call", f_aid, "+",
-                               "scope:" + sid + ":normal", [info["source_root"], info["binding_root"],
-                                                           info["exit_root"], call_root["id"]],
-                               [factor_assertion[callee_sid]], cert_f, [op["id"]],
-                               ["set:rule:return.compose_call:v1", "set:%s:definition_hash" % callee_sid,
-                                "set:%s:call:target" % callee_sid])
-                    factor_group_ok = True
-            # normal_return composition certificate; once a factor assertion is
-            # derived for the same proposition, a conflicting factor also
-            # blocks the carried normal_return/claim projection.
-            cert_nr = {"type": "poly-substitution-1",
-                       "inlined_expression": inlined, "caller_result": result,
-                       "callee_assertion": premise_nr,
-                       "poly_certificate": _poly_equal(inlined, result, domain),
-                       "digest": _sha_json({"inlined": inlined, "result": result,
-                                            "premise": premise_nr})}
-            if len(compose) == 1:
-                gid = "g:%s:normal_return:compose" % sid
-                premises_nr = [premise_nr] + ([f_aid] if factor_group_ok else [])
-                _add_group(groups, assertions, roots, gid, "return.compose_call", nr_aid, "+",
-                           "scope:" + sid + ":normal", [info["source_root"], info["binding_root"],
-                                                       info["exit_root"], call_root["id"]],
-                           premises_nr, cert_nr, [op["id"]],
-                           ["set:rule:return.compose_call:v1", "set:%s:definition_hash" % callee_sid,
-                            "set:%s:call:target" % callee_sid])
-        else:
-            # Direct local proof for normal_return and (when applicable) scale.
-            factor_group_ok = False
-            if f_aid:
-                factor = assertions[f_aid]["predicate"]["factor"]
-                var = assertions[f_aid]["predicate"].get("param") or info["param_names"][0]
-                target_expr = "%d * %s" % (factor, var)
-                cert_f = {"type": "poly-cert-1", "expression": result, "target_expression": target_expr,
-                          "physical_domain": domain,
-                          "poly_certificate": _poly_equal(result, target_expr, domain),
-                          "digest": _sha_json({"subject": sid, "expr": result, "factor": factor,
-                                               "domain": canonical})}
-                if cert_f["poly_certificate"] and cert_f["poly_certificate"].get("status") == "equal":
-                    gid = "g:%s:return_scale:%d:direct" % (sid, factor)
-                    _add_group(groups, assertions, roots, gid, "return.direct_poly", f_aid, "+",
-                               "scope:" + sid + ":normal", [info["source_root"], info["binding_root"], info["exit_root"]],
-                               [], cert_f, [], ["set:rule:return.direct_poly:v1", "set:%s:definition_hash" % sid])
-                    factor_group_ok = True
-            direct_cert = _poly_equal(result, result, domain)
-            if direct_cert and direct_cert.get("status") == "equal":
-                cert_nr = {"type": "poly-cert-1",
-                           "expression": result, "poly_certificate": direct_cert,
-                           "digest": _sha_json({"subject": sid, "expr": result, "domain": canonical})}
-                gid = "g:%s:normal_return:direct" % sid
-                _add_group(groups, assertions, roots, gid, "return.direct_poly", nr_aid, "+",
-                           "scope:" + sid + ":normal", [info["source_root"], info["binding_root"], info["exit_root"]],
-                           [f_aid] if factor_group_ok else [], cert_nr, [],
-                           ["set:rule:return.direct_poly:v1", "set:%s:definition_hash" % sid])
-    # Event-count assertions: for functions that act as callers or targets of
-    # direct calls, check exactly one call to each target actually called by
-    # some function in this snapshot.
-    for sid in sorted(source_info):
+        claim_value = str(nr_claim.get("value") or info["result"] or "")
+        ent_value = str(info.get("result") or "")
+        normal_aid = normal_assertion[sid]
+        proof_ready = False
+        factor = None
+        var = None
+        if res.get("supported"):
+            expr_text = str(res.get("expression_text") or "")
+            claim_poly = _poly_equal(expr_text, claim_value, domain)
+            entity_poly = _poly_equal(expr_text, ent_value, domain)
+            if not (claim_poly and claim_poly.get("status") == "equal"
+                    and entity_poly and entity_poly.get("status") == "equal"):
+                res = {"supported": False, "reason": "producer_result_mismatch_with_source",
+                       "expression_text": expr_text, "occurrences": res.get("occurrences") or []}
+            else:
+                proof_ready = True
+                # Assertion answer follows the verified engine/source expression;
+                # projection keeps the carried claim's original display value.
+                assertions[normal_aid]["answer"] = {"value": claim_value, "normalized_expression": expr_text,
+                                                    "satisfies": True}
+                assertions[normal_aid]["predicate"]["expr_id"] = "expr:%s:normal_return" % _short(expr_text)
+                assertions[normal_aid]["proposition"]["question_key"] = _sha_json(
+                    {"subject": sid, "predicate": "normal_return", "expr": claim_value,
+                     "domain": canonical, "quantifier": "forall", "scope": info["entry_scope"]})
+                if len(info["numeric_params"]) == 1:
+                    var = info["numeric_params"][0]
+                    factor = _factor_of(expr_text, var, domain)
+                if factor is not None and var is not None:
+                    faid = "as:%s:return_scale:%s:%d" % (sid, canonical, factor)
+                    fscope = {"entry": info["fn"].name, "domain": canonical, "input_slot": 0,
+                              "param": var, "coverage": nr_claim.get("coverage"), "guards": [],
+                              "assumptions": list(info["scope"]["assumptions"])}
+                    fq = _sha_json({"subject": sid, "predicate": "return_scale", "input_slot": 0,
+                                    "factor": factor, "domain": canonical, "quantifier": "forall",
+                                    "scope": fscope})
+                    assertions[faid] = _assertion(
+                        faid, sid, {"kind": "return_scale", "input_slot": 0, "factor": factor,
+                                    "slot_map_id": "map:%s:%s" % (sid, var)},
+                        {"factor": factor, "param": var}, fscope, fq, "return", canonical, "forall")
+                    factor_assertion[sid] = faid
+        if not proof_ready:
+            # Keep a migrated (quarantinable) goal for this fragment with no
+            # supporting group.  Its claim/tags must not remain proved downstream.
+            assertions[normal_aid]["answer"] = {"value": claim_value, "satisfies": False,
+                                                "proof_unavailable": str(res.get("reason") or "unknown")}
+        info["proof_ready"] = proof_ready
+        info["source_expression"] = str(res.get("expression_text") or "") if res.get("supported") else ""
+        info["inline"] = res
+        info["factor"] = factor
+        info["factor_var"] = var
+        inline_results[sid] = res
+
+    # Normal-return proof groups: direct source, or all callee normal_return
+    # premises plus every call occurrence/argument map/substitution.
+    for sid in migrated:
         info = source_info[sid]
-        if not called_targets or sid in called_targets and not calls_from.get(sid):
+        aid = normal_assertion[sid]
+        res = info["inline"]
+        if not info.get("proof_ready"):
             continue
-        for callee in sorted(called_targets):
-            if callee == sid or callee not in source_info:
+        occurrences = list(res.get("occurrences") or [])
+        if occurrences:
+            missing = [o for o in occurrences
+                       if not o.get("callee_entity") or o["callee_entity"] not in normal_assertion]
+            if missing:
+                info["proof_ready"] = False
+                assertions[aid]["answer"] = {"value": str(info["nr_claim"].get("value") or info["result"]),
+                                             "satisfies": False, "proof_unavailable": "missing_callee_normal_assertion"}
                 continue
-            direct = [o for o in calls_from.get(sid, []) if o.get("callee_entity") == callee]
-            # Only direct, closed-target calls are countable; other call ops
-            # make absence/count assertions unsafe.
-            total_calls = len(calls_from.get(sid, []))
-            all_closed = all(str(o.get("target_closure") or "closed") in ("closed", "conditional")
-                             for o in calls_from.get(sid, []))
-            if not all_closed:
+            call_roots: List[str] = []
+            occ_out: List[Dict[str, Any]] = []
+            premise_ids: List[str] = []
+            events: List[str] = []
+            for occ in occurrences:
+                op = ops_by_id.get(str(occ.get("operation_id") or ""))
+                if op is None:
+                    raise RuntimeError("missing call operation for inlined occurrence")
+                croot = _call_root(op, sid)
+                roots[croot["id"]] = croot
+                call_roots.append(croot["id"])
+                callee_sid = occ["callee_entity"]
+                can = normal_assertion[callee_sid]
+                premise_ids.append(can)
+                events.append(str(op.get("id")))
+                occ_out.append({
+                    "operation_id": op.get("id"), "callee_entity": callee_sid,
+                    "callee_normal_assertion": can,
+                    "callee_return_expression": occ.get("callee_return_expression"),
+                    "arguments": list(occ.get("arguments") or []),
+                    "parameter_map": dict(occ.get("parameter_map") or {}),
+                    "substituted_expression": occ.get("substituted_expression"),
+                })
+            expr_text = str(res.get("expression_text") or "")
+            cert = _seal_certificate({
+                "type": "poly-substitution-1", "subject": sid, "domain": info["canonical"],
+                "physical_domain": info["domain"], "inlined_expression": expr_text,
+                "caller_result": info["result"], "occurrences": occ_out,
+                "poly_certificate": _poly_equal(expr_text, info["result"], info["domain"]),
+            })
+            gid = "g:%s:normal_return:compose" % sid
+            root_ids = [info["source_root"], info["binding_root"], info["exit_root"]] + call_roots
+            _add_group(groups, assertions, roots, gid, "return.compose_call", aid, "+",
+                       "scope:" + sid + ":normal", root_ids, premise_ids, cert, events,
+                       ["set:rule:return.compose_call:v2"] +
+                       ["set:%s:definition_hash" % sid] +
+                       ["set:call:%s" % e for e in events])
+            groups[gid]["premises"] = [
+                {"role": "callee_return", "assertion": o["callee_normal_assertion"],
+                 "operation_id": o["operation_id"], "arguments": o["arguments"],
+                 "parameter_map": o["parameter_map"],
+                 "substitution": o["substituted_expression"]} for o in occ_out]
+        else:
+            expr_text = str(res.get("expression_text") or "")
+            cert = _seal_certificate({
+                "type": "poly-cert-1", "subject": sid, "domain": info["canonical"],
+                "physical_domain": info["domain"], "expression": expr_text,
+                "target_expression": info["result"],
+                "poly_certificate": _poly_equal(expr_text, info["result"], info["domain"]),
+            })
+            gid = "g:%s:normal_return:direct" % sid
+            _add_group(groups, assertions, roots, gid, "return.direct_poly", aid, "+",
+                       "scope:" + sid + ":normal",
+                       [info["source_root"], info["binding_root"], info["exit_root"]], [], cert, [],
+                       ["set:rule:return.direct_poly:v2", "set:%s:definition_hash" % sid])
+
+    # Factor scale proof is derived from the SAME subject's already-proved
+    # normal_return premise.  It never feeds back into that normal_return group.
+    for sid in migrated:
+        if sid not in factor_assertion:
+            continue
+        info = source_info[sid]
+        if not info.get("proof_ready"):
+            continue
+        aid = factor_assertion[sid]
+        factor = int(info["factor"])
+        var = info["factor_var"]
+        normal_aid = normal_assertion[sid]
+        expr_text = str(info["source_expression"] or "")
+        target_expr = "%d * %s" % (factor, var)
+        poly = _poly_equal(expr_text, target_expr, info["domain"])
+        if not (poly and poly.get("status") == "equal"):
+            continue
+        cert = _seal_certificate({
+            "type": "poly-cert-1", "subject": sid, "domain": info["canonical"],
+            "physical_domain": info["domain"], "expression": expr_text,
+            "target_expression": target_expr, "premise_normal_assertion": normal_aid,
+            "poly_certificate": poly,
+        })
+        has_occ = bool((info["inline"].get("occurrences") or []))
+        gid = "g:%s:return_scale:%d:%s" % (sid, factor, "compose" if has_occ else "direct")
+        _add_group(groups, assertions, roots, gid, "return.direct_poly", aid, "+",
+                   "scope:" + sid + ":normal",
+                   [info["source_root"], info["binding_root"], info["exit_root"]], [normal_aid], cert, [],
+                   ["set:rule:return.direct_poly:v2", "set:%s:definition_hash" % sid,
+                    "set:%s:normal_return" % sid])
+        groups[gid]["premises"] = [{"role": "return_value", "assertion": normal_aid,
+                                    "substitution": expr_text}]
+
+    # Path-sensitive call-count assertions: actual targets, explicit legacy /
+    # protection targets, plus zero-call controls for registered targets when
+    # a caller has no actual call (K2 preview->scale and 27-row straight controls).
+    count_pairs = _select_count_targets(snapshot, functions, source_info, calls_from,
+                                        actual_by_subject, called_targets)
+    for sid, callee in count_pairs:
+        info = source_info.get(sid)
+        if info is None:
+            continue
+        analysis = analyze_call_paths(sid, callee, ctx)
+        if not analysis.get("supported"):
+            continue
+        nr_claim = info["nr_claim"]
+        aid = "as:%s:call_count:%s:1" % (sid, callee)
+        if aid in assertions:
+            continue
+        paths = analysis["paths"]
+        all_one = bool(analysis["all_paths_one"])
+        target_events: List[str] = []
+        for p in paths:
+            for e in p["event_ids"]:
+                if e not in target_events:
+                    target_events.append(e)
+        event_set = sorted({e for p in paths for e in p["all_event_ids"]})
+        all_ops = sorted({str(o.get("id")) for o in calls_from.get(sid, [])})
+        cscope = {"entry": info["fn"].name, "target": callee,
+                  "observation": "calls", "quantifier": "per_normal_execution",
+                  "coverage": nr_claim.get("coverage"), "guards": [],
+                  "condition_model": "boolean-name-paths-v1"}
+        cq = _sha_json({"subject": sid, "target": callee, "predicate": "call_count",
+                        "count": 1, "domain": "events", "scope": cscope})
+        assertions[aid] = _assertion(
+            aid, sid, {"kind": "call_count", "callee_id": callee, "count": 1},
+            {"count": 1, "satisfies": all_one,
+             "observed_counts": sorted({p["count"] for p in paths})}, cscope, cq, "calls", "events",
+            "per_normal_execution")
+        scan_sig = {"subject": sid, "callee": callee, "paths": [
+            {"conditions": p["conditions"], "event_ids": p["event_ids"],
+             "all_event_ids": p["all_event_ids"], "count": p["count"]} for p in paths],
+            "all_operation_ids": all_ops}
+        srid = "root:%s:call_scan:%s:%s" % (sid, callee, _short(scan_sig))
+        roots[srid] = {"id": srid, "kind": "call_event_scan", "subject_id": sid,
+                       "target_id": callee, "operation_ids": all_ops,
+                       "event_ids": sorted(event_set), "target_event_ids": target_events,
+                       "paths": scan_sig["paths"], "observed_counts": sorted({p["count"] for p in paths}),
+                       "target_closure": "closed",
+                       "producer": {"kind": "normal_path_call_scan", "rule": "call.path_scan_v2"},
+                       "lifecycle": "active",
+                       "trust_boundary": "direct resolved call events over enumerated feasible normal paths; unsupported control flow yields no count claim"}
+        witness = None
+        if not all_one:
+            w = analysis.get("witness")
+            if w is None:
                 continue
-            count = len(direct)
-            aid = "as:%s:call_count:%s:1" % (sid, callee)
-            cscope = {"entry": functions[sid].get("name"), "target": callee,
-                      "observation": "calls", "quantifier": "per_normal_execution",
-                      "coverage": info["nr_claim"].get("coverage"), "guards": []}
-            cq = _sha_json({"subject": sid, "target": callee, "predicate": "call_count",
-                            "count": 1, "domain": "events", "scope": cscope})
-            assertions[aid] = _assertion(
-                aid, sid, {"kind": "call_count", "callee_id": callee, "count": 1},
-                {"count": 1, "observed_direct_calls": count}, cscope, cq, "calls", "events",
-                "per_normal_execution")
-            scan_root_sig = {"subject": sid, "callee": callee, "ops": [o.get("id") for o in direct],
-                             "all_ops": [o.get("id") for o in calls_from.get(sid, [])],
-                             "all_closed": all_closed}
-            srid = "root:%s:call_scan:%s:%s" % (sid, callee, _short(scan_root_sig))
-            roots[srid] = {"id": srid, "kind": "call_event_scan", "subject_id": sid,
-                           "target_id": callee, "operation_ids": [o.get("id") for o in direct],
-                           "all_operation_ids": [o.get("id") for o in calls_from.get(sid, [])],
-                           "count": count, "target_closure": "closed" if all_closed else "open",
-                           "producer": {"kind": "direct_call_scan", "rule": "call.scan_v1"},
-                           "lifecycle": "active", "trust_boundary": "direct call operations in this snapshot; indirect/unknown targets must be closed or absent"}
-            certificate = {"type": "event-count-1", "subject": sid, "callee": callee,
-                           "expected": 1, "observed": count,
-                           "event_ids": [o.get("id") for o in direct],
-                           "scanned_operation_ids": [o.get("id") for o in calls_from.get(sid, [])],
-                           "all_targets_closed": all_closed,
-                           "digest": _sha_json(scan_root_sig)}
-            gid = "g:%s:call_count:%s:%s" % (sid, callee, "positive" if count == 1 else "counter")
-            _add_group(groups, assertions, roots, gid, "call.count_exact", aid,
-                       "+" if count == 1 else "-", "scope:%s:calls:%s" % (sid, callee),
-                       [info["source_root"], info["exit_root"], srid], [], certificate,
-                       [o.get("id") for o in direct],
-                       ["set:rule:call.count_exact:v1", "set:%s:calls:%s:events" % (sid, callee)])
-    # Only assertions with at least one constructive/refuting group are
-    # migrated.  Unsupported functions stay on their pre-existing claims and
-    # are not promoted, nor silently downgraded, by this minimal chain.
-    grouped_targets = {g["target"] for g in groups.values()}
-    orphans = [aid for aid in assertions if aid not in grouped_targets]
-    for aid in orphans:
-        assertions.pop(aid, None)
-    normal_assertion = {k: v for k, v in normal_assertion.items() if v in assertions}
-    factor_assertion = {k: v for k, v in factor_assertion.items() if v in assertions}
-    claim_assertion = {k: v for k, v in claim_assertion.items() if v in assertions}
-    # Drop factor/normal assertion ids from group premises if an orphan was removed.
-    for g in groups.values():
-        g["premise_ids"] = [p for p in (g.get("premise_ids") or []) if p in assertions]
-        g["premises"] = [p for p in (g.get("premises") or []) if p.get("assertion") in assertions]
+            witness = {"expected": 1, "observed": w["count"], "conditions": w["conditions"],
+                       "bindings": w["witness"], "event_ids": w["event_ids"]}
+        cert = _seal_certificate({
+            "type": "event-count-paths-1", "subject": sid, "callee": callee,
+            "expected": 1, "paths": [dict(p) for p in paths], "witness": witness,
+            "all_paths_one": all_one, "all_operation_ids": all_ops,
+            "condition_model": "boolean-name-paths-v1",
+        })
+        gid = "g:%s:call_count:%s:%s" % (sid, callee, "positive" if all_one else "counter")
+        _add_group(groups, assertions, roots, gid, "call.count_exact", aid,
+                   "+" if all_one else "-", "scope:%s:calls:%s" % (sid, callee),
+                   [info["source_root"], info["exit_root"], srid], [], cert, target_events,
+                   ["set:rule:call.count_exact:v2", "set:%s:calls:%s:events" % (sid, callee)])
 
     # Settlement kernel: all roots available except explicit revocations.
     all_root_ids = sorted(roots)
@@ -687,7 +1241,6 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
     from .proof_dependency import settle_dependency_graph
     settled = settle_dependency_graph(sorted(assertions), available_roots, candidates)
     decisions = dict(settled.decisions)
-    # Record assertion outcomes, lifecycle and proof eligibility.
     conflict_assertions = [aid for aid, dec in decisions.items() if dec == "conflict"]
     for aid, a in assertions.items():
         dec = decisions.get(aid, "unknown")
@@ -719,7 +1272,7 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         qk = a["proposition"]["question_key"]
         question_assertions.setdefault(qk, []).append(aid)
         if decisions.get(aid) == "conflict":
-            question_possible.setdefault(qk, []).extend(sorted(g for g in a["group_ids"]))
+            question_possible.setdefault(qk, []).extend(sorted(a["group_ids"]))
         else:
             question_possible.setdefault(qk, [])
         assertion_groups[aid] = sorted(g["id"] for g in groups.values() if g["target"] == aid)
@@ -772,21 +1325,22 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
             "used_groups": list(settled.used_groups), "cycles_removed": list(settled.cycles_removed),
             "revoked_roots": sorted(revoked_r), "revoked_groups": sorted(revoked_g),
             "available_roots": available_roots,
+            "unknown_revoked_roots": sorted(r for r in revoked_r if r not in roots),
+            "unknown_revoked_groups": sorted(g for g in revoked_g if g not in groups),
         },
-        "projection_base": {"claims": base_claims, "entity_tags": base_tags,
+        "revoked_roots": sorted(revoked_r), "revoked_groups": sorted(revoked_g),
+        "projection_base": {"claims": {}, "entity_tags": {},
                             "structure": copy.deepcopy(snapshot.get("structure")),
                             "equif_relations": [copy.deepcopy(r) for r in (snapshot.get("relations") or [])
                                                 if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]},
         "claim_assertion": claim_assertion,
         "normal_assertions": normal_assertion, "factor_assertions": factor_assertion,
     }
-    # Base maps are filled later from snapshot originals to keep revoke reversible.
     graph["_meta"] = {"root_count": len(roots), "group_count": len(groups), "assertion_count": len(assertions)}
     graph["digest"] = proof_graph_digest(graph)
     meta = {"claim_assertion": claim_assertion, "normal_assertion": normal_assertion,
             "factor_assertion": factor_assertion}
     return graph, meta
-
 
 def verify_reverse_indexes(graph: Dict[str, Any]) -> List[str]:
     """Recompute every reverse index from forward records and compare."""
@@ -1003,10 +1557,269 @@ def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (
     return out
 
 
+def _validate_extra_group(graph: Dict[str, Any], snapshot: Dict[str, Any],
+                          raw: Any, *, allow_revoked_roots: bool = False) -> Dict[str, Any]:
+    """Validate one externally appended support/refutation group.
+
+    The same registered rule/version, target predicate, subject-owned roots,
+    premises and certificate content are checked BEFORE the group enters the
+    settlement kernel.  A `type` string, registered ID or matching digest alone
+    is never enough: expression/event certificates are independently replayed.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("extra group must be an object")
+    gid = str(raw.get("id") or "").strip()
+    if not gid:
+        raise ValueError("extra group needs id")
+    assertions = graph.get("assertions") or {}
+    groups = graph.get("groups") or {}
+    roots = graph.get("roots") or {}
+    if gid in groups or gid in assertions or gid in roots:
+        raise ValueError("extra group id collides with an existing record: " + gid)
+    target = str(raw.get("target") or "")
+    if target not in assertions:
+        raise ValueError("extra group target is not a registered assertion: " + target)
+    assertion = assertions[target]
+    direction = raw.get("direction")
+    if direction not in ("+", "-"):
+        raise ValueError("extra group direction must be exactly + or -")
+    scope_id = str(raw.get("scope_id") or "").strip()
+    if not scope_id:
+        raise ValueError("extra group needs explicit scope_id")
+    rule_obj = raw.get("rule") if isinstance(raw.get("rule"), dict) else {}
+    rid = str(rule_obj.get("id") or raw.get("rule_id") or "")
+    graph_rules = graph.get("rules") if isinstance(graph.get("rules"), dict) else RULE_REGISTRY
+    if rid not in RULE_REGISTRY or rid not in graph_rules:
+        raise ValueError("extra group uses unregistered rule: " + rid)
+    expected_version = int((graph_rules.get(rid) or RULE_REGISTRY[rid]).get("version") or 0)
+    supplied_version = rule_obj.get("version", raw.get("rule_version"))
+    if supplied_version is not None and (type(supplied_version) is not int or supplied_version != expected_version):
+        raise ValueError("extra group rule version mismatch")
+    root_ids_raw = raw.get("root_ids")
+    if not isinstance(root_ids_raw, list) or not root_ids_raw:
+        raise ValueError("extra group needs registered roots")
+    root_ids = [str(x) for x in root_ids_raw]
+    if len(set(root_ids)) != len(root_ids):
+        raise ValueError("extra group has duplicate root")
+    revoked_roots = set(graph.get("revoked_roots") or (graph.get("settlement") or {}).get("revoked_roots") or [])
+    subject_id = str(assertion.get("subject_id") or "")
+    chosen_roots = []
+    for rid0 in root_ids:
+        root = roots.get(rid0)
+        if not isinstance(root, dict):
+            raise ValueError("extra group references unknown root: " + rid0)
+        if root.get("lifecycle", "active") != "active" or (rid0 in revoked_roots and not allow_revoked_roots):
+            raise ValueError("extra group uses inactive/revoked root: " + rid0)
+        if str(root.get("subject_id") or "") != subject_id:
+            raise ValueError("cross-subject root for extra group: " + rid0)
+        chosen_roots.append(root)
+    kinds = [str(r.get("kind") or "") for r in chosen_roots]
+    predicate = assertion.get("predicate") or {}
+    pred_kind = str(predicate.get("kind") or "")
+    if rid == "return.direct_poly":
+        if pred_kind not in ("normal_return", "return_scale"):
+            raise ValueError("return.direct_poly cannot prove predicate " + pred_kind)
+        required = {"source_anchor", "binding_contract", "closure_record"}
+        allowed = set(required)
+        if direction != "+":
+            raise ValueError("return.direct_poly only registers positive support; refutation needs a witnessed rule")
+    elif rid == "return.compose_call":
+        if pred_kind not in ("normal_return", "return_scale"):
+            raise ValueError("return.compose_call cannot prove predicate " + pred_kind)
+        required = {"source_anchor", "binding_contract", "closure_record", "call_binding"}
+        allowed = set(required)
+        if direction != "+":
+            raise ValueError("return.compose_call only registers positive support")
+    elif rid == "call.count_exact":
+        if pred_kind != "call_count":
+            raise ValueError("call.count_exact cannot prove predicate " + pred_kind)
+        required = {"source_anchor", "closure_record", "call_event_scan"}
+        allowed = set(required)
+        if direction not in ("+", "-"):
+            raise ValueError("invalid call count direction")
+    else:
+        raise ValueError("rule has no production validator: " + rid)
+    if any(k not in allowed for k in kinds):
+        raise ValueError("unexpected root role for extra group: " + ",".join(kinds))
+    if any(k not in kinds for k in required):
+        raise ValueError("missing required root role for extra group: " + ",".join(sorted(required - set(kinds))))
+    premise_raw = raw.get("premise_ids") or []
+    if not isinstance(premise_raw, list):
+        raise ValueError("extra group premise_ids must be a list")
+    premise_ids = [str(x) for x in premise_raw]
+    if any(p not in assertions for p in premise_ids):
+        raise ValueError("extra group has unresolved premise")
+    cert = raw.get("certificate")
+    if not isinstance(cert, dict):
+        raise ValueError("extra group needs a typed certificate")
+    expected_cert_type = str((RULE_REGISTRY[rid]).get("certificate") or "")
+    if cert.get("type") != expected_cert_type:
+        raise ValueError("extra group certificate type mismatch: %s != %s" % (cert.get("type"), expected_cert_type))
+    domain = "int" if str(assertion.get("domain") or "") == "math_int" else "u32"
+    # Check every duplicated premise requirement still exists; group premises
+    # may repeat a shared callee assertion for distinct call positions.
+    if rid in ("return.direct_poly", "return.compose_call"):
+        if pred_kind == "normal_return":
+            if rid == "return.direct_poly" and premise_ids:
+                raise ValueError("direct normal_return proof must not take premises")
+            if rid == "return.compose_call" and not premise_ids:
+                raise ValueError("composed proof needs callee normal_return premises")
+            expr = cert.get("expression") if rid == "return.direct_poly" else cert.get("inlined_expression")
+            if not isinstance(expr, str) or not expr.strip():
+                raise ValueError("certificate missing source expression")
+            answer = str((assertion.get("answer") or {}).get("value") or "")
+            result_text = str(cert.get("target_expression") if rid == "return.direct_poly" else cert.get("caller_result") or "")
+            if not answer or not result_text:
+                raise ValueError("certificate missing target expression")
+            eq = _poly_equal(expr, answer, domain)
+            eq2 = _poly_equal(expr, result_text, domain)
+            pc = cert.get("poly_certificate")
+            if not (isinstance(eq, dict) and eq.get("status") == "equal"
+                    and isinstance(eq2, dict) and eq2.get("status") == "equal"
+                    and isinstance(pc, dict) and pc.get("status") == "equal"):
+                raise ValueError("certificate expression does not replay to the proposition")
+            if rid == "return.direct_poly":
+                if cert.get("subject") is not None and str(cert.get("subject")) != subject_id:
+                    raise ValueError("certificate subject mismatch")
+            else:
+                occurrences = cert.get("occurrences")
+                ops = {str(o.get("id")): o for o in (snapshot.get("operations") or []) if isinstance(o, dict)}
+                if not isinstance(occurrences, list) or not occurrences:
+                    raise ValueError("composed certificate needs call occurrences")
+                if len(premise_ids) != len(occurrences):
+                    raise ValueError("composed certificate premise/occurrence count mismatch")
+                for occ, pid in zip(occurrences, premise_ids):
+                    if not isinstance(occ, dict):
+                        raise ValueError("malformed call occurrence")
+                    op = ops.get(str(occ.get("operation_id") or ""))
+                    if op is None or str(op.get("entity_id") or "") != subject_id:
+                        raise ValueError("call occurrence operation not owned by subject")
+                    if str(op.get("target_closure") or "closed") != "closed":
+                        raise ValueError("call occurrence target closure not closed")
+                    callee = occ.get("callee_entity")
+                    if pid not in normal_assertion_ids_for(assertions, callee):
+                        raise ValueError("callee premise does not match call occurrence")
+                    if not isinstance(occ.get("substituted_expression"), str) or not occ.get("substituted_expression"):
+                        raise ValueError("call occurrence missing substituted expression")
+                    if not isinstance(occ.get("argument_expressions"), list) and not isinstance(occ.get("arguments"), list):
+                        raise ValueError("call occurrence missing argument mapping")
+                    if not isinstance(occ.get("parameter_map"), dict):
+                        raise ValueError("call occurrence missing parameter map")
+                    if isinstance(cert.get("subject"), str) and cert.get("subject") != subject_id:
+                        raise ValueError("certificate subject mismatch")
+        else:  # return_scale
+            factor = predicate.get("factor")
+            param = str(predicate.get("param") or (assertion.get("answer") or {}).get("param") or "")
+            if type(factor) is not int or not param:
+                raise ValueError("scale assertion lacks factor/parameter identity")
+            expr = cert.get("expression") if rid == "return.direct_poly" else cert.get("inlined_expression")
+            target_expr = str(cert.get("target_expression") or "")
+            if not isinstance(expr, str) or not expr.strip() or not target_expr:
+                raise ValueError("scale certificate missing expression or target")
+            expected_target = "%d * %s" % (factor, param)
+            eq = _poly_equal(expr, target_expr, domain)
+            eq2 = _poly_equal(target_expr, expected_target, domain)
+            pc = cert.get("poly_certificate")
+            if not (isinstance(eq, dict) and eq.get("status") == "equal"
+                    and isinstance(eq2, dict) and eq2.get("status") == "equal"
+                    and isinstance(pc, dict) and pc.get("status") == "equal"):
+                raise ValueError("scale certificate does not replay to the requested factor")
+            own_normal = str((graph.get("normal_assertions") or {}).get(subject_id) or "")
+            if rid == "return.direct_poly":
+                if premise_ids != [own_normal] or not own_normal:
+                    raise ValueError("scale proof must take exactly its own normal_return premise")
+                if str(cert.get("premise_normal_assertion") or "") != own_normal:
+                    raise ValueError("scale certificate premise binding mismatch")
+                subject_info = (snapshot.get("entities") or [])
+            else:
+                if premise_ids != [own_normal] or not own_normal:
+                    raise ValueError("composed scale proof must take its own normal_return premise")
+    else:  # call.count_exact
+        if premise_ids:
+            raise ValueError("call count proof must not take assertion premises")
+        callee = str(predicate.get("callee_id") or "")
+        if not callee or predicate.get("count") != 1:
+            raise ValueError("call count assertion has invalid target/count")
+        paths = cert.get("paths")
+        ops = {str(o.get("id")): o for o in (snapshot.get("operations") or []) if isinstance(o, dict)}
+        functions = {e.get("id") for e in snapshot.get("entities") or [] if e.get("kind") == "function"}
+        if not isinstance(paths, list) or not paths:
+            raise ValueError("call count certificate needs feasible normal paths")
+        recomputed_counts = []
+        for path in paths:
+            if not isinstance(path, dict):
+                raise ValueError("malformed path record")
+            conds = path.get("conditions")
+            if not isinstance(conds, list) or _condition_consistent([str(x) for x in conds]) is None:
+                raise ValueError("infeasible or malformed path condition")
+            evs = path.get("event_ids")
+            if not isinstance(evs, list):
+                raise ValueError("path missing event list")
+            recomputed = []
+            for eid in evs:
+                op = ops.get(str(eid))
+                if op is None or str(op.get("entity_id") or "") != subject_id:
+                    raise ValueError("count path event not owned by subject")
+                if str(op.get("target_closure") or "closed") != "closed":
+                    raise ValueError("count path target closure open")
+                target_id = _op_target(op, functions)
+                if target_id is None:
+                    raise ValueError("count path event has unresolved target")
+                if target_id == callee:
+                    recomputed.append(str(eid))
+            if len(recomputed) != len(evs) or path.get("count") != len(recomputed) or len(set(evs)) != len(evs):
+                raise ValueError("path event count does not replay")
+            recomputed_counts.append(len(recomputed))
+        all_one = all(c == 1 for c in recomputed_counts)
+        if (direction == "+") != all_one:
+            raise ValueError("call count direction disagrees with replayed paths")
+        if cert.get("all_paths_one") is not all_one:
+            raise ValueError("call count all_paths_one flag mismatch")
+        if direction == "-":
+            witness = cert.get("witness")
+            if not isinstance(witness, dict) or witness.get("observed") == 1 or witness.get("expected") != 1:
+                raise ValueError("refuting call count needs a concrete non-one witness")
+            if witness.get("observed") not in recomputed_counts:
+                raise ValueError("call count witness does not match a path")
+            if _condition_consistent([str(x) for x in (witness.get("conditions") or [])]) is None:
+                raise ValueError("call count witness condition infeasible")
+        elif cert.get("witness") is not None:
+            raise ValueError("positive call count must not carry counterexample witness")
+    # Digest, when serialized, must bind the exact content; recomputation above
+    # remains authoritative regardless.
+    digest = cert.get("digest")
+    if digest is not None and digest != _seal_certificate(cert).get("digest"):
+        raise ValueError("certificate digest does not bind its content")
+    events_raw = raw.get("event_ids") or []
+    if not isinstance(events_raw, list):
+        raise ValueError("extra group event_ids must be a list")
+    events = [str(e) for e in events_raw]
+    ops = {str(o.get("id")): o for o in (snapshot.get("operations") or []) if isinstance(o, dict)}
+    for e in events:
+        op = ops.get(e)
+        if op is None or str(op.get("entity_id") or "") != subject_id:
+            raise ValueError("extra group event not an operation of the subject: " + e)
+    watch = raw.get("watch")
+    if watch is None:
+        watch = ["set:rule:%s:v%d" % (rid, expected_version)]
+    if not isinstance(watch, list) or any(not isinstance(x, str) or not x for x in watch):
+        raise ValueError("extra group watch list malformed")
+    return {"id": gid, "target": target, "direction": direction, "rule_id": rid,
+            "scope_id": scope_id, "root_ids": root_ids, "premise_ids": premise_ids,
+            "certificate": copy.deepcopy(cert), "events": events, "watch": [str(x) for x in watch],
+            "raw": copy.deepcopy(raw)}
+
+
+def normal_assertion_ids_for(assertions: Dict[str, Dict[str, Any]], subject: Any) -> Set[str]:
+    return {aid for aid, a in assertions.items()
+            if a.get("subject_id") == subject and (a.get("predicate") or {}).get("kind") == "normal_return"}
+
+
 def settle_snapshot_proof(snapshot: Dict[str, Any], *, revoked_roots: Optional[Iterable[str]] = None,
                           revoked_groups: Optional[Iterable[str]] = None,
                           extra_groups: Optional[Sequence[Dict[str, Any]]] = None,
-                          replace: bool = False) -> Dict[str, Any]:
+                          replace: bool = False,
+                          allow_revoked_attachments: bool = False) -> Dict[str, Any]:
     """Re-settle an existing proof graph with revocation/failure overrides.
 
     Returns a new snapshot; the input snapshot is not modified.  Revocations
@@ -1029,56 +1842,49 @@ def settle_snapshot_proof(snapshot: Dict[str, Any], *, revoked_roots: Optional[I
     # Re-run settlement on forward graph without rebuilding roots from scratch.
     assertions = graph.get("assertions") or {}
     groups = graph.get("groups") or {}
-    # Additional registered evidence groups (e.g. a concrete counterexample or
-    # a second independent support path).  They must point at existing
-    # assertions/roots and use a registered rule; nothing self-signs here.
+    # Additional registered evidence groups go through the same strict
+    # validation as production builders before touching the settlement kernel.
+    attachments = list(copy.deepcopy(graph.get("attachments") or []))
     for raw in extra_groups or []:
-        if not isinstance(raw, dict) or not raw.get("id"):
-            raise ValueError("extra group needs id")
-        gid = str(raw["id"])
-        if gid in (graph.get("roots") or {}):
-            raise ValueError("extra group id collides with a root: " + gid)
-        tgt = str(raw.get("target") or "")
-        if tgt not in assertions:
-            raise ValueError("extra group target is not a registered assertion: " + tgt)
-        direction = str(raw.get("direction") or "+")
-        if direction not in ("+", "-"):
-            raise ValueError("extra group direction must be + or -")
-        rule = raw.get("rule") if isinstance(raw.get("rule"), dict) else {"id": raw.get("rule_id")}
-        rid = str((rule or {}).get("id") or (rule or {}).get("rule_id") or "")
-        if rid not in RULE_REGISTRY:
-            raise ValueError("extra group uses unregistered rule: " + rid)
-        root_ids = [str(x) for x in (raw.get("root_ids") or [])]
-        if not root_ids or any(r not in (graph.get("roots") or {}) for r in root_ids):
-            raise ValueError("extra group needs existing registered roots")
-        premise_ids = [str(x) for x in (raw.get("premise_ids") or [])]
-        if any(p not in assertions for p in premise_ids):
-            raise ValueError("extra group has an unresolved premise")
-        cert = raw.get("certificate") if isinstance(raw.get("certificate"), dict) else {}
-        if not cert or not cert.get("type"):
-            raise ValueError("extra group needs a typed certificate")
-        events = [str(x) for x in (raw.get("event_ids") or [])]
-        watch = [str(x) for x in (raw.get("watch") or ["set:rule:%s:v1" % rid])]
-        scope_id = str(raw.get("scope_id") or "scope:extra:" + gid)
-        _add_group(groups, assertions, graph["roots"], gid, rid, tgt, direction, scope_id,
-                   root_ids, premise_ids, copy.deepcopy(cert), events, watch)
+        valid = _validate_extra_group(graph, snapshot, raw,
+                                      allow_revoked_roots=allow_revoked_attachments)
+        gid = valid["id"]
+        rid = valid["rule_id"]
+        tgt = valid["target"]
+        _add_group(groups, assertions, graph["roots"], gid, rid, tgt, valid["direction"],
+                   valid["scope_id"], valid["root_ids"], valid["premise_ids"],
+                   valid["certificate"], valid["events"], valid["watch"])
         group = copy.deepcopy(groups[gid])
         group["payload"] = copy.deepcopy(raw.get("payload") or {})
-        group["source"] = str(raw.get("source") or "registered-extra-evidence")
+        group["source"] = str(raw.get("source") or "validated-extra-evidence")
+        # Preserve repeated premise occurrences supplied by a validated caller.
+        if isinstance(raw.get("premises"), list):
+            group["premises"] = copy.deepcopy(raw["premises"])
         groups[gid] = group
-        # Extend reverse maps for the added forward group; settlement below
-        # recomputes conflict-question entries.
         rev0 = graph.setdefault("reverse", {})
         rev0.setdefault("assertion_to_groups", {}).setdefault(tgt, []).append(gid)
-        for r in root_ids:
+        for r in valid["root_ids"]:
             rev0.setdefault("root_to_dependent_groups", {}).setdefault(r, []).append(gid)
-        for e in events:
+        for e in valid["events"]:
             rev0.setdefault("event_to_dependent_groups", {}).setdefault(e, []).append(gid)
-        for p in premise_ids:
+        for p in valid["premise_ids"]:
             rev0.setdefault("premise_to_dependent_groups", {}).setdefault(p, []).append(gid)
         rev0.setdefault("rule_to_dependent_groups", {}).setdefault(rid, []).append(gid)
-        for w in watch:
+        for w in valid["watch"]:
             rev0.setdefault("set_rule_to_dependents", {}).setdefault(w, []).append(gid)
+        attachments.append({
+            "id": gid, "target": tgt, "direction": valid["direction"],
+            "rule_id": rid, "rule_version": RULE_REGISTRY[rid]["version"],
+            "scope_id": valid["scope_id"], "root_ids": list(valid["root_ids"]),
+            "premise_ids": list(valid["premise_ids"]),
+            "certificate": copy.deepcopy(valid["certificate"]),
+            "event_ids": list(valid["events"]), "watch": list(valid["watch"]),
+            "premises": copy.deepcopy(group.get("premises") or []),
+            "payload": copy.deepcopy(group.get("payload") or {}),
+            "source": str(raw.get("source") or "validated-extra-evidence"),
+        })
+    if attachments:
+        graph["attachments"] = attachments
     for key in ("assertion_to_groups", "root_to_dependent_groups", "event_to_dependent_groups",
                 "premise_to_dependent_groups", "rule_to_dependent_groups", "set_rule_to_dependents"):
         rvmap = graph.setdefault("reverse", {}).get(key)
@@ -1296,6 +2102,605 @@ def proof_view(snapshot: Dict[str, Any], *, subject_id: Optional[str] = None,
     }
 
 
+def _version_tuple(text: Any) -> Tuple[int, ...]:
+    out = []
+    for part in str(text or "").replace("ca-", "").split("."):
+        if part.isdigit():
+            out.append(int(part))
+    return tuple(out)
+
+
+def _root_role_errors(graph: Dict[str, Any], g: Dict[str, Any], pred: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    gid = str(g.get("id") or "?")
+    rid = str((g.get("rule") or {}).get("id") or "?")
+    roots = graph.get("roots") or {}
+    assertions = graph.get("assertions") or {}
+    target = assertions.get(str(g.get("target") or "")) or {}
+    subject = str(target.get("subject_id") or "")
+    chosen = []
+    for root_id in g.get("root_ids") or []:
+        r = roots.get(str(root_id))
+        if not isinstance(r, dict):
+            errors.append("dangling_root:%s:%s" % (gid, root_id)); continue
+        chosen.append(r)
+        if str(r.get("subject_id") or "") != subject:
+            errors.append("cross_subject_root:%s:%s" % (gid, root_id))
+        if r.get("lifecycle", "active") != "active":
+            errors.append("inactive_root:%s:%s" % (gid, root_id))
+    kinds = [str(r.get("kind") or "") for r in chosen]
+    if rid in ("return.direct_poly", "return.compose_call"):
+        required = {"source_anchor", "binding_contract", "closure_record"}
+        if rid == "return.compose_call":
+            required.add("call_binding")
+        if any(k not in required for k in kinds) or any(k not in kinds for k in required):
+            errors.append("root_roles_mismatch:%s:%s" % (gid, ",".join(kinds)))
+        if rid == "return.direct_poly" and pred.get("kind") == "normal_return":
+            if g.get("premise_ids"):
+                errors.append("direct_normal_has_premise:%s" % gid)
+        if rid == "return.direct_poly" and pred.get("kind") == "return_scale":
+            normal = str((graph.get("normal_assertions") or {}).get(subject) or "")
+            if not normal or list(g.get("premise_ids") or []) != [normal]:
+                errors.append("scale_premise_not_own_normal:%s" % gid)
+    elif rid == "call.count_exact":
+        required = {"source_anchor", "closure_record", "call_event_scan"}
+        if any(k not in required for k in kinds) or any(k not in kinds for k in required):
+            errors.append("count_root_roles_mismatch:%s:%s" % (gid, ",".join(kinds)))
+        if pred.get("kind") != "call_count" or g.get("premise_ids"):
+            errors.append("count_predicate_or_premise_invalid:%s" % gid)
+        scan = next((r for r in chosen if r.get("kind") == "call_event_scan"), None)
+        if scan is None or str(scan.get("target_id") or "") != str(pred.get("callee_id") or "") \
+                or str(scan.get("subject_id") or "") != subject:
+            errors.append("count_scan_binding_mismatch:%s" % gid)
+    return errors
+
+
+def _certificate_errors(graph: Dict[str, Any], snapshot: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    assertions = graph.get("assertions") or {}
+    groups = graph.get("groups") or {}
+    ops = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
+    functions = {str(e.get("id")) for e in snapshot.get("entities") or []
+                 if isinstance(e, dict) and e.get("kind") == "function"}
+    for gid, g in sorted(groups.items()):
+        target = str(g.get("target") or "")
+        a = assertions.get(target)
+        if not isinstance(a, dict):
+            errors.append("group_target_missing:%s" % gid); continue
+        pred = a.get("predicate") or {}
+        rule = g.get("rule") if isinstance(g.get("rule"), dict) else {}
+        rid = str(rule.get("id") or "")
+        cert = g.get("certificate")
+        if not isinstance(cert, dict):
+            errors.append("certificate_missing:%s" % gid); continue
+        errors.extend(_root_role_errors(graph, g, pred))
+        expected_version = int((RULE_REGISTRY.get(rid) or {}).get("version") or -1)
+        if rid not in RULE_REGISTRY or rule.get("version") != expected_version:
+            errors.append("rule_version_invalid:%s" % gid)
+        expected_type = str((RULE_REGISTRY.get(rid) or {}).get("certificate") or "")
+        if cert.get("type") != expected_type:
+            errors.append("certificate_type_invalid:%s" % gid); continue
+        if cert.get("digest") is not None and cert.get("digest") != _seal_certificate(cert).get("digest"):
+            errors.append("certificate_digest_mismatch:%s" % gid)
+        domain = "int" if str(a.get("domain") or "") == "math_int" else "u32"
+        if rid in ("return.direct_poly", "return.compose_call"):
+            if pred.get("kind") == "normal_return":
+                answer = str((a.get("answer") or {}).get("value") or "")
+                if rid == "return.direct_poly":
+                    expr = cert.get("expression"); target_expr = cert.get("target_expression")
+                    pc = cert.get("poly_certificate")
+                    if not isinstance(expr, str) or not isinstance(target_expr, str) or not answer:
+                        errors.append("certificate_fields_missing:%s" % gid); continue
+                    eq1 = _poly_equal(expr, target_expr, domain)
+                    eq2 = _poly_equal(expr, answer, domain)
+                    if not (eq1 and eq1.get("status") == "equal" and eq2 and eq2.get("status") == "equal"
+                            and isinstance(pc, dict) and pc.get("status") == "equal"):
+                        errors.append("certificate_replay_failed:%s" % gid)
+                    if cert.get("subject") not in (None, a.get("subject_id")) \
+                            or cert.get("domain") not in (None, a.get("domain")):
+                        errors.append("certificate_binding_mismatch:%s" % gid)
+                else:
+                    expr = cert.get("inlined_expression"); result = cert.get("caller_result")
+                    pc = cert.get("poly_certificate"); occ = cert.get("occurrences")
+                    if not isinstance(expr, str) or not isinstance(result, str) or not answer \
+                            or not isinstance(occ, list) or not occ:
+                        errors.append("compose_certificate_fields_missing:%s" % gid); continue
+                    eq1 = _poly_equal(expr, result, domain); eq2 = _poly_equal(expr, answer, domain)
+                    if not (eq1 and eq1.get("status") == "equal" and eq2 and eq2.get("status") == "equal"
+                            and isinstance(pc, dict) and pc.get("status") == "equal"):
+                        errors.append("compose_certificate_replay_failed:%s" % gid)
+                    if len(occ) != len(g.get("premise_ids") or []):
+                        errors.append("compose_premise_occurrence_mismatch:%s" % gid)
+                    occ_events = []
+                    for idx, o in enumerate(occ):
+                        if not isinstance(o, dict):
+                            errors.append("compose_occurrence_malformed:%s" % gid); continue
+                        op = ops.get(str(o.get("operation_id") or ""))
+                        if op is None or str(op.get("entity_id") or "") != str(a.get("subject_id") or ""):
+                            errors.append("compose_operation_not_owned:%s:%s" % (gid, o.get("operation_id"))); continue
+                        callee = str(o.get("callee_entity") or "")
+                        can = str(o.get("callee_normal_assertion") or "")
+                        if not callee or can not in normal_assertion_ids_for(assertions, callee) \
+                                or can != str((g.get("premise_ids") or [])[idx] if idx < len(g.get("premise_ids") or []) else ""):
+                            errors.append("compose_callee_premise_mismatch:%s:%s" % (gid, callee))
+                        if not isinstance(o.get("substituted_expression"), str) or not o.get("substituted_expression") \
+                                or not isinstance(o.get("parameter_map"), dict) or not isinstance(o.get("arguments"), list):
+                            errors.append("compose_occurrence_content_missing:%s" % gid)
+                        occ_events.append(str(o.get("operation_id")))
+                    if [str(e) for e in g.get("event_ids") or []] != occ_events:
+                        errors.append("compose_event_list_mismatch:%s" % gid)
+                    if cert.get("domain") not in (None, a.get("domain")):
+                        errors.append("compose_domain_binding_mismatch:%s" % gid)
+            else:  # return_scale
+                factor = pred.get("factor"); param = str(pred.get("param") or (a.get("answer") or {}).get("param") or "")
+                expr = cert.get("expression") if rid == "return.direct_poly" else cert.get("inlined_expression")
+                target_expr = cert.get("target_expression")
+                pc = cert.get("poly_certificate")
+                if type(factor) is not int or not param or not isinstance(expr, str) or not isinstance(target_expr, str):
+                    errors.append("scale_certificate_fields_missing:%s" % gid); continue
+                expected_target = "%d * %s" % (factor, param)
+                eq1 = _poly_equal(expr, target_expr, domain)
+                eq2 = _poly_equal(target_expr, expected_target, domain)
+                if not (eq1 and eq1.get("status") == "equal" and eq2 and eq2.get("status") == "equal"
+                        and isinstance(pc, dict) and pc.get("status") == "equal"):
+                    errors.append("scale_certificate_replay_failed:%s" % gid)
+                own_normal = str((graph.get("normal_assertions") or {}).get(str(a.get("subject_id") or "")) or "")
+                if cert.get("premise_normal_assertion") not in (None, own_normal):
+                    errors.append("scale_premise_binding_mismatch:%s" % gid)
+                if cert.get("domain") not in (None, a.get("domain")):
+                    errors.append("scale_domain_binding_mismatch:%s" % gid)
+        elif rid == "call.count_exact":
+            callee = str(pred.get("callee_id") or "")
+            paths = cert.get("paths")
+            if pred.get("count") != 1 or not callee or not isinstance(paths, list) or not paths:
+                errors.append("count_certificate_fields_missing:%s" % gid); continue
+            counts = []
+            for path in paths:
+                if not isinstance(path, dict):
+                    errors.append("count_path_malformed:%s" % gid); continue
+                cond_ok = _condition_consistent([str(x) for x in (path.get("conditions") or [])])
+                all_ev = path.get("all_event_ids"); tgt_ev = path.get("event_ids")
+                if cond_ok is None or not isinstance(all_ev, list) or not isinstance(tgt_ev, list):
+                    errors.append("count_path_condition_or_events_invalid:%s" % gid); continue
+                recomputed_target = []
+                for eid in all_ev:
+                    op = ops.get(str(eid))
+                    if op is None or str(op.get("entity_id") or "") != str(a.get("subject_id") or ""):
+                        errors.append("count_operation_not_owned:%s:%s" % (gid, eid)); break
+                    if str(op.get("target_closure") or "closed") != "closed":
+                        errors.append("count_operation_open:%s:%s" % (gid, eid)); break
+                    tid = _op_target(op, functions)
+                    if tid is None:
+                        errors.append("count_operation_unresolved:%s:%s" % (gid, eid)); break
+                    if tid == callee:
+                        recomputed_target.append(str(eid))
+                else:
+                    if [str(x) for x in tgt_ev] != recomputed_target or path.get("count") != len(recomputed_target) \
+                            or len(set(all_ev)) != len(all_ev):
+                        errors.append("count_path_replay_failed:%s" % gid)
+                    counts.append(len(recomputed_target))
+            all_one = bool(counts) and all(c == 1 for c in counts)
+            if (g.get("direction") == "+") != all_one or cert.get("all_paths_one") is not all_one:
+                errors.append("count_direction_or_flag_mismatch:%s" % gid)
+            if not all_one:
+                w = cert.get("witness")
+                if not isinstance(w, dict) or w.get("expected") != 1 or w.get("observed") == 1 \
+                        or w.get("observed") not in counts \
+                        or _condition_consistent([str(x) for x in (w.get("conditions") or [])]) is None:
+                    errors.append("count_refutation_witness_invalid:%s" % gid)
+            elif cert.get("witness") is not None:
+                errors.append("positive_count_has_witness:%s" % gid)
+            scan = next((r for r in (graph.get("roots") or {}).values()
+                         if isinstance(r, dict) and r.get("id") in (g.get("root_ids") or [])
+                         and r.get("kind") == "call_event_scan"), None)
+            if scan:
+                root_counts = sorted({int(p.get("count", -1)) for p in scan.get("paths") or []
+                                      if isinstance(p, dict)})
+                if root_counts != sorted(set(counts)):
+                    errors.append("count_root_counts_mismatch:%s" % gid)
+                if sorted(scan.get("target_event_ids") or []) != sorted({str(e) for p in paths
+                                                                         for e in (p.get("event_ids") or [])}):
+                    errors.append("count_root_events_mismatch:%s" % gid)
+            ans = a.get("answer") or {}
+            if ans.get("satisfies") is not all_one:
+                errors.append("count_answer_satisfies_mismatch:%s" % gid)
+    return errors
+
+
+def _reconstruct_projection_base(snapshot: Dict[str, Any], graph: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Build a lightweight original-base view (no full snapshot deep copy)."""
+    errors: List[str] = []
+    pbase = graph.get("projection_base")
+    if not isinstance(pbase, dict):
+        return None, ["projection_base_missing"]
+    base: Dict[str, Any] = {k: snapshot.get(k) for k in
+                            ("id", "seq", "analysis_version", "rules_version", "source_hash",
+                             "workspace", "files", "operations")}
+    base_claim_map = pbase.get("claims")
+    if not isinstance(base_claim_map, dict):
+        errors.append("projection_base_claims_missing"); base_claim_map = {}
+    current_claims = snapshot.get("claims")
+    if not isinstance(current_claims, list):
+        errors.append("claims_not_list"); current_claims = []
+    claims_out = []
+    seen = set()
+    for c in current_claims:
+        if not isinstance(c, dict):
+            claims_out.append(c); continue
+        cid = str(c.get("id") or "")
+        if cid in base_claim_map:
+            orig = base_claim_map.get(cid)
+            if not isinstance(orig, dict):
+                errors.append("projection_base_claim_malformed:" + cid); claims_out.append(c); continue
+            claims_out.append(copy.deepcopy(orig)); seen.add(cid)
+        else:
+            claims_out.append(dict(c))
+    extra_base = sorted(set(map(str, base_claim_map)) - seen)
+    if extra_base:
+        errors.append("projection_base_claim_not_in_current:" + extra_base[0])
+    base["claims"] = claims_out
+    tags_base = pbase.get("entity_tags")
+    if not isinstance(tags_base, dict):
+        errors.append("projection_base_entity_tags_missing"); tags_base = {}
+    ents_out = []
+    for e in snapshot.get("entities") or []:
+        if not isinstance(e, dict):
+            ents_out.append(e); continue
+        ne = dict(e)
+        eid = str(ne.get("id") or "")
+        if eid in tags_base:
+            ne["behavior_tags"] = list(tags_base.get(eid) or [])
+            for key in ("proof_eligible", "proof_normal_return_assertion", "proof_factor_assertion",
+                        "proof_factor"):
+                ne.pop(key, None)
+        ents_out.append(ne)
+    base["entities"] = ents_out
+    if isinstance(pbase.get("structure"), dict):
+        base["structure"] = pbase["structure"]
+    else:
+        errors.append("projection_base_structure_missing")
+    equif_base = pbase.get("equif_relations")
+    if not isinstance(equif_base, list):
+        errors.append("projection_base_equif_relations_missing"); equif_base = []
+    eb = {str(r.get("id")): r for r in equif_base if isinstance(r, dict)}
+    relations_out = []
+    for r in snapshot.get("relations") or []:
+        if not isinstance(r, dict):
+            relations_out.append(r); continue
+        if r.get("type") == "EQUIV_FOR":
+            rid = str(r.get("id") or "")
+            if rid not in eb:
+                errors.append("projection_base_relation_missing:" + rid)
+                relations_out.append(r); continue
+            relations_out.append(eb[rid])
+        else:
+            relations_out.append(r)
+    base["relations"] = relations_out
+    return base, errors
+
+
+def _public_projection_errors(current: Dict[str, Any], expected: Dict[str, Any],
+                              graph: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    exp_claims = {str(c.get("id")): c for c in expected.get("claims") or [] if isinstance(c, dict)}
+    cur_claims = {str(c.get("id")): c for c in current.get("claims") or [] if isinstance(c, dict)}
+    if set(exp_claims) != set(cur_claims):
+        errors.append("claim_set_changed")
+    claim_fields = ("subject", "predicate", "value", "strength", "coverage", "lifecycle",
+                    "proof_eligible", "proof_assertion_id", "proof_decision",
+                    "proof_factor_assertion_id", "proof_gap", "legacy_original_strength")
+    for cid in sorted(set(exp_claims) & set(cur_claims)):
+        ec, cc = exp_claims[cid], cur_claims[cid]
+        for f in claim_fields:
+            if ec.get(f) != cc.get(f):
+                errors.append("claim_projection_mismatch:%s:%s" % (cid, f))
+                break
+    migrated_entities = set((graph.get("normal_assertions") or {}).values()) and \
+        {str(a.get("subject_id")) for a in (graph.get("assertions") or {}).values()
+         if str(a.get("id") or "") in set((graph.get("normal_assertions") or {}).values())}
+    exp_ent = {str(e.get("id")): e for e in expected.get("entities") or [] if isinstance(e, dict)}
+    cur_ent = {str(e.get("id")): e for e in current.get("entities") or [] if isinstance(e, dict)}
+    for sid in sorted(migrated_entities):
+        ee, ce = exp_ent.get(sid), cur_ent.get(sid)
+        if ee is None or ce is None:
+            errors.append("entity_projection_missing:" + sid); continue
+        for f in ("behavior_tags", "proof_eligible", "proof_normal_return_assertion",
+                  "proof_factor_assertion", "proof_factor"):
+            if ee.get(f) != ce.get(f):
+                errors.append("entity_projection_mismatch:%s:%s" % (sid, f)); break
+    exp_fams = {str(f.get("id")): f for f in ((expected.get("structure") or {}).get("families") or [])
+                if isinstance(f, dict)}
+    cur_fams = {str(f.get("id")): f for f in ((current.get("structure") or {}).get("families") or [])
+                if isinstance(f, dict)}
+    for fid in sorted(set(exp_fams) & set(cur_fams)):
+        for f in ("confidence", "proof_eligible", "proof_gap", "shared_summary", "legacy_original_confidence"):
+            if exp_fams[fid].get(f) != cur_fams[fid].get(f):
+                errors.append("family_projection_mismatch:%s:%s" % (fid, f)); break
+    exp_eq = {str(r.get("id")): r for r in expected.get("relations") or []
+              if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"}
+    cur_eq = {str(r.get("id")): r for r in current.get("relations") or []
+              if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"}
+    for rid in sorted(set(exp_eq) & set(cur_eq)):
+        for f in ("certainty", "proof_eligible", "proof_gap", "legacy_original_certainty"):
+            if exp_eq[rid].get(f) != cur_eq[rid].get(f):
+                errors.append("relation_projection_mismatch:%s:%s" % (rid, f)); break
+    return errors
+
+
+def _proof_snapshot_validation_uncached(snapshot: Any, *, deep: bool = True) -> List[str]:
+    """Validate a candidate/current snapshot proof layer from forward records.
+
+    Historical versions (< current) and minimal unversioned legacy fixtures
+    remain readable under the legacy projection; future versions are rejected.
+    A current-version snapshot must carry the matching graph + binding, valid
+    roots/groups/certificates/reverse indexes, reproduce exact settlement
+    decisions and projection, and (deep) recompute the whole graph from its
+    declared source/operations and original projection base.
+    """
+    if not isinstance(snapshot, dict):
+        return ["snapshot_not_object"]
+    version = str(snapshot.get("analysis_version") or "")
+    if version != str(ANALYSIS_VERSION):
+        if version:
+            try:
+                if _version_tuple(version) > _version_tuple(ANALYSIS_VERSION):
+                    return ["future_analysis_version:" + version]
+            except Exception:
+                return ["malformed_analysis_version:" + version]
+        return []
+    errors: List[str] = []
+    graph = snapshot.get("proof_graph")
+    binding = snapshot.get("proof_binding")
+    if not isinstance(graph, dict):
+        return ["missing_proof_graph"]
+    if graph.get("schema") != GRAPH_SCHEMA:
+        errors.append("invalid_proof_graph_schema")
+    if not isinstance(binding, dict):
+        errors.append("missing_proof_binding")
+    else:
+        if binding.get("schema") != BINDING_SCHEMA or binding.get("analysis_version") != ANALYSIS_VERSION \
+                or binding.get("rules_version") != RULES_VERSION \
+                or str(binding.get("snapshot_id") or "") != str(snapshot.get("id") or "") \
+                or str(binding.get("input_digest") or "") != str(snapshot.get("source_hash") or ""):
+            errors.append("proof_binding_fields_mismatch")
+        if str(binding.get("proof_graph_digest") or "") != proof_graph_digest(graph):
+            errors.append("proof_binding_digest_mismatch")
+    if graph.get("digest") != proof_graph_digest(graph):
+        errors.append("graph_self_digest_mismatch")
+    run = graph.get("run") if isinstance(graph.get("run"), dict) else {}
+    if str(run.get("snapshot_id") or "") != str(snapshot.get("id") or "") \
+            or str(run.get("analysis_version") or "") != ANALYSIS_VERSION \
+            or str(run.get("rules_version") or "") != RULES_VERSION \
+            or str(run.get("source_hash") or "") != str(snapshot.get("source_hash") or ""):
+        errors.append("graph_run_identity_mismatch")
+    assertions = graph.get("assertions"); groups = graph.get("groups"); roots = graph.get("roots")
+    if not isinstance(assertions, dict) or not isinstance(groups, dict) or not isinstance(roots, dict):
+        return errors + ["graph_tables_missing"]
+    rules = graph.get("rules") if isinstance(graph.get("rules"), dict) else {}
+    for rid, reg in RULE_REGISTRY.items():
+        gr = rules.get(rid)
+        if not isinstance(gr, dict) or gr.get("version") != reg.get("version"):
+            errors.append("rule_registry_mismatch:" + rid)
+    # Structural references.
+    for rid, r in roots.items():
+        if not isinstance(r, dict) or str(r.get("id") or "") != str(rid):
+            errors.append("root_malformed:" + str(rid)); continue
+        if r.get("kind") not in ("source_anchor", "binding_contract", "closure_record",
+                                 "call_binding", "call_event_scan") or r.get("lifecycle", "active") != "active" \
+                or not isinstance(r.get("subject_id"), str) or not r.get("subject_id"):
+            errors.append("root_invalid:" + str(rid))
+    for aid, a in assertions.items():
+        if not isinstance(a, dict) or str(a.get("id") or "") != str(aid):
+            errors.append("assertion_malformed:" + str(aid)); continue
+        if a.get("subject_id") not in {e.get("id") for e in snapshot.get("entities") or []
+                                       if isinstance(e, dict) and e.get("kind") == "function"}:
+            errors.append("assertion_subject_missing:" + str(aid))
+        if not isinstance(a.get("proposition"), dict) or not a["proposition"].get("question_key"):
+            errors.append("assertion_proposition_missing:" + str(aid))
+        if a.get("decision") not in ("proved", "refuted", "conflict", "unknown", "infeasible"):
+            errors.append("assertion_decision_invalid:" + str(aid))
+        cid = a.get("carried_claim_id")
+        if cid is not None and cid not in {c.get("id") for c in snapshot.get("claims") or [] if isinstance(c, dict)}:
+            errors.append("assertion_carried_claim_missing:" + str(aid))
+    claim_assert = graph.get("claim_assertion")
+    if not isinstance(claim_assert, dict):
+        errors.append("claim_assertion_missing")
+    else:
+        for cid, aid in claim_assert.items():
+            if aid not in assertions:
+                errors.append("claim_assertion_dangling:" + str(cid))
+        for sid, aid in (graph.get("normal_assertions") or {}).items():
+            if aid not in assertions:
+                errors.append("normal_assertion_dangling:" + str(sid))
+        for sid, aid in (graph.get("factor_assertions") or {}).items():
+            if aid not in assertions:
+                errors.append("factor_assertion_dangling:" + str(sid))
+    for gid, g in groups.items():
+        if not isinstance(g, dict) or str(g.get("id") or "") != str(gid):
+            errors.append("group_malformed:" + str(gid)); continue
+        if g.get("target") not in assertions:
+            errors.append("group_target_dangling:" + str(gid))
+        rule = g.get("rule") if isinstance(g.get("rule"), dict) else {}
+        rid = str(rule.get("id") or "")
+        if rid not in RULE_REGISTRY or rule.get("version") != RULE_REGISTRY[rid].get("version"):
+            errors.append("group_rule_invalid:" + str(gid))
+        if g.get("direction") not in ("+", "-"):
+            errors.append("group_direction_invalid:" + str(gid))
+        if not isinstance(g.get("root_ids"), list) or not g.get("root_ids") or \
+                any(r not in roots for r in g.get("root_ids") or []):
+            errors.append("group_root_ref_invalid:" + str(gid))
+        if not isinstance(g.get("premise_ids"), list) or any(p not in assertions for p in g.get("premise_ids") or []):
+            errors.append("group_premise_ref_invalid:" + str(gid))
+        if g.get("lifecycle", "active") != "active":
+            errors.append("group_lifecycle_invalid:" + str(gid))
+    reverse_errors = verify_reverse_indexes(graph)
+    errors.extend(reverse_errors)
+    # Recompute settlement from forward groups/roots and compare every field.
+    revoked_r = set(graph.get("revoked_roots") or (graph.get("settlement") or {}).get("revoked_roots") or [])
+    revoked_g = set(graph.get("revoked_groups") or (graph.get("settlement") or {}).get("revoked_groups") or [])
+    available = sorted(r for r in roots if r not in revoked_r)
+    from .proof_dependency import settle_dependency_graph
+    settled = settle_dependency_graph(sorted(assertions), available, _kernel_groups(groups, revoked_g))
+    expected_decisions = dict(settled.decisions)
+    stored_settlement = graph.get("settlement") if isinstance(graph.get("settlement"), dict) else {}
+    if stored_settlement.get("decisions") != expected_decisions:
+        errors.append("settlement_decisions_mismatch")
+    if list(stored_settlement.get("finite_groups") or []) != list(settled.finite_groups):
+        errors.append("settlement_finite_groups_mismatch")
+    if list(stored_settlement.get("conflict_groups") or []) != list(settled.conflict_groups):
+        errors.append("settlement_conflict_groups_mismatch")
+    exp_conf_assert = sorted(a for a, d in expected_decisions.items() if d == "conflict")
+    if list(stored_settlement.get("conflict_assertions") or []) != exp_conf_assert:
+        errors.append("settlement_conflict_assertions_mismatch")
+    if list(stored_settlement.get("revoked_roots") or []) != sorted(revoked_r) \
+            or list(stored_settlement.get("revoked_groups") or []) != sorted(revoked_g):
+        errors.append("settlement_revocation_list_mismatch")
+    if list(stored_settlement.get("available_roots") or []) != available:
+        errors.append("settlement_available_roots_mismatch")
+    for aid, a in assertions.items():
+        dec = expected_decisions.get(str(aid), "unknown")
+        if a.get("decision") != dec or a.get("proof_eligible") is not (dec == "proved") \
+                or a.get("lifecycle") != ("active" if dec in ("proved", "refuted") else "quarantined") \
+                or a.get("conflict") is not (dec == "conflict"):
+            errors.append("assertion_decision_state_mismatch:" + str(aid)); break
+    for gid, g in groups.items():
+        dec = expected_decisions.get(str(g.get("target")), "unknown")
+        want_status = ("retired" if gid in revoked_g else "conflict" if dec == "conflict"
+                       else "usable" if gid in set(settled.used_groups or []) else "blocked")
+        if g.get("status") != want_status or g.get("eligible") is not (gid in set(settled.finite_groups or [])):
+            errors.append("group_status_state_mismatch:" + str(gid)); break
+    errors.extend(_certificate_errors(graph, snapshot))
+    # Recompute reverse conflict-question map from forward tables.
+    rev = graph.get("reverse") if isinstance(graph.get("reverse"), dict) else {}
+    q_possible: Dict[str, List[str]] = {}
+    for aid, a in assertions.items():
+        qk = (a.get("proposition") or {}).get("question_key")
+        if not qk:
+            continue
+        if expected_decisions.get(str(aid)) == "conflict":
+            q_possible.setdefault(str(qk), []).extend(sorted(
+                gid for gid, g in groups.items() if g.get("target") == aid and gid not in revoked_g))
+        else:
+            q_possible.setdefault(str(qk), [])
+    want_q = {k: sorted(set(v)) for k, v in sorted(q_possible.items())}
+    if rev.get("question_to_possible_conflicts") != want_q:
+        errors.append("reverse_question_conflicts_mismatch")
+    # Reconstruct the original base and verify public projection consistency.
+    base, base_errors = _reconstruct_projection_base(snapshot, graph)
+    errors.extend(base_errors)
+    if base is not None:
+        try:
+            expected_quick = project_snapshot_from_graph(base, copy.deepcopy(graph))
+            errors.extend(_public_projection_errors(snapshot, expected_quick, graph))
+        except Exception as exc:
+            errors.append("projection_recompute_exception:%s" % type(exc).__name__)
+        if deep:
+            try:
+                # Recompute only the graph from the lightweight original base;
+                # public projection was already compared above.  This avoids
+                # copying the multi-megabyte preprocess/entity payloads twice.
+                egraph, meta = _build_and_settle(
+                    base, revoked_roots=sorted(revoked_r), revoked_groups=sorted(revoked_g))
+                gpbase = egraph.setdefault("projection_base", {})
+                gpbase["claims"] = {str(c.get("id")): copy.deepcopy(c)
+                                    for c in base.get("claims") or []
+                                    if isinstance(c, dict) and str(c.get("id")) in meta["claim_assertion"]}
+                migrated = set(meta["normal_assertion"]) | set(meta["factor_assertion"])
+                gpbase["entity_tags"] = {str(e.get("id")): list(e.get("behavior_tags") or [])
+                                         for e in base.get("entities") or []
+                                         if isinstance(e, dict) and str(e.get("id")) in migrated}
+                gpbase["structure"] = copy.deepcopy(base.get("structure"))
+                gpbase["equif_relations"] = [copy.deepcopy(r) for r in base.get("relations") or []
+                                             if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]
+                gpbase.pop("relations", None)
+                egraph["digest"] = proof_graph_digest(egraph)
+                attachments = graph.get("attachments") or []
+                if attachments:
+                    if not isinstance(attachments, list):
+                        errors.append("attachments_malformed")
+                    else:
+                        tmp_snapshot = project_snapshot_from_graph(base, egraph)
+                        tmp_snapshot["proof_binding"] = copy.deepcopy(snapshot.get("proof_binding") or {})
+                        tmp_snapshot["proof_binding"]["proof_graph_digest"] = egraph.get("digest")
+                        tmp_snapshot = settle_snapshot_proof(
+                            tmp_snapshot, revoked_roots=sorted(revoked_r),
+                            revoked_groups=sorted(revoked_g),
+                            extra_groups=copy.deepcopy(attachments), replace=True,
+                            allow_revoked_attachments=True)
+                        egraph = tmp_snapshot.get("proof_graph") or {}
+                if egraph.get("digest") != graph.get("digest"):
+                    diff_keys = []
+                    for key in sorted(set(egraph) | set(graph)):
+                        if key == "digest":
+                            continue
+                        if egraph.get(key) != graph.get(key):
+                            diff_keys.append(key)
+                    errors.append("proof_graph_rebuild_mismatch:" + ",".join(diff_keys[:5]))
+            except Exception as exc:
+                errors.append("proof_graph_rebuild_exception:%s:%s" % (type(exc).__name__, str(exc)[:100]))
+    return list(dict.fromkeys(errors))
+
+
+_QUICK_VALIDATION_CACHE: Dict[str, Tuple[str, ...]] = {}
+_QUICK_VALIDATION_ORDER: List[str] = []
+
+
+def _quick_validation_fingerprint(snapshot: Any) -> str:
+    if not isinstance(snapshot, dict):
+        return "not-object"
+    payload = {
+        "analysis_version": snapshot.get("analysis_version"),
+        "id": snapshot.get("id"),
+        "source_hash": snapshot.get("source_hash"),
+        "graph_digest": (snapshot.get("proof_graph") or {}).get("digest")
+                        if isinstance(snapshot.get("proof_graph"), dict) else None,
+        "binding": snapshot.get("proof_binding") if isinstance(snapshot.get("proof_binding"), dict) else None,
+        "markers": snapshot.get("proof_validation_errors"),
+        "claims": [{k: c.get(k) for k in ("id", "subject", "predicate", "value", "strength", "coverage",
+                                          "lifecycle", "proof_eligible", "proof_assertion_id",
+                                          "proof_decision", "proof_factor_assertion_id", "proof_gap",
+                                          "legacy_original_strength")}
+                   for c in snapshot.get("claims") or [] if isinstance(c, dict)],
+        "entities": [{k: e.get(k) for k in ("id", "kind", "behavior_tags", "proof_eligible",
+                                            "proof_normal_return_assertion", "proof_factor_assertion",
+                                            "proof_factor")}
+                     for e in snapshot.get("entities") or [] if isinstance(e, dict)],
+        "families": [{k: f.get(k) for k in ("id", "confidence", "proof_eligible", "proof_gap",
+                                            "shared_summary", "legacy_original_confidence")}
+                     for f in ((snapshot.get("structure") or {}).get("families") or [])
+                     if isinstance(f, dict)],
+        "equif": [{k: r.get(k) for k in ("id", "source", "target", "certainty", "proof_eligible",
+                                         "proof_gap", "legacy_original_certainty")}
+                  for r in snapshot.get("relations") or []
+                  if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"],
+    }
+    return _sha_json(payload)
+
+
+def proof_snapshot_validation_errors(snapshot: Any, *, deep: bool = True) -> List[str]:
+    """Public validator with a bounded quick-validation cache.
+
+    Deep validation (save/activate/rebuild) always recomputes.  Quick read
+    validation is cached by graph/binding identity plus every proof-bearing
+    public projection field, so repeated search/query reads are cheap while a
+    changed claim/tag/family/relation invalidates the cache key.
+    """
+    if deep:
+        return _proof_snapshot_validation_uncached(snapshot, deep=True)
+    key = _quick_validation_fingerprint(snapshot)
+    cached = _QUICK_VALIDATION_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+    errors = _proof_snapshot_validation_uncached(snapshot, deep=False)
+    _QUICK_VALIDATION_CACHE[key] = tuple(errors)
+    _QUICK_VALIDATION_ORDER.append(key)
+    while len(_QUICK_VALIDATION_ORDER) > 96:
+        old = _QUICK_VALIDATION_ORDER.pop(0)
+        _QUICK_VALIDATION_CACHE.pop(old, None)
+    return list(errors)
+
+
 __all__ = ["RULE_REGISTRY", "GRAPH_SCHEMA", "BINDING_SCHEMA", "finalize_proof",
            "settle_snapshot_proof", "revoke_snapshot_proof", "add_proof_group", "proof_view",
-           "proof_graph_digest", "verify_reverse_indexes", "project_snapshot_from_graph"]
+           "proof_graph_digest", "verify_reverse_indexes", "project_snapshot_from_graph",
+           "proof_snapshot_validation_errors"]

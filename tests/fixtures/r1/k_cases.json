@@ -1,0 +1,71 @@
+{
+  "schema": "r1-k-fixtures-1",
+  "cases": {
+    "K0": {
+      "lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x)",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ]
+    },
+    "K1": {
+      "lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 3",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x)",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ]
+    },
+    "K2": {
+      "lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return x * 3",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ]
+    },
+    "K3": {
+      "lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x) + x",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ]
+    },
+    "K4": {
+      "lines": [
+        "def scale(x: int) -> int:",
+        "    return x * 2",
+        "",
+        "def preview(x: int) -> int:",
+        "    return scale(x + 1) + x",
+        "",
+        "def publish(x: int) -> int:",
+        "    return scale(x)",
+        ""
+      ]
+    }
+  },
+  "note": "Expanded minimal sources from the frozen query/maintenance design cases; product code only reads source lines."
+}
