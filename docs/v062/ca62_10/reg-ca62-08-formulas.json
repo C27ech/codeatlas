@@ -1,0 +1,13 @@
+{
+  "seed": 6208,
+  "counts": {
+    "pairs": 4096,
+    "compatible_mismatch": 0,
+    "entails_mismatch": 0,
+    "vacuity_mismatch": 0,
+    "asymmetry": 0,
+    "wrong_pairs": 0,
+    "empty_left": 785
+  },
+  "examples": []
+}

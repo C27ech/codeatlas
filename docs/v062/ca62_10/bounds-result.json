@@ -1,0 +1,55 @@
+{
+  "checks": 12544,
+  "atoms": 56,
+  "worlds": 50,
+  "stats": {
+    "necessary_retention": 9712,
+    "infeasible_retained": 944,
+    "valid_omission": 1888
+  },
+  "errors": 0,
+  "examples": {
+    "necessary_retention": [
+      [
+        "(a) and (a)",
+        "d >= 0"
+      ],
+      [
+        "(a) and (a)",
+        "d > 0"
+      ],
+      [
+        "(a) or (a)",
+        "d >= 0"
+      ]
+    ],
+    "infeasible_retained": [
+      [
+        "(a) and (not a)",
+        "d >= 0"
+      ],
+      [
+        "(a) and (not a)",
+        "d > 0"
+      ],
+      [
+        "(not a) and (a)",
+        "d >= 0"
+      ]
+    ],
+    "valid_omission": [
+      [
+        "(a) and (d >= 0)",
+        "d >= 0"
+      ],
+      [
+        "(a) and (d >= 1)",
+        "d >= 0"
+      ],
+      [
+        "(a) and (d >= 1)",
+        "d > 0"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+try 1
+test_codeatlas_corpus_scale_validity_and_speed (test_python_structure.RealCorpusTests) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 2.633s
+
+OK
+try 2
+test_codeatlas_corpus_scale_validity_and_speed (test_python_structure.RealCorpusTests) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 2.437s
+
+OK
+try 3
+test_codeatlas_corpus_scale_validity_and_speed (test_python_structure.RealCorpusTests) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.817s
+
+OK

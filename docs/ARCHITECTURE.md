@@ -348,3 +348,11 @@ tests/                   自动化与集成测试
 - **CA62-08 五文件**：保留复审者的 typed guard identity、`!atom`/`not` 同操作数、搜索改用 `analyze_pair`、HTTP 重复 `condition` 按合取、类型化身份与搜索回归。历史 441/729 只作历史记录；当前内部搜索相容 729/729，独立适配器相容/蕴含均 729/729，参考总偏差 153 仅剩 machine。
 - **CA62-09**：新增 `conditions.py` 有类型条件 IR（binding 区分入口参数槽位与字段读取版本；条件 ID 与显示文本独立；受限假设语法解析与保守整数边界蕴含）及 `condition_audit.py` 审计。`State.assumptions` 随路径复制；入口 `@pre/@assume`、分支/三元/assert guard、跨函数契约实参代入均记为带入口/函数/调用实例/路径/跨度的 typed assumptions；支持 `assertions_enabled` 关闭断言重跑。F02 始终保留完整非增/严格下降条件，仅当无条件入口前提可证覆盖时才在显示条件省略并记录 `covered_by`；字段旧值/同名形参/入口值按 binding 区分，entry_exit 用入口读 binding 重建而无字符串替换。多路径合并保留全部 path_models，条件不一致或部分路径无 F02 时以 `f02_withheld`/proof_gap 弃答。
 - **采集与独立验算**：`scripts/ca62_09_collector.py` 只读无答案 inputs09，每组构建一次→SQLite 保存→重开→按结构化 full condition 与路径前提对具体输入求值，输出三键候选与完整可审计证据；`--validate-evidence` 做内部一致性、逐行重算与源码根复核，拒绝 6 类篡改。oracle09 520 行/1040 判断全部 match；干净/本地测试 495/495。详见 [CA62-09 交付](v062/CA62_09_DELIVERY.md)。
+
+
+### 10.13 CA62-10 调用事件、逐路径写前来源与链式合同（31f3938 → 00ed7e3）
+
+- 静态 `call_site` 按函数实体/路径/完整 span/节点序号；每次实际分派生成独立 `callinvoke` 事件（入口、父事件、目标绑定、路径内序号），显示链与身份分离。合同前提按槽位代入并绑定事件/参数槽；递归与预算截断保留实际事件和原因；内联字段/分支/断言 binding 与采集器均可反查事件。
+- `detect_f02` 为每条路径的字段读生成 typed prewrite provider：入口字段或路径内最近直接写的常量/参数/简单算术 typed term，带写事件/版本/读版本；未知调用、别名写、未覆盖效果或字段依赖返回 unresolved。builder/审计将 provider 纳入每路径模型；采集器逐路径判可行、用自身 full/binding/provider 求值，冲突/未知即弃答。显式写 0/-1、分支顺序、中间变量、未用读取和回调边界均有回归；旧 `captured_read` 与 `pre_write` 分开。
+- `conditions.parse_condition_text` 将纯操作数链式比较解析为共享中间操作数的相邻合取，不支持操作数整条 opaque；`condition_feasibility` 对联合入口假设做保守整数/布尔区间可行性，联合矛盾不得用于省略显示条件，opaque 义务仍保留并阻止具体行求值。
+- CA62-10：内建整数 `abs(-x)` 规范化为 `abs(x)`（不化为 x），区别本地遮蔽/已解析导入/未解析导入/未绑定内建；双非保留 bool_as_int/原值布尔结果；恒零搜索只含 zero。分析版本 `ca-2026.12.16`，`call_events` 入 proof material digest。独立 preflight10、review、bounds 与完整 518 测试证据见 [CA62-10 交付](v062/CA62_10_DELIVERY.md)。

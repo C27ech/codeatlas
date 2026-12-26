@@ -1,0 +1,87 @@
+{
+  "source": "def gap(x: int) -> int:\n    return abs(-x) - x\ndef norm(x: int) -> int:\n    return (not not x) - x\ndef zero(x: int) -> int:\n    return x - x\n",
+  "reopened": {
+    "claims": [
+      [
+        "fn:maths.py:gap",
+        "proved",
+        "(abs(x) - x)"
+      ],
+      [
+        "fn:maths.py:norm",
+        "proved",
+        "(bool_as_int((!(!x))) - x)"
+      ],
+      [
+        "fn:maths.py:zero",
+        "proved",
+        "0"
+      ]
+    ],
+    "entities": [
+      [
+        "gap",
+        "(abs(x) - x)",
+        [
+          "pure_candidate"
+        ]
+      ],
+      [
+        "norm",
+        "(bool_as_int((!(!x))) - x)",
+        [
+          "pure_candidate",
+          "proof_gap"
+        ]
+      ],
+      [
+        "zero",
+        "0",
+        [
+          "returns_constant",
+          "returns_zero",
+          "pure_candidate"
+        ]
+      ]
+    ],
+    "results": [
+      [
+        "zero",
+        "proved"
+      ]
+    ]
+  },
+  "equal": true,
+  "witnesses": [
+    {
+      "x": -3,
+      "gap": 6,
+      "norm": 4,
+      "zero": 0
+    },
+    {
+      "x": -1,
+      "gap": 2,
+      "norm": 2,
+      "zero": 0
+    },
+    {
+      "x": 0,
+      "gap": 0,
+      "norm": 0,
+      "zero": 0
+    },
+    {
+      "x": 1,
+      "gap": 0,
+      "norm": 0,
+      "zero": 0
+    },
+    {
+      "x": 2,
+      "gap": 0,
+      "norm": -1,
+      "zero": 0
+    }
+  ]
+}

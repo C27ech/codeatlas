@@ -1,0 +1,589 @@
+{
+  "summary": {
+    "chains": 4,
+    "lib": 12,
+    "http": 12,
+    "typed": 18
+  },
+  "chains": [
+    {
+      "body": "return scale(x) if a else x+x",
+      "before": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "after": {
+        "proved": [
+          "independent"
+        ],
+        "doubled": [
+          "independent"
+        ]
+      },
+      "expected": {
+        "proved": [
+          "independent"
+        ],
+        "doubled": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "body": "v = scale(x)\nreturn v if a else x+x",
+      "before": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "after": {
+        "proved": [
+          "independent"
+        ],
+        "doubled": [
+          "independent"
+        ]
+      },
+      "expected": {
+        "proved": [
+          "independent"
+        ],
+        "doubled": [
+          "independent"
+        ]
+      },
+      "restored": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "body": "v = scale(x)\nv = x+x\nreturn v if a else x+x",
+      "before": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "after": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ]
+      },
+      "expected": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ]
+      },
+      "restored": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "body": "scale(x)\nreturn x+x",
+      "before": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "after": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ]
+      },
+      "expected": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay"
+        ]
+      },
+      "restored": {
+        "proved": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ],
+        "doubled": [
+          "independent",
+          "mid",
+          "outer",
+          "relay",
+          "scale"
+        ]
+      },
+      "ok": true
+    }
+  ],
+  "queries": [
+    {
+      "conditions": [
+        "!a"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "b"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "a"
+      ],
+      "expected": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "http": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "!b"
+      ],
+      "expected": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "http": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "!c"
+      ],
+      "expected": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "http": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "a",
+        "!b"
+      ],
+      "expected": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "http": [
+        [
+          "outer",
+          "conditional"
+        ]
+      ],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "!a",
+        "!b"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "!b",
+        "!a"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "b",
+        "a"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "a",
+        "b"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "a",
+        "!a"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    },
+    {
+      "conditions": [
+        "!a",
+        "a"
+      ],
+      "expected": [],
+      "lib": [],
+      "http": [],
+      "lib_ok": true,
+      "http_ok": true
+    }
+  ],
+  "identities": [
+    {
+      "key": "scope",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "scope",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "scope",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "definition",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "definition",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "definition",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "version",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "version",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "version",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "point",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "point",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "point",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "read",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "read",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "read",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "binding",
+      "left": 1,
+      "right": "1",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "binding",
+      "left": true,
+      "right": "true",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    },
+    {
+      "key": "binding",
+      "left": {
+        "a": 1
+      },
+      "right": "{\"a\":1}",
+      "implies": false,
+      "possible": true,
+      "ok": true
+    }
+  ]
+}

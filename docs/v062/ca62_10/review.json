@@ -1,0 +1,1726 @@
+{
+  "summary": {
+    "branches": 8,
+    "validator": 10,
+    "rows": {
+      "exact": 18,
+      "wrong": 0,
+      "error": 0,
+      "abstain": 0
+    },
+    "duplicate_call_id": false
+  },
+  "branches": [
+    {
+      "first": "hook(d)",
+      "second": "n=0",
+      "actual": [],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        hook(d)\n    else:\n        n=0\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "n=0",
+      "second": "hook(d)",
+      "actual": [],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        n=0\n    else:\n        hook(d)\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "hook(d)",
+      "second": "hook(d)",
+      "actual": [
+        [
+          "non_increasing",
+          "captured_read",
+          "partial"
+        ],
+        [
+          "strict_decrease",
+          "captured_read",
+          "partial"
+        ]
+      ],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        hook(d)\n    else:\n        hook(d)\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "n=0",
+      "second": "n=0",
+      "actual": [
+        [
+          "non_increasing",
+          "pre_store_value",
+          "closed"
+        ],
+        [
+          "strict_decrease",
+          "pre_store_value",
+          "closed"
+        ]
+      ],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        n=0\n    else:\n        n=0\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "t.fuel=1",
+      "second": "n=0",
+      "actual": [],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        t.fuel=1\n    else:\n        n=0\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "n=0",
+      "second": "t.fuel=1",
+      "actual": [],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        n=0\n    else:\n        t.fuel=1\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "t.fuel=1",
+      "second": "t.fuel=1",
+      "actual": [
+        [
+          "non_increasing",
+          "captured_read",
+          "partial"
+        ],
+        [
+          "strict_decrease",
+          "captured_read",
+          "partial"
+        ]
+      ],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        t.fuel=1\n    else:\n        t.fuel=1\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    },
+    {
+      "first": "n=0",
+      "second": "n=0",
+      "actual": [
+        [
+          "non_increasing",
+          "pre_store_value",
+          "closed"
+        ],
+        [
+          "strict_decrease",
+          "pre_store_value",
+          "closed"
+        ]
+      ],
+      "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    old=t.fuel\n    if a:\n        n=0\n    else:\n        n=0\n    t.fuel=max(0,old-d)\n    return t.fuel\n",
+      "audit_errors": [],
+      "ok": true
+    }
+  ],
+  "rows": [
+    {
+      "row": {
+        "id": "bare",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:863e852610d7f1cac805",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": true,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:ccc09addfd07e2cf1309": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "zero",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 0
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        false
+      ],
+      "expected": [
+        true,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:863e852610d7f1cac805",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:ccc09addfd07e2cf1309": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 0,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "negative",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": -1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        false,
+        false
+      ],
+      "expected": [
+        false,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:863e852610d7f1cac805",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:ccc09addfd07e2cf1309": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": -1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "valid_not",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre not a\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:7b6def03fc348685"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:7b6def03fc348685",
+              "source": "entry_pre",
+              "raw": "not a",
+              "condition_id": "cond:b64fbb6d3ca39c5ea03a",
+              "value": true,
+              "status": "passed"
+            }
+          ],
+          "feasible": true,
+          "status": "resolved",
+          "value": true,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            },
+            "binding:param:adb9cdcb375764ec46cd": {
+              "kind": "param",
+              "name": "a",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": false,
+              "provider": {
+                "kind": "param",
+                "name": "a"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "invalid_not",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": true,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre not a\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "no_feasible_typed_path",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:7b6def03fc348685"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:7b6def03fc348685",
+              "source": "entry_pre",
+              "raw": "not a",
+              "condition_id": "cond:b64fbb6d3ca39c5ea03a",
+              "value": false,
+              "status": "failed"
+            }
+          ],
+          "feasible": false,
+          "status": "infeasible",
+          "value": null,
+          "error": null
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "valid_assert",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": true,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    assert a\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [
+            "a"
+          ],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [
+              "a"
+            ],
+            "path_assumption_ids": [
+              "assumption:4df7e2ce41b96ff9"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:4df7e2ce41b96ff9",
+              "source": "assert_guard",
+              "raw": "a",
+              "condition_id": "cond:12d518a876542ac9c5cf",
+              "value": true,
+              "status": "passed"
+            }
+          ],
+          "feasible": true,
+          "status": "resolved",
+          "value": true,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            },
+            "binding:param:adb9cdcb375764ec46cd": {
+              "kind": "param",
+              "name": "a",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": true,
+              "provider": {
+                "kind": "param",
+                "name": "a"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "invalid_assert",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    assert a\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "no_feasible_typed_path",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [
+            "a"
+          ],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [
+              "a"
+            ],
+            "path_assumption_ids": [
+              "assumption:4df7e2ce41b96ff9"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:4df7e2ce41b96ff9",
+              "source": "assert_guard",
+              "raw": "a",
+              "condition_id": "cond:12d518a876542ac9c5cf",
+              "value": false,
+              "status": "failed"
+            }
+          ],
+          "feasible": false,
+          "status": "infeasible",
+          "value": null,
+          "error": null
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "assert_off",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": false,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    assert a\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": true,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "explicit_zero",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    t.fuel=0\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        false
+      ],
+      "expected": [
+        true,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:f9f197bc96540b47cfeb",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:2b6e52e79524babef829",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 3,
+            "read_version": 3,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "write",
+            "value_kind": "literal",
+            "value_term": {
+              "node": "const",
+              "value": 0,
+              "type": "int"
+            },
+            "write_event_id": "fieldevent:charge:000001",
+            "provider_write": {
+              "event_id": "fieldevent:charge:000001",
+              "line": 9,
+              "col": 5,
+              "location": "t:fuel",
+              "object_id": "t",
+              "display": "t.fuel",
+              "pre_write_version": 1,
+              "post_write_version": 2,
+              "value_text": "0"
+            },
+            "reason": "direct_write_before_read_in_same_path"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:2b6e52e79524babef829": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 3,
+              "read_version": 3,
+              "value": 0,
+              "provider": {
+                "kind": "write",
+                "value_kind": "literal",
+                "provider_event_id": "fieldevent:charge:000001",
+                "write_line": 9,
+                "write_col": 5,
+                "value_term": {
+                  "node": "const",
+                  "value": 0,
+                  "type": "int"
+                },
+                "value_text": "0",
+                "read_binding_id": "binding:field:2b6e52e79524babef829",
+                "read_seq": 3,
+                "read_version": 3
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "explicit_negative",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    t.fuel=-1\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        false,
+        false
+      ],
+      "expected": [
+        false,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:f9f197bc96540b47cfeb",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:2b6e52e79524babef829",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 3,
+            "read_version": 3,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "write",
+            "value_kind": "literal",
+            "value_term": {
+              "node": "const",
+              "value": -1,
+              "type": "int"
+            },
+            "write_event_id": "fieldevent:charge:000001",
+            "provider_write": {
+              "event_id": "fieldevent:charge:000001",
+              "line": 9,
+              "col": 5,
+              "location": "t:fuel",
+              "object_id": "t",
+              "display": "t.fuel",
+              "pre_write_version": 1,
+              "post_write_version": 2,
+              "value_text": "-1"
+            },
+            "reason": "direct_write_before_read_in_same_path"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:2b6e52e79524babef829": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 3,
+              "read_version": 3,
+              "value": -1,
+              "provider": {
+                "kind": "write",
+                "value_kind": "literal",
+                "provider_event_id": "fieldevent:charge:000001",
+                "write_line": 9,
+                "write_col": 5,
+                "value_term": {
+                  "node": "const",
+                  "value": -1,
+                  "type": "int"
+                },
+                "value_text": "-1",
+                "read_binding_id": "binding:field:2b6e52e79524babef829",
+                "read_seq": 3,
+                "read_version": 3
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "unmodified_reread",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    v=t.fuel\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        true,
+        true
+      ],
+      "expected": [
+        true,
+        true
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:d1c799e4c91bec1e4d36",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:d10b26fb263619efa8e9",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 2,
+            "read_version": 2,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [],
+          "feasible": true,
+          "status": "resolved",
+          "value": true,
+          "error": null,
+          "binding_values": {
+            "binding:field:d10b26fb263619efa8e9": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 2,
+              "read_version": 2,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:d10b26fb263619efa8e9",
+                "read_seq": 2,
+                "read_version": 2
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": 1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "helper_valid",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": -2
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    need(-d)\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        false,
+        false
+      ],
+      "expected": [
+        false,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:9fdb91bb54e95907"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:9fdb91bb54e95907",
+              "source": "call_pre",
+              "raw": "n >= 0",
+              "condition_id": "cond:2bc51a096b7922ffeab3",
+              "value": true,
+              "status": "passed"
+            }
+          ],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": -2,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "helper_invalid",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    need(-d)\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "no_feasible_typed_path",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:9fdb91bb54e95907"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:9fdb91bb54e95907",
+              "source": "call_pre",
+              "raw": "n >= 0",
+              "condition_id": "cond:2bc51a096b7922ffeab3",
+              "value": false,
+              "status": "failed"
+            }
+          ],
+          "feasible": false,
+          "status": "infeasible",
+          "value": null,
+          "error": null
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "chain_ok",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": -1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre -10 < d < 0\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        false,
+        false
+      ],
+      "expected": [
+        false,
+        false
+      ],
+      "status": "exact",
+      "note": null,
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:96369d012c82db5c"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:96369d012c82db5c",
+              "source": "entry_pre",
+              "raw": "-10 < d < 0",
+              "condition_id": "cond:56c76c2bfe1d44a7552a",
+              "value": true,
+              "status": "passed"
+            }
+          ],
+          "feasible": true,
+          "status": "resolved",
+          "value": false,
+          "error": null,
+          "binding_values": {
+            "binding:field:e84cd62236d7102208b1": {
+              "kind": "field_read",
+              "name": null,
+              "location": "t:fuel",
+              "read_seq": 1,
+              "read_version": 1,
+              "value": 10,
+              "provider": {
+                "kind": "entry_field",
+                "location": "t:fuel",
+                "provider_reason": "no_field_write_or_unknown_before_read_since_entry",
+                "read_binding_id": "binding:field:e84cd62236d7102208b1",
+                "read_seq": 1,
+                "read_version": 1
+              }
+            },
+            "binding:param:56a4d5d0e780b555d6fb": {
+              "kind": "param",
+              "name": "d",
+              "location": null,
+              "read_seq": null,
+              "read_version": null,
+              "value": -1,
+              "provider": {
+                "kind": "param",
+                "name": "d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "chain_invalid",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre -10 < d < 0\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "no_feasible_typed_path",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:96369d012c82db5c"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:96369d012c82db5c",
+              "source": "entry_pre",
+              "raw": "-10 < d < 0",
+              "condition_id": "cond:56c76c2bfe1d44a7552a",
+              "value": false,
+              "status": "failed"
+            }
+          ],
+          "feasible": false,
+          "status": "infeasible",
+          "value": null,
+          "error": null
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "function_invalid",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre abs(d) > 10\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "assumption_unresolved:ValueError:unsupported condition node",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:e1406334f394b800"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:e1406334f394b800",
+              "source": "entry_pre",
+              "raw": "abs(d) > 10",
+              "condition_id": "cond:dc6a8ae57e9ffb7a356f",
+              "value": null,
+              "status": "unresolved",
+              "error": "ValueError"
+            }
+          ],
+          "feasible": null,
+          "status": "unresolved",
+          "value": null,
+          "error": "assumption_unresolved:ValueError:unsupported condition node"
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "unicode_invalid",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre n >= 0'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    \"\"\"@pre d ≥ 2\"\"\"\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "assumption_unresolved:ValueError:unsupported condition node",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:41611e73dc0c1816"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:41611e73dc0c1816",
+              "source": "entry_pre",
+              "raw": "d ≥ 2",
+              "condition_id": "cond:eab43a9292b6dd3be1f9",
+              "value": null,
+              "status": "unresolved",
+              "error": "ValueError"
+            }
+          ],
+          "feasible": null,
+          "status": "unresolved",
+          "value": null,
+          "error": "assumption_unresolved:ValueError:unsupported condition node"
+        }
+      ]
+    },
+    {
+      "row": {
+        "id": "helper_unsupported",
+        "path": "calc.py",
+        "entry": "charge",
+        "assertions_enabled": true,
+        "before": {
+          "t.fuel": 10
+        },
+        "params": {
+          "a": false,
+          "d": 1
+        },
+        "source": "from dataclasses import dataclass\n@dataclass\nclass Tank:\n    fuel: int\ndef need(n: int) -> int:\n    '''@pre 0 <= n <= 5'''\n    return n\ndef charge(t: Tank, d: int, a: bool, hook: 'Rule') -> int:\n    need(-d)\n    t.fuel=max(0,t.fuel-d)\n    return t.fuel\n"
+      },
+      "actual": [
+        null,
+        null
+      ],
+      "expected": [
+        null,
+        null
+      ],
+      "status": "exact",
+      "note": "no_feasible_typed_path",
+      "conditions": [
+        {
+          "path_index": 0,
+          "guards": [],
+          "full_condition_id": "cond:0097b17e180840342c8f",
+          "prewrite_provider": {
+            "schema": "ca62-prewrite-provider-1",
+            "read_binding_id": "binding:field:e84cd62236d7102208b1",
+            "entry": "charge",
+            "location": "t:fuel",
+            "field": "fuel",
+            "owner_type": "Tank",
+            "object_id": "t",
+            "read_seq": 1,
+            "read_version": 1,
+            "read_call_event_id": null,
+            "path_guards": [],
+            "path_assumption_ids": [
+              "assumption:70c3e8037b319349"
+            ],
+            "status": "resolved",
+            "kind": "entry_field",
+            "reason": "no_field_write_or_unknown_before_read_since_entry"
+          },
+          "assumptions": [
+            {
+              "assumption_id": "assumption:70c3e8037b319349",
+              "source": "call_pre",
+              "raw": "0 <= n <= 5",
+              "condition_id": "cond:c302b55d4eeddd3af958",
+              "value": false,
+              "status": "failed"
+            }
+          ],
+          "feasible": false,
+          "status": "infeasible",
+          "value": null,
+          "error": null
+        }
+      ]
+    }
+  ],
+  "validator": [
+    {
+      "case": "clean",
+      "exit": 0,
+      "ok": true,
+      "message": "{\"status\": \"pass\", \"errors\": []}\n"
+    },
+    {
+      "case": "input_sha",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"input_digest_mismatch\"]}\n"
+    },
+    {
+      "case": "empty",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\", \"replay_mismatch:rows\"]}\n"
+    },
+    {
+      "case": "drop_predicates",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    },
+    {
+      "case": "id",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    },
+    {
+      "case": "duplicate",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    },
+    {
+      "case": "flip_param",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    },
+    {
+      "case": "null",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    },
+    {
+      "case": "missing_row",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\", \"replay_mismatch:rows\"]}\n"
+    },
+    {
+      "case": "flip_answer",
+      "exit": 1,
+      "ok": true,
+      "message": "{\"status\": \"reject\", \"errors\": [\"replay_mismatch:row_evaluations\"]}\n"
+    }
+  ],
+  "calls": [
+    {
+      "call_id": "callinvoke:cc01c967320668d33c780bf0",
+      "line": 9,
+      "premise_id": "assumption:61dce8d8722a5a9f"
+    },
+    {
+      "call_id": "callinvoke:440894654f2e104e278fbbc8",
+      "line": 10,
+      "premise_id": "assumption:876f8ac11c1bd25c"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "rows": 520,
+  "observed": 520,
+  "missing": 0,
+  "first_missing": [],
+  "counts": {
+    "match": 1040
+  },
+  "examples": [],
+  "passed": true
+}

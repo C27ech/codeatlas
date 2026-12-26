@@ -596,3 +596,11 @@ class OpenAICompatibleProvider(Provider)
 - **路径与代入**：`State.assumptions` 按路径复制；branch/ternary/target guard 仅进入所走路径；assert 只在 `assertions_enabled` 且成功路径上加入；调用契约将 callee 形参映射为调用点 typed 实参表达式，正常返回后并入调用方路径且不泄漏 callee 局部名/内部 guard。`build_snapshot(..., assertions_enabled=False)` 贯通分析、storage evidence 重分析、缓存键与快照。
 - **F02/显示契约**：`structured_condition`（`ca62-structured-condition-1`）含 `full`（始终完整）、`displayed`、`requirements`（每个原子 condition、`shown`、`covered_by`）、`premises_used`、`path_assumptions`、`path_models`。仅当无条件入口假设（entry_pre/entry_assume/module_assume）经整数边界蕴含覆盖某 side-condition 时才可 `shown=false`；`full` 仍包含全部要求。只有所有合并写路径均有 F02 且条件结构语义一致时发布统一 claim，否则写操作 `f02_withheld` 并生成 unknown `proof_gap`。尚未支持的假设自由变量/调用/三元保持 opaque，不用于省略。
 - **版本与审计**：分析版本 `ca-2026.12.15`、规则 `rules-v0.4`；旧 `.14` 快照历史隔离；`proof_material_digest` 包含 `condition_assumptions` 与 `assertions_enabled`。`condition_audit.validate_claim_conditions` 由结构重算 ID/显示/合取/覆盖/路径模型；CA62-09 证据 validator 另以嵌入源码重建快照并逐行重算。采集器只读 inputs09，不得计算 max、读取 oracle/参考输出。
+
+
+## 9. CA62-10 调用事件与逐路径写前提供者契约（2026-12-27，代码 `00ed7e3`）
+
+- **调用身份**：`call_site`（`id` 含调用方函数实体、路径、起止行列、节点序号、callee 摘要）；`call_events`（`ca62-call-event-1`）一行实际执行一个事件，ID 由入口/父事件/调用点/目标绑定/深度/路径出现序号派生。记录 `display_chain`/`call_chain` 供展示、`target_binding`、`parameter_slots`（形参槽、形参名、实参 typed term）、`contract_assumption_ids`、outcome/原因（含递归/预算）。合同假设 `call_instance = call_event_id`，`parameter_bindings` 必须等于事件 `parameter_slots`，`entry/call_site/target/chain` 与事件一致；检查器拒绝错绑前提或槽位。
+- **typed prewrite provider**（`ca62-prewrite-provider-1`）：字段读 binding 的 `read_binding_id/entry/location/field/owner_type/object_id/read_seq/read_version` 必须匹配；来源为 `entry_field` 或 `write`（`value_term` 只能含整数常量/参数引用/一元负/加减乘，`write_event_id` 必须指向同位置真实写事件）；未解析写/回调/别名写给 `status=unresolved` 与 `reason`。每路径模型携带自身 provider，路径签名包含它。
+- **采集器求值**：逐路径模型各自代入 binding/provider；assumption 假 → infeasible；opaque/缺 provider/绑定不可得 → unresolved；可行路径结果冲突 → null；只发布一致结果。当前候选求值基准为 `pre_store_value`；`captured_read` 保留历史证据但不等同当前写前值。证据重放从输入重新采集并逐路径复算；`--validate-evidence` 同时做事件图、结构、源码根与整文件一致性校验。
+- **链式假设**：纯操作数相邻比较为共享中间项的 conjunction，任何不支持段整条 opaque；联合受支持入口前提须可行才可用于覆盖显示省略，矛盾集合不得覆盖；opaque 前提保留在 `condition_assumptions` 且阻止该行具体求值。分析版本 `ca-2026.12.16`；`call_events` 纳入材料摘要。

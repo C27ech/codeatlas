@@ -1,0 +1,335 @@
+{
+  "schema": "ca62-10-delivery-summary-1",
+  "reviewer_fix_commit": "31f393852fc8f800b900c07b127c9fce1a631319",
+  "ca62_10_code_commit": "00ed7e3a878d76b06dd502edc3074bcf1f6ef41a",
+  "code_tree_sha": "7a3fbdab5e03e60ed00e2a4441000ea9f4eca4db",
+  "parent_commit": "31f393852fc8f800b900c07b127c9fce1a631319",
+  "analysis_version": "ca-2026.12.16",
+  "rules_version": "rules-v0.4",
+  "reviewer_baseline": {
+    "tests": "504/504 on same archive (initial local first run 503/504 only timing limit; three isolated timing reruns passed)",
+    "bounds": {
+      "checks": 12544,
+      "atoms": 56,
+      "worlds": 50,
+      "stats": {
+        "necessary_retention": 9712,
+        "infeasible_retained": 944,
+        "valid_omission": 1888
+      },
+      "errors": 0,
+      "examples": {
+        "necessary_retention": [
+          [
+            "(a) and (a)",
+            "d >= 0"
+          ],
+          [
+            "(a) and (a)",
+            "d > 0"
+          ],
+          [
+            "(a) or (a)",
+            "d >= 0"
+          ]
+        ],
+        "infeasible_retained": [
+          [
+            "(a) and (not a)",
+            "d >= 0"
+          ],
+          [
+            "(a) and (not a)",
+            "d > 0"
+          ],
+          [
+            "(not a) and (a)",
+            "d >= 0"
+          ]
+        ],
+        "valid_omission": [
+          [
+            "(a) and (d >= 0)",
+            "d >= 0"
+          ],
+          [
+            "(a) and (d >= 1)",
+            "d >= 0"
+          ],
+          [
+            "(a) and (d >= 1)",
+            "d > 0"
+          ]
+        ]
+      }
+    },
+    "preflight10_gap_strength": "unknown",
+    "preflight10_claims": [
+      [
+        "fn:maths.py:gap",
+        "unknown",
+        "(abs((-x)) - x)"
+      ],
+      [
+        "fn:maths.py:norm",
+        "proved",
+        "(bool_as_int((!(!x))) - x)"
+      ],
+      [
+        "fn:maths.py:zero",
+        "proved",
+        "0"
+      ]
+    ],
+    "first_suite_tail": "thon_structure.RealCorpusTests)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<verified>/tests/test_python_structure.py\", line 808, in test_codeatlas_corpus_scale_validity_and_speed\n    self.assertLess(elapsed, 1.5,\nAssertionError: 1.6099338330000137 not less than 1.5 : syntax analysis of codeatlas/ took 1.610s\n\n----------------------------------------------------------------------\nRan 504 tests in 162.821s\n\nFAILED (failures=1)\n",
+    "timing_log_tail": ") ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 2.633s\n\nOK\ntry 2\ntest_codeatlas_corpus_scale_validity_and_speed (test_python_structure.RealCorpusTests) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 2.437s\n\nOK\ntry 3\ntest_codeatlas_corpus_scale_validity_and_speed (test_python_structure.RealCorpusTests) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 1.817s\n\nOK\n"
+  },
+  "final_tests": {
+    "clean_archive": {
+      "passed": 518,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "log": "docs/v062/ca62_10/clean-suite.log"
+    },
+    "local": {
+      "passed": 518,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "log": "docs/v062/ca62_10/local-suite.log"
+    },
+    "delta": {
+      "previous_final": 495,
+      "reviewer_new_tests": 9,
+      "updated_review_tests": 1,
+      "new_ca62_10_tests": 13
+    }
+  },
+  "review": {
+    "branches": 8,
+    "validator": 10,
+    "rows": {
+      "exact": 18,
+      "wrong": 0,
+      "error": 0,
+      "abstain": 0
+    },
+    "duplicate_call_id": false
+  },
+  "review_calls": [
+    {
+      "call_id": "callinvoke:cc01c967320668d33c780bf0",
+      "line": 9,
+      "premise_id": "assumption:61dce8d8722a5a9f"
+    },
+    {
+      "call_id": "callinvoke:440894654f2e104e278fbbc8",
+      "line": 10,
+      "premise_id": "assumption:876f8ac11c1bd25c"
+    }
+  ],
+  "bounds": {
+    "checks": 12544,
+    "atoms": 56,
+    "worlds": 50,
+    "stats": {
+      "necessary_retention": 9712,
+      "infeasible_retained": 944,
+      "valid_omission": 1888
+    },
+    "errors": 0
+  },
+  "oracle09": {
+    "selftest": {
+      "rows": 520,
+      "checks": 1040,
+      "control": true,
+      "mutations_rejected": 5
+    },
+    "result": {
+      "rows": 520,
+      "observed": 520,
+      "missing": 0,
+      "first_missing": [],
+      "counts": {
+        "match": 1040
+      },
+      "examples": [],
+      "passed": true
+    },
+    "evidence_validation": {
+      "status": "pass",
+      "errors": []
+    },
+    "groups": 11,
+    "candidate_sha256": "10965f0329e5c23f8905555f9f1e7481417f7608e1bcfd777c0fc6e437628be8",
+    "evidence_sha256": "09c6e3cafb7118aae1b16be76419ed01a4d6c6c9178c1c443f3fb262dae0afa1"
+  },
+  "preflight10": {
+    "equal": true,
+    "claims": [
+      [
+        "fn:maths.py:gap",
+        "proved",
+        "(abs(x) - x)"
+      ],
+      [
+        "fn:maths.py:norm",
+        "proved",
+        "(bool_as_int((!(!x))) - x)"
+      ],
+      [
+        "fn:maths.py:zero",
+        "proved",
+        "0"
+      ]
+    ],
+    "entities": [
+      [
+        "gap",
+        "(abs(x) - x)",
+        [
+          "pure_candidate"
+        ]
+      ],
+      [
+        "norm",
+        "(bool_as_int((!(!x))) - x)",
+        [
+          "pure_candidate",
+          "proof_gap"
+        ]
+      ],
+      [
+        "zero",
+        "0",
+        [
+          "returns_constant",
+          "returns_zero",
+          "pure_candidate"
+        ]
+      ]
+    ],
+    "results": [
+      [
+        "zero",
+        "proved"
+      ]
+    ],
+    "witnesses": [
+      {
+        "x": -3,
+        "gap": 6,
+        "norm": 4,
+        "zero": 0
+      },
+      {
+        "x": -1,
+        "gap": 2,
+        "norm": 2,
+        "zero": 0
+      },
+      {
+        "x": 0,
+        "gap": 0,
+        "norm": 0,
+        "zero": 0
+      },
+      {
+        "x": 1,
+        "gap": 0,
+        "norm": 0,
+        "zero": 0
+      },
+      {
+        "x": 2,
+        "gap": 0,
+        "norm": -1,
+        "zero": 0
+      }
+    ],
+    "note": "gap changed from unknown to proved (abs(x)-x); norm bool_as_int retained; only zero in normal-return-zero search"
+  },
+  "task_a_call_events": {
+    "component": "callsite identities + runtime callinvoke events + contract link/parameter_slots",
+    "review_calls_unique": true,
+    "units": [
+      "two different lines",
+      "two same-line call sites",
+      "one syntax site across mid/charge_a/charge_b entries",
+      "two logical attributes of same verb",
+      "recursive attempt event+reason"
+    ]
+  },
+  "task_b_providers": {
+    "summary": "typed prewrite provider per path; explicit constant writes resolved 0/-1; unknown callback/unsupported expression/conflict infeasible abstain; per-path binding evaluation",
+    "evidence": "docs/v062/ca62_10/evidence09.json"
+  },
+  "task_c_chains": {
+    "summary": "chained ast.Compare becomes typed conjunction sharing middle operand; any unsupported operand makes whole opaque; joint supported contradictory assumptions block display omission; opaque obligations stay registered",
+    "bounds_errors": 0
+  },
+  "ca62_10": {
+    "gap": "proved (abs(x) - x)",
+    "norm": "proved (bool_as_int((!(!x))) - x), proof_gap preserved",
+    "zero": "proved 0",
+    "search_zero_only": "zero",
+    "distinctions": [
+      "unbound builtin",
+      "local shadow",
+      "resolved explicit import",
+      "unresolved explicit import partial $r1",
+      "unbound local unknown, no global fallback"
+    ]
+  },
+  "regressions": {
+    "ca62_08_review": {
+      "chains": 4,
+      "lib": 12,
+      "http": 12,
+      "typed": 18
+    },
+    "ca62_08_formulas": {
+      "pairs": 4096,
+      "compatible_mismatch": 0,
+      "entails_mismatch": 0,
+      "vacuity_mismatch": 0,
+      "asymmetry": 0,
+      "wrong_pairs": 0,
+      "empty_left": 785
+    },
+    "guards": "pass",
+    "r1_31": 31,
+    "r1_48": 48,
+    "r1_48_http": [
+      [
+        "direct",
+        true
+      ],
+      [
+        "fixed",
+        true
+      ],
+      [
+        "if_else",
+        true
+      ]
+    ],
+    "r1_50": 50,
+    "old114": {
+      "review": [],
+      "algebra": [],
+      "validator": []
+    },
+    "reference_deviations": 153,
+    "identity": 49
+  },
+  "not_run": [
+    "CA62-11+",
+    "full CA62-10 M3.1 suite (all scope/exception/short-circuit/alias/C/IR cases)",
+    "machine 153",
+    "real LLM/external large samples/automatic edits",
+    "WebKit original limit (no UI changes this round; prior original failure retained in CA62-09 report)"
+  ]
+}
