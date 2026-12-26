@@ -63,14 +63,39 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(c["structured_condition"]["path_models"][0]["guards"], ["a"])
 
     def test_unsupported_contract_never_disappears(self):
-        for prefix in ('"""@pre abs(d) > 10"""\n', '"""@pre -10 < d < 0"""\n'):
-            row = sample(prefix + WRITE)
-            s = snapshot(prefix + WRITE)
-            c, = claims(s, "non_increasing")
-            detail = collector._evaluate_claim(c, s, row)
-            self.assertIsNone(detail["value"])
-            self.assertEqual(c["structured_condition"]["path_assumptions"][0]["condition"]["node"],
-                             "opaque")
+        prefix = '"""@pre abs(d) > 10"""\n'
+        row = sample(prefix + WRITE)
+        s = snapshot(prefix + WRITE)
+        c, = claims(s, "non_increasing")
+        detail = collector._evaluate_claim(c, s, row)
+        self.assertIsNone(detail["value"])
+        self.assertEqual(c["structured_condition"]["path_assumptions"][0]["condition"]["node"],
+                         "opaque")
+
+    def test_chained_contract_is_typed_conjunction_not_opaque(self):
+        prefix = '"""@pre -10 < d < 0"""\n'
+        s = snapshot(prefix + WRITE)
+        c, = claims(s, "non_increasing")
+        cond = c["structured_condition"]["path_assumptions"][0]["condition"]
+        self.assertEqual(cond["node"], "and")
+        self.assertEqual([a["node"] for a in cond["args"]], ["compare", "compare"])
+        self.assertTrue(cond["args"][0]["right"]["binding"]["name"] == "d")
+        self.assertTrue(cond["args"][1]["left"]["binding"]["name"] == "d")
+        ok = collector._evaluate_claim(c, s, sample(prefix + WRITE, ))
+        # default d=1 violates the chain; use a concrete satisfying parameter.
+        row = sample(prefix + WRITE); row["params"]["d"] = -1
+        ok = collector._evaluate_claim(c, s, row)
+        self.assertEqual((ok["value"], ok["feasible_paths"]), (False, 1))
+        invalid = collector._evaluate_claim(c, s, sample(prefix + WRITE))
+        self.assertIsNone(invalid["value"])
+        self.assertEqual(invalid["error"], "no_feasible_typed_path")
+        # A chain with any unsupported/call operand stays opaque as a whole.
+        unsupported = '"""@pre -10 < abs(d) < 0"""\n'
+        su = snapshot(unsupported + WRITE)
+        cu, = claims(su, "non_increasing")
+        self.assertEqual(cu["structured_condition"]["path_assumptions"][0]["condition"]["node"],
+                         "opaque")
+        self.assertIsNone(collector._evaluate_claim(cu, su, row)["value"])
 
     def test_mixed_comparison_bases_do_not_inherit_the_first_arm(self):
         for effect in ["hook(d)", "t.fuel = 1"]:
@@ -104,11 +129,24 @@ class ReviewTests(unittest.TestCase):
             p = Path(temp) / "cases.jsonl"
             p.write_text("".join(json.dumps(dict(r, id=str(i)))+"\n"
                                  for i, r in enumerate(rows)), encoding="utf-8")
-            answers, _ = collector.collect(p)
+            answers, evidence = collector.collect(p)
+            self.assertIs(answers[0]["non_increasing"], True)
             self.assertIs(answers[0]["strict_decrease"], True)
-            for r in answers[1:]:
-                self.assertIsNone(r["strict_decrease"])
-                self.assertIsNone(r["non_increasing"])
+            # Explicit write providers resolve the actual pre-write value 0/-1
+            # instead of reusing the entry value 10 (and without max evaluation).
+            self.assertIs(answers[1]["non_increasing"], True)
+            self.assertIs(answers[1]["strict_decrease"], False)
+            self.assertIs(answers[2]["non_increasing"], False)
+            self.assertIs(answers[2]["strict_decrease"], False)
+            providers = [row["predicates"]["non_increasing"]["paths"][0]["binding_values"]
+                         for row in evidence["row_evaluations"][1:]]
+            for values, expected in zip(providers, (0, -1)):
+                field_meta = next(v["provider"] for v in values.values()
+                                  if v["provider"].get("kind") == "write")
+                self.assertEqual(field_meta["kind"], "write")
+                self.assertTrue(field_meta["provider_event_id"].startswith("fieldevent:"))
+                self.assertTrue(field_meta["value_term"]["node"] == "const")
+                self.assertEqual(field_meta["value_term"]["value"], expected)
 
     def test_validation_replays_the_input_including_ids_and_nulls(self):
         with tempfile.TemporaryDirectory() as temp:

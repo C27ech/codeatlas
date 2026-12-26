@@ -205,11 +205,13 @@ class State:
 
     # Share immutable event objects, never a sibling branch's event sequence.
     field_events: List[Dict[str, Any]] = field(default_factory=list)
+    # Active parent chain of framework call events for this execution path.
+    call_event_stack: List[str] = field(default_factory=list)
 
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
                      set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents),
-                     list(self.assumptions), list(self.field_events))
+                     list(self.assumptions), list(self.field_events), list(self.call_event_stack))
 
 
 @dataclass
@@ -229,6 +231,7 @@ class Session:
     rules_used: List[str] = field(default_factory=list)
     assumptions: List[str] = field(default_factory=list)
     structured_assumptions: List[Dict[str, Any]] = field(default_factory=list)
+    call_events: List[Dict[str, Any]] = field(default_factory=list)
     proof_gaps: List[Dict[str, Any]] = field(default_factory=list)
     # Chronological field reads/writes/unknown interferences for temporal bases
     # (captured_read / pre_store_value / entry_exit). Internal Val refs are
@@ -330,6 +333,10 @@ class _Analyzer:
         self.alias_constraints = alias_constraints or {}
         self.assumption_set = set()
         self.loc_versions: Dict[str, int] = {}
+        self._callsite_ordinals: Dict[Tuple[Any, ...], int] = {}
+        self._call_occurrences: Dict[Tuple[str, str], int] = {}
+        self._call_event_counter: Dict[str, int] = {}
+        self._field_event_counter = 0
 
     # ---------- assumptions ----------
     def add_assumption(self, text: str) -> None:
@@ -353,12 +360,29 @@ class _Analyzer:
         fn, path = self._function(fn_name)
         return path or self.program.path
 
+    def _explicit_import_binding(self, name: str) -> bool:
+        """True when source explicitly imports this local name but no function
+        model was resolved for it (it is NOT an unbound builtin)."""
+        for imp in getattr(self.program, "imports", None) or []:
+            if not isinstance(imp, dict):
+                continue
+            if imp.get("kind") == "from":
+                local = imp.get("alias") or imp.get("name")
+                if local == name:
+                    return True
+            elif imp.get("kind") == "import":
+                module = str(imp.get("module") or "")
+                local = imp.get("alias") or module.split(".")[0]
+                if local == name:
+                    return True
+        return False
+
     # ---------- CA62-09 typed condition / assumption helpers ----------
     def _fn_entity_id(self, name: Optional[str] = None, path: Optional[str] = None) -> str:
         nm = name or self.entry
         return f"fn:{path or self._fn_path(nm)}:{nm}"
 
-    def _param_binding(self, name: str) -> Optional[Dict[str, Any]]:
+    def _param_binding(self, name: str, call_event_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         fn = self.program.functions.get(self.entry)
         if fn is None:
             return None
@@ -370,11 +394,14 @@ class _Analyzer:
                         "entry": self.entry, "function_id": entry_id, "function": self.entry,
                         "path": self._fn_path(self.entry), "slot": slot,
                         "definition_span": fn.span.to_dict(), "call_instance": "entry"}
+                if call_event_id:
+                    base["call_event_id"] = call_event_id
                 base["id"] = "binding:param:" + _cond._digest({k: v for k, v in base.items() if k != "id"})[:20]
                 return base
         return None
 
-    def _field_binding(self, val: Val, current_fn: Optional[str]) -> Dict[str, Any]:
+    def _field_binding(self, val: Val, current_fn: Optional[str],
+                       call_event_id: Optional[str] = None) -> Dict[str, Any]:
         meta = getattr(val, "meta", ()) or ()
         owner = str(meta[0]) if len(meta) > 0 else ""
         field = str(meta[1]) if len(meta) > 1 else ""
@@ -391,63 +418,69 @@ class _Analyzer:
                 "owner_type": owner, "field": field, "display": display,
                 "read_seq": read_seq, "read_version": read_version, "epoch": epoch,
                 "call_instance": "entry" if fn_name == self.entry else "inlined:" + fn_name}
+        if call_event_id:
+            base["call_event_id"] = call_event_id
         base["id"] = "binding:field:" + _cond._digest({k: v for k, v in base.items() if k != "id"})[:20]
         return base
 
     def _term_from_val(self, val: Val, label: Optional[str] = None,
-                       current_fn: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                       current_fn: Optional[str] = None,
+                       state: Optional[State] = None) -> Optional[Dict[str, Any]]:
         if val.op == "literal":
             if isinstance(val.value, (bool, int)):
                 return _cond.term_const(val.value)
             return None
+        event_id = (state.call_event_stack[-1]
+                    if state is not None and getattr(state, "call_event_stack", None) else None)
         if val.op == "param":
-            binding = self._param_binding(str(val.value))
+            binding = self._param_binding(str(val.value), event_id)
             if binding is None:
                 return None
             return _cond.term_ref(binding, label or ("参数 " + str(val.value)))
         if val.op == "field":
-            binding = self._field_binding(val, current_fn)
+            binding = self._field_binding(val, current_fn, event_id)
             return _cond.term_ref(binding, label or binding.get("display") or "旧值")
         if val.op == "unary" and len(val.args) == 1:
-            child = self._term_from_val(val.args[0], None, current_fn)
+            child = self._term_from_val(val.args[0], None, current_fn, state)
             if child is None:
                 return None
             op = "-" if val.value == "-" else str(val.value)
             return _cond.term_unary(op, child)
         if val.op in ("+", "-", "*") and len(val.args) == 2:
-            left = self._term_from_val(val.args[0], None, current_fn)
-            right = self._term_from_val(val.args[1], None, current_fn)
+            left = self._term_from_val(val.args[0], None, current_fn, state)
+            right = self._term_from_val(val.args[1], None, current_fn, state)
             if left is None or right is None:
                 return None
             return _cond.term_binary(val.op, left, right)
         return None
 
-    def _condition_from_val(self, val: Val, current_fn: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def _condition_from_val(self, val: Val, current_fn: Optional[str] = None,
+                            state: Optional[State] = None) -> Optional[Dict[str, Any]]:
         if val.op == "literal" and isinstance(val.value, bool):
             return _cond.bool_const(val.value)
         if val.op == "compare" and len(val.args) == 2:
-            left = self._term_from_val(val.args[0], None, current_fn)
-            right = self._term_from_val(val.args[1], None, current_fn)
+            left = self._term_from_val(val.args[0], None, current_fn, state)
+            right = self._term_from_val(val.args[1], None, current_fn, state)
             op = str(val.meta[0]) if val.meta else "=="
             if left is None or right is None:
                 return None
             return _cond.annotate(_cond.compare(op, left, right))
         if val.op in ("==", "!=", "<", "<=", ">", ">=") and len(val.args) == 2:
-            left = self._term_from_val(val.args[0], None, current_fn)
-            right = self._term_from_val(val.args[1], None, current_fn)
+            left = self._term_from_val(val.args[0], None, current_fn, state)
+            right = self._term_from_val(val.args[1], None, current_fn, state)
             if left is None or right is None:
                 return None
             return _cond.annotate(_cond.compare(val.op, left, right))
         if val.op == "unary" and val.value == "not" and val.args:
-            child = self._condition_from_val(val.args[0], current_fn)
+            child = self._condition_from_val(val.args[0], current_fn, state)
             return _cond.cond_not(child) if child is not None else None
         if val.op in ("and", "or") and val.args:
-            parts = [self._condition_from_val(a, current_fn) for a in val.args]
+            parts = [self._condition_from_val(a, current_fn, state) for a in val.args]
             if all(x is not None for x in parts):
                 joined = _cond.cond_and(parts) if val.op == "and" else _cond.cond_or(parts)
                 return _cond.annotate(joined)
             return None
-        term = self._term_from_val(val, None, current_fn)
+        term = self._term_from_val(val, None, current_fn, state)
         if term is not None:
             return _cond.annotate({"node": "truthy", "term": term})
         return None
@@ -485,22 +518,94 @@ class _Analyzer:
                 call_chain=[fn.name], source_span=fn.span.to_dict(), valid_from="entry")
             self._record_structured_assumption(state, rec)
 
+    def _record_unmodeled_call_event(self, fn: FunctionModel, name: str, args: Sequence[Val],
+                                     state: State, caller_fn: str, call_span: Optional[Span],
+                                     callee_expr: Optional[str], stack: List[str],
+                                     outcome: str, reason: str) -> Dict[str, Any]:
+        """Keep the actually attempted call site/event for recursion/budget
+        truncation even though no callee contract was inlined."""
+        span_obj = call_span if call_span is not None else fn.span
+        span_dict = span_obj.to_dict()
+        caller_id = self._fn_entity_id(caller_fn)
+        caller_path = self._fn_path(caller_fn)
+        callsite_key = (caller_id, caller_path, span_dict.get("start_line"),
+                        span_dict.get("start_col"), span_dict.get("end_line"),
+                        span_dict.get("end_col"), callee_expr or name)
+        node_ordinal = self._callsite_ordinals.get(callsite_key)
+        if node_ordinal is None:
+            node_ordinal = len([k for k in self._callsite_ordinals if k[0] == caller_id])
+            self._callsite_ordinals[callsite_key] = node_ordinal
+        callsite_id = "callsite:%s:%s:L%s:C%s-L%s:C%s:n%d:%s" % (
+            caller_id, caller_path, span_dict.get("start_line"), span_dict.get("start_col"),
+            span_dict.get("end_line"), span_dict.get("end_col"), node_ordinal,
+            _cond._digest({"callee_expr": callee_expr or name})[:8])
+        path_sig = _cond._digest({"guards": _guard_strings(state.guards),
+                                  "assumptions": [a.get("id") for a in state.assumptions],
+                                  "outcome": outcome})
+        occ_key = (callsite_id, path_sig)
+        path_occurrence = self._call_occurrences.get(occ_key, 0) + 1
+        self._call_occurrences[occ_key] = path_occurrence
+        parent_id = state.call_event_stack[-1] if state.call_event_stack else None
+        target_fn_id = self._fn_entity_id(name, self._fn_path(name))
+        chain_display = list(getattr(self, "_stack_now", []) or [caller_fn]) + [name]
+        event_id = "callinvoke:" + _cond._digest({
+            "entry": self.entry, "parent": parent_id, "callsite_id": callsite_id,
+            "target": target_fn_id, "depth": len(stack), "path_occurrence": path_occurrence,
+            "path_sig": path_sig, "outcome": outcome})[:24]
+        parameter_slots = []
+        for slot, (p, arg) in enumerate(zip(fn.params, args)):
+            parameter_slots.append({
+                "slot": slot, "callee_param": p.name, "callee_type": p.type_name or p.kind,
+                "argument_term": self._term_from_val(arg, None, caller_fn, state),
+                "argument_text": str(arg),
+            })
+        ev = {
+            "schema": "ca62-call-event-1", "id": event_id,
+            "entry": self.entry, "caller_fn": caller_fn, "caller_function_id": caller_id,
+            "path": caller_path, "parent_call_event_id": parent_id, "depth": len(stack),
+            "call_site": {
+                "id": callsite_id, "function_id": caller_id, "function": caller_fn,
+                "path": caller_path, "relative_path": caller_path,
+                "start_line": span_dict.get("start_line"), "start_col": span_dict.get("start_col"),
+                "end_line": span_dict.get("end_line"), "end_col": span_dict.get("end_col"),
+                "span": span_dict, "node_ordinal": node_ordinal,
+                "callee_expr": callee_expr or name,
+            },
+            "target_binding": {
+                "kind": "function", "id": target_fn_id, "name": name,
+                "path": self._fn_path(name), "definition_span": fn.span.to_dict(),
+                "formal_slots": [{"slot": i, "name": p.name, "type": p.type_name or p.kind}
+                                 for i, p in enumerate(fn.params)],
+            },
+            "display_chain": "->".join(chain_display), "call_chain": chain_display,
+            "path_occurrence": path_occurrence, "call_occurrence": len(chain_display),
+            "path_guards": _guard_strings(state.guards),
+            "path_assumption_ids": [a.get("id") for a in state.assumptions],
+            "parameter_slots": parameter_slots,
+            "argument_terms": [slot["argument_term"] for slot in parameter_slots],
+            "contract_assumption_ids": [], "outcome": outcome, "outcome_reason": reason,
+        }
+        self.session.call_events.append(ev)
+        return ev
+
     def _call_contract_assumptions(self, fn: FunctionModel, name: str, args: Sequence[Val],
-                                   current_fn: str, span: Optional[Span]) -> List[Dict[str, Any]]:
+                                   current_fn: str, span: Optional[Span], state: State,
+                                   call_event: Dict[str, Any]) -> List[Dict[str, Any]]:
         terms: Dict[str, Optional[Dict[str, Any]]] = {}
         for p, arg in zip(fn.params, args):
-            terms[p.name] = self._term_from_val(arg, None, current_fn)
+            terms[p.name] = self._term_from_val(arg, None, current_fn, state)
 
         def resolve(param_name: str) -> Optional[Dict[str, Any]]:
             return terms.get(param_name)
 
-        chain = list(getattr(self, "_stack_now", []) or []) + [name]
-        call_instance = "->".join(chain)
+        chain = list(call_event.get("call_chain") or [])
+        call_instance = str(call_event["id"])
         callee_id = self._fn_entity_id(name)
+        event_slots = _import_copy(call_event.get("parameter_slots") or [])
         out: List[Dict[str, Any]] = []
         sources = [(pre, "call_pre") for pre in (fn.preconditions or [])] + \
                   [(note, "call_assume") for note in (fn.assumptions or [])]
-        for raw, source in sources:
+        for idx, (raw, source) in enumerate(sources):
             cond = _cond.parse_condition_text(raw, resolve)
             if cond is None:
                 cond = _cond.annotate({"node": "opaque", "text": raw})
@@ -509,6 +614,16 @@ class _Analyzer:
                 function_name=name, path=self._fn_path(name), call_instance=call_instance,
                 call_chain=chain, source_span=(span.to_dict() if span is not None else fn.span.to_dict()),
                 valid_from="call")
+            rec.update({
+                "call_event_id": call_instance,
+                "call_instance_display": str(call_event.get("display_chain") or "->".join(chain)),
+                "display_chain": str(call_event.get("display_chain") or "->".join(chain)),
+                "call_site_id": (call_event.get("call_site") or {}).get("id"),
+                "parent_call_event_id": call_event.get("parent_call_event_id"),
+                "target_binding": _import_copy(call_event.get("target_binding") or {}),
+                "parameter_bindings": _import_copy(event_slots),
+                "callee_premise_index": idx,
+            })
             out.append(rec)
         return out
 
@@ -537,7 +652,19 @@ class _Analyzer:
         """Build complete/displayed typed conditions for both F02 predicates."""
         c0 = _cond.term_const(0)
         entry_uncond_sources = {"entry_pre", "entry_assume", "module_assume"}
-        uncond = [a for a in state_assumptions if a.get("source") in entry_uncond_sources]
+        uncond_all = [a for a in state_assumptions if a.get("source") in entry_uncond_sources]
+        # Only supported typed unconditional assumptions can justify omitting a
+        # displayed side-condition.  Opaque obligations remain registered in
+        # state/snapshot (and block concrete evaluation), but do not erase a
+        # valid simple premise.  Supported assumptions are combined as one
+        # premise set: a jointly contradictory set must never justify omission.
+        supported_uncond = [a for a in uncond_all
+                            if isinstance(a.get("condition"), dict)
+                            and a["condition"].get("node") != "opaque"]
+        joint = (_cond.cond_and([a.get("condition") or {} for a in supported_uncond])
+                 if supported_uncond else _cond.bool_const(True))
+        joint_feasible = _cond.condition_feasibility(joint) if supported_uncond else True
+        uncond = supported_uncond if joint_feasible is True else []
 
         def build(pred: str) -> Dict[str, Any]:
             if pred == "non_increasing":
@@ -597,12 +724,13 @@ class _Analyzer:
                 "full_condition_schema": _cond.CONDITION_SCHEMA}
 
     def _f02_terms_and_labels(self, old_val: Val, dec: Val, dec_text: str,
-                              current_fn: Optional[str], blocked: bool) -> Dict[str, Any]:
+                              current_fn: Optional[str], blocked: bool,
+                              state: Optional[State] = None) -> Dict[str, Any]:
         meta = getattr(old_val, "meta", ()) or ()
         field_name = str(meta[1]) if len(meta) > 1 else "字段"
         old_ir_label = ("读取时旧值" if blocked else "写前 " + field_name)
-        old_ir = self._term_from_val(old_val, old_ir_label, current_fn)
-        dec_ir = self._term_from_val(dec, None, current_fn)
+        old_ir = self._term_from_val(old_val, old_ir_label, current_fn, state)
+        dec_ir = self._term_from_val(dec, None, current_fn, state)
         if old_ir is None or dec_ir is None:
             return {"supported": False}
         conflict = bool(dec.op == "param" and str(dec.value) in ("旧值", field_name, "t." + field_name))
@@ -1064,14 +1192,17 @@ class _Analyzer:
             resolved_before, _rp = self._function(func_expr.name or "")
         # Built-in pure numeric helpers are modelled, not treated as external calls.
         if (func_expr.tag == "name" and func_expr.name in BUILTINS and func_expr.name not in state.env
-                and resolved_before is None):
+                and resolved_before is None
+                and not self._explicit_import_binding(func_expr.name or "")):
             return self.eval_builtin(func_expr.name or "", expr, state, stack, current_fn)
         # Unknown named functions (e.g. health_bar) are external opaque interfaces.
         if func_expr.tag == "name" and func_expr.name not in state.env and resolved_before is None:
             name = func_expr.name or "?"
             arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
+            reason = ("显式导入的同名函数未解析，不能当作内建 "
+                      if self._explicit_import_binding(name) else "外部接口，实现与效果未提供")
             return self.opaque_call(name, name, arg_vals, state, expr.span, current_fn, stack,
-                                    reason="外部接口，实现与效果未提供", call_kind="external")
+                                    reason=reason, call_kind="external")
         if func_expr.tag == "attr":
             base_val = self.eval_expr(func_expr.args[0], state, stack, current_fn)
             arg_vals = [self.eval_expr(a, state, stack, current_fn) for a in expr.args]
@@ -1094,8 +1225,13 @@ class _Analyzer:
                 raise EvalError("abs 需要数值", expr.span, "type_error")
             if v.op == "literal":
                 return Val(NUM, "literal", abs(v.value))
-            # |−x| = x requires x >= 0; without that premise keep an explicit
-            # abs application (M3 supplies full sign/contract reasoning).
+            # Builtin integer identity: |−x| = |x| (x is a supported int).
+            # This is NOT |−x| = x and does not assume x >= 0.
+            if v.op == "unary" and v.value == "-" and len(v.args) == 1:
+                v = v.args[0]
+            # Nested absolute value is idempotent for integers.
+            if v.op == "abs":
+                return v
             return Val(NUM, "abs", None, (v,))
         if name in ("max", "min"):
             if len(vals) < 2:
@@ -1181,6 +1317,10 @@ class _Analyzer:
                                         reason="目标函数不在当前输入中", call_kind="indirect")
             # stack holds the currently inlined caller chain; recursion is detected below in _invoke_named.
             if name in stack:
+                self._record_unmodeled_call_event(fn, name, args, state, current_fn, span,
+                                                  callee_expr, stack,
+                                                  "recursive_call_opaque",
+                                                  "递归调用，保留一次外部求值")
                 return self.opaque_call(name, callee_expr, args, state, span, current_fn, stack,
                                         reason="递归调用，保留一次外部求值", call_kind="recursive")
             kind = "direct" if (func_expr is not None and func_expr.tag == "name" and func_expr.name == name) else "callback"
@@ -1196,9 +1336,14 @@ class _Analyzer:
                                          resolved=True, call_kind=kind, closure="closed",
                                          result=None, target_kind="local", target_path=target_path)
             if len(stack) + 1 > MAX_INLINE_DEPTH:
+                self._record_unmodeled_call_event(fn, name, args, state, current_fn, span,
+                                                  callee_expr, stack,
+                                                  "inline_budget_exceeded",
+                                                  "跨函数展开深度超过上限，未静默裁剪调用路径")
                 raise EvalError("跨函数展开深度超过上限，未静默裁剪调用路径", span, "analysis_budget")
             result = self._invoke_named(name, args, state, stack, record_call=False,
-                                        caller_fn=current_fn, call_span=span)
+                                        caller_fn=current_fn, call_span=span,
+                                        callee_expr=callee_expr)
             call_rec["result"] = str(result)
             return result
         if target.op == "param":
@@ -1230,7 +1375,8 @@ class _Analyzer:
 
     def _invoke_named(self, name: str, args: List[Val], state: State, stack: List[str],
                       record_call: bool = False, caller_fn: Optional[str] = None,
-                      call_span: Optional[Span] = None) -> Val:
+                      call_span: Optional[Span] = None,
+                      callee_expr: Optional[str] = None) -> Val:
         fn, _target_path = self._function(name)
         if fn is None:
             raise EvalError(f"找不到函数 {name}", None, "unknown_function")
@@ -1253,12 +1399,79 @@ class _Analyzer:
         for note in fn.assumptions:
             self.add_assumption(note)
         contract_records: List[Dict[str, Any]] = []
+        call_event: Optional[Dict[str, Any]] = None
         if caller_fn is not None:
+            span_obj = call_span if call_span is not None else fn.span
+            span_dict = span_obj.to_dict()
+            caller_id = self._fn_entity_id(caller_fn)
+            caller_path = self._fn_path(caller_fn)
+            callsite_key = (caller_id, caller_path, span_dict.get("start_line"),
+                            span_dict.get("start_col"), span_dict.get("end_line"),
+                            span_dict.get("end_col"), callee_expr or name)
+            node_ordinal = self._callsite_ordinals.get(callsite_key)
+            if node_ordinal is None:
+                node_ordinal = len([k for k in self._callsite_ordinals if k[0] == caller_id])
+                self._callsite_ordinals[callsite_key] = node_ordinal
+            callsite_id = "callsite:%s:%s:L%s:C%s-L%s:C%s:n%d:%s" % (
+                caller_id, caller_path, span_dict.get("start_line"), span_dict.get("start_col"),
+                span_dict.get("end_line"), span_dict.get("end_col"), node_ordinal,
+                _cond._digest({"callee_expr": callee_expr or name})[:8])
+            path_sig = _cond._digest({"guards": _guard_strings(state.guards),
+                                      "assumptions": [a.get("id") for a in state.assumptions]})
+            occ_key = (callsite_id, path_sig)
+            path_occurrence = self._call_occurrences.get(occ_key, 0) + 1
+            self._call_occurrences[occ_key] = path_occurrence
+            parent_id = state.call_event_stack[-1] if state.call_event_stack else None
+            target_fn_id = self._fn_entity_id(name, self._fn_path(name))
+            chain_display = list(getattr(self, "_stack_now", []) or [caller_fn]) + [name]
+            event_id = "callinvoke:" + _cond._digest({
+                "entry": self.entry, "parent": parent_id, "callsite_id": callsite_id,
+                "target": target_fn_id, "depth": len(stack), "path_occurrence": path_occurrence,
+                "path_sig": path_sig})[:24]
+            parameter_slots = []
+            for slot, (p, arg) in enumerate(zip(fn.params, args)):
+                parameter_slots.append({
+                    "slot": slot, "callee_param": p.name, "callee_type": p.type_name or p.kind,
+                    "argument_term": self._term_from_val(arg, None, caller_fn, state),
+                    "argument_text": str(arg),
+                })
+            call_event = {
+                "schema": "ca62-call-event-1", "id": event_id,
+                "entry": self.entry, "caller_fn": caller_fn, "caller_function_id": caller_id,
+                "path": caller_path,
+                "caller_definition": (self.program.functions.get(caller_fn).span.to_dict()
+                                      if caller_fn in self.program.functions else None),
+                "call_site": {
+                    "id": callsite_id, "function_id": caller_id, "function": caller_fn,
+                    "path": caller_path, "relative_path": caller_path,
+                    "start_line": span_dict.get("start_line"), "start_col": span_dict.get("start_col"),
+                    "end_line": span_dict.get("end_line"), "end_col": span_dict.get("end_col"),
+                    "span": span_dict, "node_ordinal": node_ordinal,
+                    "callee_expr": callee_expr or name,
+                },
+                "target_binding": {
+                    "kind": "function", "id": target_fn_id, "name": name,
+                    "path": self._fn_path(name), "definition_span": fn.span.to_dict(),
+                    "formal_slots": [{"slot": i, "name": p.name, "type": p.type_name or p.kind}
+                                     for i, p in enumerate(fn.params)],
+                },
+                "parent_call_event_id": parent_id, "depth": len(stack),
+                "display_chain": "->".join(chain_display), "call_chain": chain_display,
+                "path_occurrence": path_occurrence, "call_occurrence": len(chain_display),
+                "path_guards": _guard_strings(state.guards),
+                "path_assumption_ids": [a.get("id") for a in state.assumptions],
+                "parameter_slots": parameter_slots,
+                "argument_terms": [slot["argument_term"] for slot in parameter_slots],
+                "contract_assumption_ids": [], "outcome": "inlined",
+            }
+            self.session.call_events.append(call_event)
             # Substitute the callee formal preconditions/assumptions with the
             # actual argument expressions and typed caller bindings.  These are
             # path assumptions after a normal return; raw display strings above
             # remain audit text and are never used as proof identities.
-            contract_records = self._call_contract_assumptions(fn, name, args, caller_fn, call_span)
+            contract_records = self._call_contract_assumptions(
+                fn, name, args, caller_fn, call_span, state, call_event)
+            call_event["contract_assumption_ids"] = [rec["id"] for rec in contract_records]
             for rec in contract_records:
                 if not any(a.get("id") == rec["id"] for a in self.session.structured_assumptions):
                     self.session.structured_assumptions.append(rec)
@@ -1267,7 +1480,8 @@ class _Analyzer:
         first_callee_event = len(self.session.field_events)
         callee_state = State(local_env, local_types, state.heap, list(state.guards),
                              set(state.stale_locs), int(state.unknown_epoch), state.field_contents,
-                             list(state.assumptions) + list(contract_records), list(state.field_events))
+                             list(state.assumptions) + list(contract_records), list(state.field_events),
+                             list(state.call_event_stack) + ([call_event["id"]] if call_event else []))
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -1376,18 +1590,22 @@ class _Analyzer:
                 return None
         state.guards.append((test, expected))
         fn_name = current_fn or self.entry
-        cond = self._condition_from_val(test, fn_name)
+        cond = self._condition_from_val(test, fn_name, state)
         if cond is not None:
             if not expected:
                 cond = _cond.cond_not(cond)
             cond = _cond.annotate(cond)
             chain = list(getattr(self, "_stack_now", []) or [fn_name])
+            event_id = state.call_event_stack[-1] if state.call_event_stack else None
             rec = _cond.assumption_record(
                 cond, raw=str(test) if expected else "not (" + str(test) + ")",
                 source=source, entry=self.entry, function_id=self._fn_entity_id(fn_name),
                 function_name=fn_name, path=self._fn_path(fn_name),
-                call_instance="->".join(chain), call_chain=chain,
+                call_instance=event_id or "->".join(chain), call_chain=chain,
                 source_span=(span.to_dict() if span is not None else None), valid_from="path")
+            rec["call_event_id"] = event_id
+            if event_id:
+                rec["call_instance_display"] = "->".join(chain)
             self._record_structured_assumption(state, rec)
         return state
 
@@ -1515,6 +1733,9 @@ class _Analyzer:
         return int(meta[3]) if meta and len(meta) > 3 and isinstance(meta[3], int) else None
 
     def _record_field_event(self, state: State, event: Dict[str, Any]) -> None:
+        if not event.get("event_id"):
+            self._field_event_counter += 1
+            event["event_id"] = "fieldevent:%s:%06d" % (self.entry, self._field_event_counter)
         self.session.field_events.append(event)
         state.field_events.append(event)
 
@@ -1768,6 +1989,115 @@ class _Analyzer:
         raise EvalError(target.reason or "不支持的复合赋值目标", target.span)
 
     # ---------- F02: clamped decrement ----------
+    def _prewrite_provider(self, old_val: Val, old_term: Dict[str, Any], state: State,
+                           current_fn: Optional[str]) -> Dict[str, Any]:
+        """Resolve the concrete provider for a typed field_read binding.
+
+        The result is derived ONLY from this execution path's recorded field
+        events before that read: either the entry field state, or the most
+        recent direct write whose RHS can be represented as a typed term.  An
+        unknown call/callback or possible alias write that is not overwritten
+        by a later direct write makes the value unavailable (no guessing).
+        This is typed value recovery, never evaluation/reconstruction of the
+        `max(0, old-d)` decrease formula.
+        """
+        binding = old_term.get("binding") if isinstance(old_term, dict) else None
+        if not isinstance(binding, dict) or binding.get("kind") != "field_read":
+            return {"schema": "ca62-prewrite-provider-1", "status": "unresolved",
+                    "reason": "not_a_field_binding"}
+        loc = str(binding.get("location") or "")
+        field = str(binding.get("field") or "")
+        owner = str(binding.get("owner_type") or "")
+        obj = str(binding.get("object_id") or "")
+        read_seq = binding.get("read_seq")
+        read_version = binding.get("read_version")
+        base = {"schema": "ca62-prewrite-provider-1",
+                "read_binding_id": binding.get("id"),
+                "entry": self.entry, "location": loc, "field": field,
+                "owner_type": owner, "object_id": obj,
+                "read_seq": read_seq, "read_version": read_version,
+                "read_call_event_id": binding.get("call_event_id"),
+                "path_guards": _guard_strings(state.guards),
+                "path_assumption_ids": [a.get("id") for a in state.assumptions]}
+        events = list(state.field_events)
+        read_idx = None
+        for idx, ev in enumerate(events):
+            if (ev.get("kind") == "read" and ev.get("loc_key") == loc
+                    and ev.get("read_seq") == read_seq
+                    and ev.get("read_version") == read_version):
+                read_idx = idx
+                break
+        if read_idx is None:
+            base.update({"status": "unresolved", "reason": "field_read_event_not_found"})
+            return base
+        provider_write: Optional[Dict[str, Any]] = None
+        unresolved_reason: Optional[str] = None
+        for ev in events[:read_idx]:
+            kind = ev.get("kind")
+            if kind == "unknown":
+                provider_write = None
+                unresolved_reason = "unknown_call_before_read_may_change_field"
+            elif kind == "write":
+                if ev.get("loc_key") == loc and ev.get("object_id") == obj:
+                    provider_write = ev
+                    unresolved_reason = None
+                elif (ev.get("owner_type") == owner and ev.get("field") == field
+                      and ev.get("object_id") not in (None, obj)):
+                    provider_write = None
+                    unresolved_reason = "possible_alias_write_before_read"
+        if unresolved_reason is not None:
+            base.update({"status": "unresolved", "reason": unresolved_reason})
+            return base
+        if provider_write is None:
+            base.update({
+                "status": "resolved", "kind": "entry_field",
+                "location": loc, "field": field, "object_id": obj,
+                "owner_type": owner,
+                "reason": "no_field_write_or_unknown_before_read_since_entry",
+            })
+            return base
+        rhs = provider_write.get("rhs")
+        term = self._term_from_val(rhs, None, current_fn, None) if isinstance(rhs, Val) else None
+        if term is None:
+            base.update({"status": "unresolved", "reason": "provider_expression_unsupported",
+                         "write_event_id": provider_write.get("event_id")})
+            return base
+        # Only self-contained parameter/constant typed expressions are accepted;
+        # recovering another field read would require a second provider chain
+        # and is deliberately left unresolved at this stage.
+        refs: List[Dict[str, Any]] = []
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                if node.get("node") == "ref" and isinstance(node.get("binding"), dict):
+                    refs.append(node["binding"])
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v)
+        walk(term)
+        if any(r.get("kind") != "param" for r in refs):
+            base.update({"status": "unresolved", "reason": "provider_not_self_contained",
+                         "write_event_id": provider_write.get("event_id")})
+            return base
+        kind = "literal" if isinstance(rhs, Val) and rhs.op == "literal" else "typed_expression"
+        base.update({
+            "status": "resolved", "kind": "write", "value_kind": kind,
+            "value_term": term,
+            "write_event_id": provider_write.get("event_id"),
+            "provider_write": {"event_id": provider_write.get("event_id"),
+                               "line": provider_write.get("line"),
+                               "col": provider_write.get("col"),
+                               "location": provider_write.get("loc_key"),
+                               "object_id": provider_write.get("object_id"),
+                               "display": provider_write.get("display"),
+                               "pre_write_version": provider_write.get("pre_write_version"),
+                               "post_write_version": provider_write.get("post_write_version"),
+                               "value_text": str(rhs)},
+            "reason": "direct_write_before_read_in_same_path",
+        })
+        return base
+
     def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span,
                    intervening_unknown: bool = False,
                    intervening_write: bool = False,
@@ -1799,9 +2129,10 @@ class _Analyzer:
         blocked = bool(intervening_unknown or intervening_write)
         meta = getattr(old_val, "meta", ()) or ()
         field_name = str(meta[1]) if len(meta) > 1 else "字段"
-        terms = self._f02_terms_and_labels(old_val, dec, dec_text, current_fn, blocked)
+        terms = self._f02_terms_and_labels(old_val, dec, dec_text, current_fn, blocked, state)
         if not terms.get("supported"):
             return None
+        provider = self._prewrite_provider(old_val, terms["old_ir"], state, current_fn)
         dec_is_literal = bool(dec.op == "literal" and isinstance(dec.value, int)
                               and not isinstance(dec.value, bool))
         bundle = self._f02_condition_bundle(
@@ -1835,6 +2166,7 @@ class _Analyzer:
             "coverage": "partial" if blocked else "closed",
             "condition_model": bundle,
             "condition_template": template,
+            "prewrite_provider": provider,
             "path_assumptions": _import_copy(bundle["path_assumptions"]),
         }
         if blocked:
@@ -2026,7 +2358,8 @@ class _Analyzer:
             kind = ev.get("kind")
             item: Dict[str, Any] = {"seq": seq, "kind": kind, "caller": ev.get("caller"),
                                     "path": ev.get("path"), "line": ev.get("line"),
-                                    "col": ev.get("col"), "epoch": ev.get("epoch")}
+                                    "col": ev.get("col"), "epoch": ev.get("epoch"),
+                                    "event_id": ev.get("event_id")}
             if kind in ("read", "write"):
                 item.update({
                     "location": ev.get("loc_key"), "display": ev.get("display"),
@@ -2107,6 +2440,7 @@ class _Analyzer:
             "steps": session.steps, "rules_used": session.rules_used,
             "assumptions": session.assumptions, "unknowns": session.unknowns,
             "structured_assumptions": _import_copy(session.structured_assumptions),
+            "call_events": _import_copy(session.call_events),
             "assertions_enabled": self.assertions_enabled,
             "proof_gaps": session.proof_gaps, "poly_signature": poly_sig,
             "behavior_tags": tags, "metrics": metrics,

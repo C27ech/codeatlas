@@ -126,6 +126,7 @@ def proof_material_digest(snapshot: Any) -> str:
                "claims": claims, "equif_relations": equif, "families": families,
                "call_target_specs": _normalize_call_target_specs(snapshot),
                "condition_assumptions": copy.deepcopy(snapshot.get("condition_assumptions") or []),
+               "call_events": copy.deepcopy(snapshot.get("call_events") or []),
                "assertions_enabled": snapshot.get("assertions_enabled", True)}
     return _sha_json(payload)
 
@@ -1309,6 +1310,12 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
     actual_by_subject: Dict[str, Set[str]] = {}
     for o in ops:
         if o.get("kind") != "call" or o.get("entity_id") not in functions:
+            continue
+        # Structural-index placeholders for pure unbound builtins (abs/max/min)
+        # are not unresolved user calls; the numeric engine models them.
+        if (o.get("syntactic") is True and o.get("call_kind") == "unknown"
+                and o.get("callee_name") in ("abs", "max", "min")
+                and o.get("callee_entity") is None):
             continue
         owner = str(o["entity_id"])
         calls_from.setdefault(owner, []).append(o)
@@ -2846,6 +2853,12 @@ def _replay_context_from_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     ops_by_line: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
     for o in ops:
         if o.get("kind") != "call" or o.get("entity_id") not in functions:
+            continue
+        # Structural-index placeholders for pure unbound builtins (abs/max/min)
+        # are not unresolved user calls; the numeric engine models them.
+        if (o.get("syntactic") is True and o.get("call_kind") == "unknown"
+                and o.get("callee_name") in ("abs", "max", "min")
+                and o.get("callee_entity") is None):
             continue
         owner = str(o["entity_id"])
         calls_from.setdefault(owner, []).append(o)

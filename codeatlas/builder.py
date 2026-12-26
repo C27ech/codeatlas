@@ -174,6 +174,8 @@ class SnapshotBuilder:
         self.f02_writes: List[Dict[str, Any]] = []
         self.condition_assumptions: List[Dict[str, Any]] = []
         self._condition_assumption_ids: set = set()
+        self.call_events: List[Dict[str, Any]] = []
+        self._call_event_ids: set = set()
         self.raw_field_traces: Dict[str, List[Dict[str, Any]]] = {}
         self.field_traces: Dict[str, List[Dict[str, Any]]] = {}
         self.builds: List[Dict[str, Any]] = []
@@ -387,6 +389,11 @@ class SnapshotBuilder:
                     if rid and rid not in self._condition_assumption_ids:
                         self._condition_assumption_ids.add(rid)
                         self.condition_assumptions.append(json.loads(json.dumps(rec, ensure_ascii=False)))
+                for ev in result.get("call_events") or []:
+                    eid = ev.get("id") if isinstance(ev, dict) else None
+                    if eid and eid not in self._call_event_ids:
+                        self._call_event_ids.add(eid)
+                        self.call_events.append(json.loads(json.dumps(ev, ensure_ascii=False)))
                 results[name] = result
             self.source_results[path] = results
 
@@ -1475,6 +1482,7 @@ class SnapshotBuilder:
                         "write_line": r.get("line"), "write_col": r.get("col"),
                         "path_assumptions": _deep(rf.get("path_assumptions") or []),
                         "condition_model": _deep(rf["condition_model"]),
+                        "prewrite_provider": _deep(rf.get("prewrite_provider")),
                     }
                     pkey = json.dumps(item, ensure_ascii=False, sort_keys=True)
                     if pkey not in seen_paths:
@@ -1735,13 +1743,15 @@ class SnapshotBuilder:
                     models.append({"guards": pm.get("guards") or [],
                                    "path_assumptions": pm.get("path_assumptions") or [],
                                    "full": sub.get("full"), "displayed": sub.get("displayed"),
-                                   "premises_used": sub.get("premises_used") or []})
+                                   "premises_used": sub.get("premises_used") or [],
+                                   "prewrite_provider": pm.get("prewrite_provider")})
                 return {
                     "schema": "ca62-structured-condition-1", "predicate": predicate,
                     "basis": f02.get("comparison_basis", "pre_store_value"),
                     "full": bundle.get("full"), "displayed": bundle.get("displayed"),
                     "requirements": bundle.get("requirements") or [],
                     "premises_used": bundle.get("premises_used") or [],
+                    "prewrite_provider": f02.get("prewrite_provider"),
                     "path_assumptions": path_assumptions,
                     "path_models": models,
                     "display_note": "full is the complete predicate; displayed omits only requirements covered by recorded unconditional premises; legacy value/preconditions remain for display compatibility.",
@@ -2156,6 +2166,8 @@ class SnapshotBuilder:
             }),
             "field_traces": getattr(self, "field_traces", {}),
             "condition_assumptions": self.condition_assumptions,
+            "call_events": self.call_events,
+            "call_event_schema": "ca62-call-event-1",
             "assertions_enabled": self.assertions_enabled,
             "condition_schema": "ca62-conditions-1",
             "temporal_bases": {

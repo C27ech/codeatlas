@@ -211,17 +211,26 @@ def _parse_bool(node: ast.AST, resolve_name: Callable[[str], Optional[Dict[str, 
         sub = _parse_bool(node.operand, resolve_name)
         return cond_not(sub) if sub is not None else None
     if isinstance(node, ast.Compare):
-        if len(node.ops) != 1 or len(node.comparators) != 1:
+        # Chained comparisons are the conjunction of adjacent pure comparisons
+        # sharing each middle operand.  Every operand/operator must be in the
+        # pure typed term language; calls, dynamic attributes, `is`/`in` etc.
+        # make the ENTIRE comparison opaque (return None), never a partial one.
+        if not node.ops or len(node.ops) != len(node.comparators):
             return None
-        op = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=",
-              ast.Gt: ">", ast.GtE: ">="}.get(type(node.ops[0]))
-        if op is None:
-            return None
-        left = _parse_ast(node.left, resolve_name)
-        right = _parse_ast(node.comparators[0], resolve_name)
-        if left is None or right is None:
-            return None
-        return compare(op, left, right)
+        left_node: ast.AST = node.left
+        parts: List[Dict[str, Any]] = []
+        for op_node, right_node in zip(node.ops, node.comparators):
+            op = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=",
+                  ast.Gt: ">", ast.GtE: ">="}.get(type(op_node))
+            if op is None:
+                return None
+            left = _parse_ast(left_node, resolve_name)
+            right = _parse_ast(right_node, resolve_name)
+            if left is None or right is None:
+                return None
+            parts.append(compare(op, left, right))
+            left_node = right_node
+        return cond_and(parts) if parts else None
     if isinstance(node, ast.Constant) and isinstance(node.value, bool):
         return bool_const(node.value)
     if isinstance(node, ast.Name):
@@ -525,3 +534,73 @@ def condition_entails(premise: Dict[str, Any], target: Dict[str, Any]) -> bool:
     if not all(_conjunction_implies_atom(conj, target) for conj in dnf):
         return False
     return True
+
+
+def condition_feasibility(condition: Dict[str, Any]) -> Optional[bool]:
+    """Conservative satisfiability for the integer bound fragment.
+
+    Returns True if at least one DNF disjunct has consistent bounds, False if
+    every disjunct is provably infeasible, and None if opaque/unsupported
+    atoms prevent a conclusion.  Callers must not use an infeasible premise to
+    omit a displayed side-condition.
+    """
+    if not isinstance(condition, dict):
+        return None
+    dnf = _dnf(condition)
+    if dnf is None:
+        return False if condition.get("node") == "bool_const" and condition.get("value") is False else None
+    if not dnf:
+        return False
+    saw_unknown = False
+    for conj in dnf:
+        if not conj:
+            return True
+        bounds: Dict[str, Dict[str, Any]] = {}
+        feasible = True
+        for atom in conj:
+            kind = atom.get("node")
+            if kind == "bool_const":
+                if atom.get("value") is False:
+                    feasible = False
+                    break
+                continue
+            if kind == "truthy":
+                saw_unknown = True
+                feasible = False
+                break
+            if kind != "compare":
+                saw_unknown = True
+                feasible = False
+                break
+            b = _atom_bounds(atom)
+            if b is None:
+                saw_unknown = True
+                feasible = False
+                break
+            term, low, high, neq = b
+            kind = (term.get("binding") or {}).get("type")
+            if kind not in ("int", "bool"):
+                saw_unknown = True
+                feasible = False
+                break
+            key = _term_key(term)
+            slot = bounds.setdefault(key, {"low": 0 if kind == "bool" else None,
+                                           "high": 1 if kind == "bool" else None,
+                                           "neq": set()})
+            if low is not None:
+                slot["low"] = low if slot["low"] is None else max(slot["low"], low)
+            if high is not None:
+                slot["high"] = high if slot["high"] is None else min(slot["high"], high)
+            if neq is not None:
+                slot["neq"].add(neq)
+        if not feasible:
+            continue
+        for slot in bounds.values():
+            lo, hi = slot["low"], slot["high"]
+            if lo is not None and hi is not None and lo > hi:
+                feasible = False; break
+            if lo is not None and hi is not None and lo == hi and lo in slot["neq"]:
+                feasible = False; break
+        if feasible:
+            return True
+    return None if saw_unknown else False
