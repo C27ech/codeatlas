@@ -163,9 +163,7 @@ class _OverBudget(Exception):
 
 
 def _canonical(value: Any) -> str:
-    """Stable text key for a JSON-ish scalar/structured value."""
-    if isinstance(value, str):
-        return value
+    """Use typed JSON for identity. The string "1" and the number 1 are distinct."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
@@ -187,7 +185,7 @@ def _bound_key_and_label(node: Dict[str, Any]) -> Tuple[Tuple[Any, ...], str]:
         if node.get(field) is not None
     )
     if not fields:
-        return ("bound", ("binding", name)), name
+        return ("bound", ("binding", _canonical(name))), name
     suffix = ",".join(f"{field}={_short(value, 32)}" for field, value in fields)
     return ("bound", ("versioned", name, fields)), f"{name}[{suffix}]"
 
@@ -279,7 +277,8 @@ class _Resolver:
             name = text[1:]
             if not name:
                 raise GuardInputError("negated atom '!' needs a name")
-            return _Not(self.resolve({"op": "bound_bool", "name": name}, scope, depth + 1))
+            # Negation has the same operand semantics as the structured "not".
+            return _Not(self.resolve(name, scope, depth + 1))
         return self.resolve({"op": "bound_bool", "name": text}, scope, depth + 1)
 
     def _resolve_dict(self, node: Dict[str, Any], scope: _Scope, depth: int) -> _Expr:
@@ -337,7 +336,8 @@ class _Resolver:
             elif "predicate" in node:
                 text = _canonical(node["predicate"])
                 key = ("opaque.predicate", text)
-                label = f"{op}({_short(text, 72)})"
+                display = node["predicate"] if isinstance(node["predicate"], str) else text
+                label = f"{op}({_short(display, 72)})"
             elif node.get("name") is not None:
                 name = node["name"]
                 if not isinstance(name, str) or not name:

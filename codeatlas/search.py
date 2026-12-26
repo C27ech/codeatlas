@@ -23,6 +23,7 @@ from collections import OrderedDict
 
 from . import valuegraph as _valuegraph
 from . import ownership as _ownership
+from .ca62_guards import analyze_pair
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 __all__ = ["search_snapshot", "parse_query"]
@@ -334,80 +335,48 @@ def _norm_lang(value: Any) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 def _norm_condition_atom(value: Any) -> str:
-    """把 “flag 为假”/“flag=false”/“!flag”/“not flag” 规范成 !flag；其余保留小写原文。"""
-    raw = _norm_space(value).casefold()
-    if not raw:
-        return ""
-    raw = raw.strip("()（）[]")
-    # 简单取反前缀
-    m = re.match(r"^(?:!|not\s+|非\s*)([a-z_][a-z0-9_]*)$", raw)
+    """保留标识符大小写与数字后缀，只规范单个布尔条件的写法。"""
+    raw = _norm_space(value)
+    # 求值器会在单个字面量外添加括号，如 (!b)。不拆解复合表达式。
+    wrapped = re.fullmatch(r"([(（\[]+)([^()（）\[\]]+)([)）\]]+)", raw)
+    if wrapped and wrapped[1].translate(str.maketrans("(（[", ")）]"))[::-1] == wrapped[3]:
+        raw = wrapped[2].strip()
+    m = re.fullmatch(r"(?:!\s*|not\s+|非\s+|非(?=[a-z_]))([^\W\d]\w*)", raw, re.I)
     if m:
         return "!" + m.group(1)
-    # flag == false / flag = 0 / flag 为假 / flag 假 / flag is false
-    m = re.match(r"^([a-z_][a-z0-9_]*)\s*(?:==|=|is|为|是)?\s*(?:false|0|假|否)$", raw)
+    # 布尔值与变量名之间要求有分隔，避免把 flag0、flag1、isTrue 当成赋值。
+    m = re.fullmatch(
+        r"([a-z_][a-z0-9_]*)(?:\s*(?:==?|为|是)\s*|\s+is\s+|\s+|(?=[假否真是]))"
+        r"(false|true|0|1|假|否|真|是)", raw, re.I)
     if m:
-        return "!" + m.group(1)
-    m = re.match(r"^([a-z_][a-z0-9_]*)\s*(?:==|=|is|为|是)?\s*(?:true|1|真|是)$", raw)
-    if m:
-        return m.group(1)
-    m = re.match(r"^([a-z_][a-z0-9_]*)\s*(?:为真|真|true)$", raw)
-    if m:
-        return m.group(1)
-    raw = raw.replace(" ", "")
+        negative = m.group(2).casefold() in ("false", "0", "假", "否")
+        return ("!" if negative else "") + m.group(1)
     return raw
 
 
-def _flag_sign(atom: str) -> int:
-    """仅识别形如 flag / !flag 的单原子；其它谓词返回 0（与条件过滤无关）。"""
-    atom = _norm_condition_atom(atom)
-    if re.match(r"^![a-z_][a-z0-9_]*$", atom):
-        return -1
-    if re.match(r"^[a-z_][a-z0-9_]*$", atom):
-        return 1
-    return 0
-
-
 def _conditions_compatible(actual: Sequence[Any], wanted: Sequence[Any]) -> bool:
-    """actual 为结果/路径的实际条件（合取）；wanted 为过滤要求（也取合取）。
+    """搜索只排除可证冲突。未识别的谓词不据此证明相容或蕴含。"""
+    def literals(group: Sequence[Any]) -> List[str]:
+        return [_norm_condition_atom(c) for c in _as_list(group)]
 
-    规则：
-    - 实际条件为空（无条件）与任何 wanted 相容。
-    - 实际条件显式含有相反的同一原子（flag 与 !flag）→ 矛盾。
-    - 实际条件未提及该原子 → 不矛盾（不排除该结果）。
-    """
-    actual_atoms = [_norm_condition_atom(c) for c in _as_list(actual) if _norm_space(c)]
-    actual_atoms = [a for a in actual_atoms if a]
-    for want in _as_list(wanted):
-        wa = _norm_condition_atom(want)
-        if not wa:
-            continue
-        ws = _flag_sign(wa)
-        if ws != 0:
-            signs = [_flag_sign(a) for a in actual_atoms]
-            if ws in signs:
-                continue
-            if -ws in signs:
-                return False
-            # 未提及：相容
-            continue
-        if wa in actual_atoms:
-            continue
-        if ("!" + wa) in actual_atoms or (wa.startswith("!") and wa[1:] in actual_atoms):
+    def is_literal(atom: str) -> bool:
+        return atom.removeprefix("!").isidentifier()
+
+    left, right = literals(actual), literals(wanted)
+    atoms = left + right
+    if all(map(is_literal, atoms)):
+        decision = analyze_pair(left, right)
+        if decision.compatible_status in ("infeasible", "incompatible"):
             return False
-    return True
+        if decision.compatible_status == "compatible":
+            return True
+    # 超预算或含复杂表达式时，只检查能识别的同名布尔字面量。
+    seen = {atom for atom in atoms if is_literal(atom)}
+    return not any("!" + atom in seen for atom in seen)
 
 
 def _wanted_conditions_conflict(wanted: Sequence[Any]) -> bool:
-    """过滤要求自身是否矛盾（同时要求 flag 与 !flag）。"""
-    signs: Dict[str, Set[int]] = {}
-    for want in _as_list(wanted):
-        atom = _norm_condition_atom(want)
-        if not atom:
-            continue
-        base = atom.lstrip("!")
-        sign = -1 if atom.startswith("!") else 1
-        signs.setdefault(base, set()).add(sign)
-    return any(len(v) > 1 for v in signs.values())
+    return not _conditions_compatible([], wanted)
 
 
 def _cond_text(conditions: Sequence[Any]) -> str:

@@ -1120,11 +1120,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "invalid_body", "请求体应为 JSON 对象")
         return data
 
-    def _query(self) -> Dict[str, str]:
-        parsed = urlsplit(self.path)
-        qs = parse_qs(parsed.query, keep_blank_values=True)
-        return {k: v[-1] for k, v in qs.items()}
-
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch("GET")
 
@@ -1143,7 +1138,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith("/api/"):
                 if method == "GET":
-                    self._handle_get_api(path, self._query())
+                    self._handle_get_api(path, parse_qs(parsed.query, keep_blank_values=True))
                 elif method == "POST":
                     self._handle_post_api(path, self._read_json())
                 elif method == "DELETE":
@@ -1165,8 +1160,9 @@ class Handler(BaseHTTPRequestHandler):
                                        "details": {}}})
 
     # -------- GET --------
-    def _handle_get_api(self, path: str, query: Dict[str, str]) -> None:
+    def _handle_get_api(self, path: str, params: Dict[str, List[str]]) -> None:
         app = self.app
+        query = {key: values[-1] for key, values in params.items()}
         sid = query.get("snapshot_id") or None
         if path == "/api/health":
             self._json(200, {"status": "ok", "name": APP_NAME, "version": __version__,
@@ -1181,10 +1177,14 @@ class Handler(BaseHTTPRequestHandler):
             mapping = {"entry": "entry", "build": "build_id", "build_id": "build_id",
                        "architecture": "architecture", "optimization": "optimization",
                        "kind": "kind", "strength": "strength", "language": "language",
-                       "path": "path", "condition": "condition"}
+                       "path": "path"}
             for qk, fk in mapping.items():
                 if query.get(qk):
                     filters[fk] = query[qk]
+            # Repeated condition parameters form a conjunction, just as in search_snapshot.
+            conditions = [value for value in params.get("condition", []) if value.strip()]
+            if conditions:
+                filters["condition"] = conditions if len(conditions) > 1 else conditions[0]
             limit = _as_int(query.get("limit"), 20, 1, 100)
             result = app.search(query.get("q") or "", snapshot_id=sid, limit=limit, filters=filters or None)
             self._json(200, result)

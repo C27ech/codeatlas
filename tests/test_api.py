@@ -85,6 +85,12 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(titles[:2], ["keep_effect", "called_once"])
         self.assertEqual(res["parsed"]["intent"], "zero_return_external")
         self.assertEqual(res["results"][0]["strength"], "conditional")
+        for values in (("a", "!a"), ("!a", "a"), ("!a", "a", "")):
+            params = [("q", "正常返回零且仍调用外部函数")] + [("condition", c) for c in values]
+            status, conflict = self.request("GET", "/api/search", query=params)
+            self.assertEqual(status, 200)
+            self.assertEqual(conflict["results"], [])
+            self.assertIn("冲突", conflict["parsed"]["explanation"])
         # exact raw symbol and architecture filter
         status, exact = self.request("GET", "/api/search", query={"q": "* 2", "limit": 10})
         self.assertEqual(status, 200)
