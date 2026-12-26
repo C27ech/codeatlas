@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codeatlas-workbench"
 version = "1.0.0"
-description = "CodeAtlas — 跨语言静态代码搜索、证据关系图与语义传播工作台"
+description = "在本地搜索代码，找出谁调用了某个函数、谁读写了某个字段，帮你读懂和维护陌生项目。"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
