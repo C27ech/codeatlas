@@ -210,3 +210,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 ## 18. v0.6.2 R1 首批补验（a6aaf44 → 0f3a582）
 
 按 `工程框架/v0.6.2-首批补修与证明依赖图` 第 27/28 章与 `docs/review/first-a6aaf44`：114 项独立复审当前全通过（39 保持、59 修复/加固、16 隔离/短期拦截，逐项见 `docs/v062/r1/逐项复审-修复后.csv`）；576 行证明依赖图经真实内核 576/576 match；自动化 429+5=434/434；identity 48→49/59（L-finite 修复，余 10）；参考 441 偏差保持不变（guards/machine）。新增 `proof_dependency.py`、`proof_finalize.py`、`scripts/v062_proof_graph.py`、`scripts/r1_proof_evidence.py`、`tests/test_r1_proof.py`；`scripts/v062_acceptance.py` 使用外部锚点/独立证书重放/依赖内核+独立 checker。真实 K0–K4 链、六步撤销回放、冲突隔离与 HTTP/SQLite/查询/检索消费已交付；详情、残余（旧 gate 历史脚本接口冲突、CA62-08 未开始、core59 等 not_run）见 [R1_FIRST_REPAIR_DELIVERY.md](v062/R1_FIRST_REPAIR_DELIVERY.md)。
+
+
+## 19. R1 补修第二轮（48d1240 → c4b5a64）
+
+按 `docs/review/r1-48d1240`：新 50 项由 23 符合/27 不符修至 **50/50**（C 27 项精确、0 弃答/0 错误；B/R/V/E/P 全过）；旧 114 项保持全过，576 依赖图 match，参考 441 与 identity 49/59 保持。源码 AST+operation 数据流重建返回式并强制 callee normal → caller normal → caller factor 的无环前提；局部/别名/双调用撤销可传播，内层无倍率不再 KeyError，上游声明与源码不一致时拒绝提升。调用计数改布尔 if/else 可行正常路径全枚举与见证；只生成实际/登记目标，32 对调用从 1024 判断降至 32（线性图大小）。追加证据严格内容/证书/根/前提重放并持久化合格附件；保存/事务激活/重开统一 deep 校验与 fail-closed 诊断。测试固定 `tests/fixtures/r1` 后干净归档 **440/440（0 error/0 skip）**，WebKit 8/8。仍不宣告 CA62-08/R2 或参考 guards/machine/identity 余项通过；详见 [R1_48D1240_SUPPLEMENT_DELIVERY.md](v062/R1_48D1240_SUPPLEMENT_DELIVERY.md)。

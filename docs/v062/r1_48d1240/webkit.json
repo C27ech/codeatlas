@@ -1,0 +1,209 @@
+{
+  "revision": "c4b5a64e619c9daaa4eea15c73bab476d531bcf5",
+  "checks": {
+    "expand_both": true,
+    "select_sync": true,
+    "collapse_only_login": true,
+    "reload_collapsed": true,
+    "reload_expanded": true,
+    "rename_keep_keys": true,
+    "remove_login": true,
+    "restore_without_stale_state": true
+  },
+  "steps": {
+    "0": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "true",
+        "expanded": "false",
+        "crumb": "request",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "false",
+        "expanded": "false",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "1": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "request",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "2": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "3": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "false",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "4": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "false",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "5": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "6": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "7": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "8": [
+      {
+        "name": "终端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "终端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "9": [
+      {
+        "name": "终端→登录→request",
+        "selected": "false",
+        "expanded": "true",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "终端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "10": [
+      {
+        "name": "终端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "11": [
+      {
+        "name": "终端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ],
+    "12": [
+      {
+        "name": "客户端→登录→request",
+        "selected": "false",
+        "expanded": "false",
+        "crumb": "",
+        "key": "v:function_map|e:rel:contains:599e5a9bb37f64bf,rel:contains:8e6bd6a4918d2960"
+      },
+      {
+        "name": "客户端→同步→request",
+        "selected": "true",
+        "expanded": "true",
+        "crumb": "同步",
+        "key": "v:function_map|e:rel:contains:ff02176b1b706e77,rel:contains:bfb77d87d4b92c6a"
+      }
+    ]
+  }
+}

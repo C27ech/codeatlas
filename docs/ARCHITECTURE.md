@@ -319,3 +319,11 @@ tests/                   自动化与集成测试
 - **代码侧**：`proof_types.validate_assertion` 必须显式登记表，按形状/引用/语义三层检查主体、槽映射、闭合、前提、见证与冲突；`proof_finalize.py` 在 P11 前从真实源码生成根/断言/支持组/前提/证书（`return.direct_poly`、`return.compose_call`、`call.count_exact`），结算并投影 claims/tags/families/relations；`proof_binding` 绑定输入与分析规则；`revoke_snapshot_proof`/`add_proof_group` 以不可变基线重算并产出可保存新快照。
 - **消费端**：inspect `support` 返回 `proof_dependency/support_groups/proof_roots/proof_chain`；`/api/proof` 与 `AppState.proof` 只读返回有限子图；搜索/结构族读投影；冲突/撤销后不再给 proved；旧库 fail-closed 投影、半成品不可切 current、投影异常不回落 raw。
 - **范围与残余**：真实 K0–K4 链已贯通；参考 441 偏差（guards/machine）、identity 余 10 项、`core59`/六表/CA62-08 之后仍未运行，不声明 v0.6.2 放行。详见 [R1 报告](v062/R1_FIRST_REPAIR_DELIVERY.md)。
+
+
+### 10.9 R1 补修第二轮（48d1240 → c4b5a64）
+
+- **源码实证链**：`proof_finalize._inline_function_return` 从源码 AST + operation 跨度重建直写片段的返回式（展开局部/别名、逐调用点代入、全部 operation 必须被解释）；权威表达式须同时匹配引擎实体结果与 carried claim，否则不授予证明并隔离旧标签（V）。依赖改为无环：被调 `normal_return` → 调用者 `normal_return` → 本层 `return_scale`；多调用保留同组多个前提 occurrence、实参与事件；内层无常数倍率仍可通过一般返回式参与外层化简（B/R）。
+- **路径敏感计数**：`analyze_call_paths` 枚举可行正常路径（布尔名/非的 if/else 及直写语句），全部路径计数为 1 才支持、存在可行非 1 路径即带见证反驳、其余不支持则不发断言；证书 `event-count-paths-1`；目标只取实际调用+显式/历史登记（无调用者仅对已登记目标做零次对照），消除 caller×callee 笛卡尔积。
+- **追加与发布校验**：`_validate_extra_group` 对追加的规则/版本/方向/目标/主体根角色/前提/证书内容逐项重放；合格追加作为 attachments 持久化并可撤销，无效组不改任何消费者，合成冲突夹具仅测试隔离路径。`proof_snapshot_validation_errors` 做绑定/结构/反向/重算结算/证书/投影与（deep）源码重建；保存、事务激活、重开诊断同源，`legacy_state` 对失败 fail-closed。
+- **干净测试**：576 输入/期望与 K0–K4 最小源码固定在 `tests/fixtures/r1`；测试/证据脚本不再读取未提交材料。干净归档 440/440（0 error/0 skip）；新 50 项 50/50、旧 114 项全过、576/576、参考 441、identity 49/59、WebKit 8/8。详见 [R1 第二轮补修交付](v062/R1_48D1240_SUPPLEMENT_DELIVERY.md)。

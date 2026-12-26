@@ -1,3 +1,5 @@
+> **后续补修提示（2026-12-26）**：本报告记录 48d1240 之前首批结果；其后 `docs/review/r1-48d1240` 复审指出的源码代入/局部别名/条件计数/追加校验/发布校验问题已在代码 `c4b5a64` 补修，证明依赖方向改为 callee normal → caller normal → caller factor，旧报告中 Q 因子直接以 P 因子为前提的规则卡已被取代。最新结果与证据见 [R1_48D1240_SUPPLEMENT_DELIVERY.md](R1_48D1240_SUPPLEMENT_DELIVERY.md)。
+
 # CodeAtlas v0.6.2 · R1 首批补验、证明依赖图与真实链路交付
 
 **开工入口** `工程框架/v0.6.2-首批补修与证明依赖图/README.md`（按第 27/28 章及 `docs/review/first-a6aaf44/`）

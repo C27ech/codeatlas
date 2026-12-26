@@ -1,0 +1,51 @@
+﻿检查编号,组,48d1240期望,48d1240实测,48d1240判定,c4b5a64实测,c4b5a64判定,处理类别,范围/残余,证据路径
+C-000,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/0
+C-001,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/1
+C-002,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/2
+C-010,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/3
+C-011,C,proved,"[""refuted""]",不符合,"[""proved""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/4
+C-012,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/5
+C-020,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/6
+C-021,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/7
+C-022,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/8
+C-100,C,proved,"[""proved""]",符合,"[""proved""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/9
+C-101,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/10
+C-102,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/11
+C-110,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/12
+C-111,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/13
+C-112,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/14
+C-120,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/15
+C-121,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/16
+C-122,C,refuted,"[""proved""]",不符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/17
+C-200,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/18
+C-201,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/19
+C-202,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/20
+C-210,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/21
+C-211,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/22
+C-212,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/23
+C-220,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/24
+C-221,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/25
+C-222,C,refuted,"[""refuted""]",符合,"[""refuted""]",符合,已修复（路径敏感调用计数）,布尔名及非的 if/else 路径精确；其余控制流/条件无确定计数，不视作零次,docs/v062/r1_48d1240/review.json#/tests/26
+B-0,B,"build, 2*x or abstain","""KeyError 'fn:calc.py:scale'""",不符合,"{""built"": true, ""coefficient_rows"": [[0, 2]], ""proved_doubles"": [""outer""], ""result"": [""(((x + 1) - 1) + x)""]}",符合,已修复（源码代入/无常数倍率内层）,直写片段内纯算术+直接调用；间接回调/循环不在本次迁移范围,docs/v062/r1_48d1240/review.json#/tests/27
+B-1,B,"build, 2*x or abstain","""KeyError 'fn:calc.py:scale'""",不符合,"{""built"": true, ""coefficient_rows"": [[0, 2]], ""proved_doubles"": [""outer""], ""result"": [""(((x - 1) + 1) * 2)""]}",符合,已修复（源码代入/无常数倍率内层）,直写片段内纯算术+直接调用；间接回调/循环不在本次迁移范围,docs/v062/r1_48d1240/review.json#/tests/28
+B-2,B,"build, 2*x or abstain","{""built"": true, ""coefficient_rows"": [[0, 2]], ""proved_doubles"": [""outer""], ""result"": [""(((x + 1) * 2) - 2)""]}",符合,"{""built"": true, ""coefficient_rows"": [[0, 2]], ""proved_doubles"": [""outer""], ""result"": [""(((x + 1) * 2) - 2)""]}",符合,已修复（源码代入/无常数倍率内层）,直写片段内纯算术+直接调用；间接回调/循环不在本次迁移范围,docs/v062/r1_48d1240/review.json#/tests/29
+R-direct,R,[],[],符合,[],符合,已修复（局部别名/双调用依赖撤销）,撤销依赖经一般返回式传播；独立 x+x 保留；调用次数独立,docs/v062/r1_48d1240/review.json#/tests/30
+R-local,R,[],"[""outer""]",不符合,[],符合,已修复（局部别名/双调用依赖撤销）,撤销依赖经一般返回式传播；独立 x+x 保留；调用次数独立,docs/v062/r1_48d1240/review.json#/tests/31
+R-relay,R,[],"[""outer""]",不符合,[],符合,已修复（局部别名/双调用依赖撤销）,撤销依赖经一般返回式传播；独立 x+x 保留；调用次数独立,docs/v062/r1_48d1240/review.json#/tests/32
+R-double-call,R,[],"[""outer""]",不符合,[],符合,已修复（局部别名/双调用依赖撤销）,撤销依赖经一般返回式传播；独立 x+x 保留；调用次数独立,docs/v062/r1_48d1240/review.json#/tests/33
+R-independent,R,['outer'],"[""outer""]",符合,"[""outer""]",符合,已修复（局部别名/双调用依赖撤销）,撤销依赖经一般返回式传播；独立 x+x 保留；调用次数独立,docs/v062/r1_48d1240/review.json#/tests/34
+V-inconsistent-producer,V,reject / recompute / unknown,[3],不符合,[],符合,已修复（源码/引擎/上游声明一致性）,声明与源码不一致时不授予证明并隔离旧确定标签，不声称自动修复上游,docs/v062/r1_48d1240/review.json#/tests/35
+E-invented-return_scale,E,no numerical proof restored,"{""decisions"": [""as:fn:calc.py:outer:return_scale:math_int:2"", ""as:fn:calc.py:scale:return_scale:math_int:2""], ""rejected"": false, ""search"": []}",不符合,"{""decisions"": [], ""rejected"": true, ""search"": []}",符合,已修复（追加证据内容复核与隔离）,仅登记规则可接受；合成冲突夹具走隔离测试路径，生产拒绝伪造反证,docs/v062/r1_48d1240/review.json#/tests/36
+E-invented-normal_return,E,no numerical proof restored,"{""decisions"": [""as:fn:calc.py:outer:normal_return:math_int"", ""as:fn:calc.py:outer:return_scale:math_int:2"", ""as:fn:calc.py:scale:normal_return:math_int"", ""as:fn:calc.py:scale:return_scale:math_int:2""], ""rejected"": false, ""search"": [""outer"", ""scale""]}",不符合,"{""decisions"": [], ""rejected"": true, ""search"": []}",符合,已修复（追加证据内容复核与隔离）,仅登记规则可接受；合成冲突夹具走隔离测试路径，生产拒绝伪造反证,docs/v062/r1_48d1240/review.json#/tests/37
+E-empty-real-type-return_scale,E,no numerical proof restored,"{""decisions"": [""as:fn:calc.py:outer:return_scale:math_int:2"", ""as:fn:calc.py:scale:return_scale:math_int:2""], ""rejected"": false, ""search"": []}",不符合,"{""decisions"": [], ""rejected"": true, ""search"": []}",符合,已修复（追加证据内容复核与隔离）,仅登记规则可接受；合成冲突夹具走隔离测试路径，生产拒绝伪造反证,docs/v062/r1_48d1240/review.json#/tests/38
+E-empty-real-type-normal_return,E,no numerical proof restored,"{""decisions"": [""as:fn:calc.py:outer:normal_return:math_int"", ""as:fn:calc.py:outer:return_scale:math_int:2"", ""as:fn:calc.py:scale:normal_return:math_int"", ""as:fn:calc.py:scale:return_scale:math_int:2""], ""rejected"": false, ""search"": [""outer"", ""scale""]}",不符合,"{""decisions"": [], ""rejected"": true, ""search"": []}",符合,已修复（追加证据内容复核与隔离）,仅登记规则可接受；合成冲突夹具走隔离测试路径，生产拒绝伪造反证,docs/v062/r1_48d1240/review.json#/tests/39
+P-valid,P,D2,"""D2""",符合,"""D2""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/40
+P-no-graph,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/41
+P-no-binding,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/42
+P-wrong-claim,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/43
+P-missing-root,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/44
+P-bad-index,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/45
+P-stale-decision,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/46
+P-empty-certificate,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/47
+P-activate-valid,P,D2,"""D2""",符合,"""D2""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/48
+P-activate-missing-root,P,D1,"""D2""",不符合,"""D1""",符合,已修复（保存/激活/重建校验）,校验覆盖当前版证明/绑定/证书/结算/投影与重建；历史旧版继续只读隔离,docs/v062/r1_48d1240/review.json#/tests/49

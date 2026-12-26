@@ -1,0 +1,853 @@
+{
+  "analysis": "ca-2026.12.14",
+  "rules": "rules-v0.3",
+  "total": 71,
+  "failed": [],
+  "passed": 71,
+  "checks": [
+    {
+      "id": "A-fixtures",
+      "expected": 19,
+      "actual": 19,
+      "ok": true
+    },
+    {
+      "id": "A-wrong-slot",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "主体没有输入槽 1",
+        "槽映射 map:x 不覆盖输入槽 1",
+        "proof:double 不支持输入槽 1"
+      ]
+    },
+    {
+      "id": "A-expired",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "rule:B06 版本过期：obsolete != rules-v0.3",
+        "支持组 proof:double 未通过独立根/前提闭包",
+        "没有可用的独立根支持"
+      ]
+    },
+    {
+      "id": "A-closure-subject",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": false,
+      "reasons": [
+        "闭合记录 closure:normal 不覆盖主体 fn:calc.py:scale"
+      ]
+    },
+    {
+      "id": "A-guard-weakened",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "条件 guard:true 未在本运行登记"
+      ]
+    },
+    {
+      "id": "A-unregistered-entry",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "入口 fn:absent 未在本运行登记"
+      ]
+    },
+    {
+      "id": "A-unregistered-context",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "上下文 call:other 未在本运行登记"
+      ]
+    },
+    {
+      "id": "A-unregistered-profile",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "转换档 profile:unregistered 未登记"
+      ]
+    },
+    {
+      "id": "A-unregistered-assumptions",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "假设环境 env:other 未在本运行登记"
+      ]
+    },
+    {
+      "id": "A-wrong-owner",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "expr:2x 不属于主体 fn:calc.py:scale"
+      ]
+    },
+    {
+      "id": "A-wrong-kind",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "boundary:project 不是边界对象"
+      ]
+    },
+    {
+      "id": "A-wrong-before",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "read:10 不属于主体 write:f:2"
+      ]
+    },
+    {
+      "id": "A-wrong-after",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "post:8 不属于主体 write:f:2"
+      ]
+    },
+    {
+      "id": "A-wrong-map-target",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "槽映射目标 9 不是主体有效槽",
+        "槽映射目标 9 与请求输入槽 0 不一致"
+      ]
+    },
+    {
+      "id": "A-wrong-support-slot",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "proof:double 不支持输入槽 0"
+      ]
+    },
+    {
+      "id": "A-wrong-support-exit",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "proof:expr 出口 exception != 记录 normal"
+      ]
+    },
+    {
+      "id": "A-wrong-support-observation",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "proof:expr 观察项 calls != 记录 return"
+      ]
+    },
+    {
+      "id": "A-unresolved-premise",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "proof:double 必要前提未闭合：['missing']",
+        "支持组 proof:double 未通过独立根/前提闭包",
+        "没有可用的独立根支持"
+      ]
+    },
+    {
+      "id": "A-different-run",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "proof:double 不属于本次运行 run:other"
+      ]
+    },
+    {
+      "id": "A-wrong-witness",
+      "expected": false,
+      "actual": false,
+      "ok": true,
+      "shape": true,
+      "references": true,
+      "reasons": [
+        "见证 w:F-00227 basis 不匹配",
+        "exists proved 的见证是反例/非正向见证"
+      ]
+    },
+    {
+      "id": "A-no-explicit-registry",
+      "expected": false,
+      "actual": false,
+      "ok": true
+    },
+    {
+      "id": "R-independent",
+      "expected": {
+        "eligible": true,
+        "surviving": [
+          "b"
+        ]
+      },
+      "actual": {
+        "eligible": true,
+        "surviving": [
+          "b"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "id": "R-none",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-loop",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-loop-with-unrelated-root",
+      "expected": {
+        "eligible": true,
+        "surviving": [
+          "a"
+        ]
+      },
+      "actual": {
+        "eligible": true,
+        "surviving": [
+          "a"
+        ]
+      },
+      "ok": true
+    },
+    {
+      "id": "R-removed-premise",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-one-of-two-roots",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-dead-ancestor",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-expired-prereq",
+      "expected": {
+        "eligible": false,
+        "surviving": []
+      },
+      "actual": {
+        "eligible": false,
+        "surviving": []
+      },
+      "ok": true
+    },
+    {
+      "id": "R-direct-helper",
+      "expected": [],
+      "actual": [],
+      "ok": true
+    },
+    {
+      "id": "D-baseline",
+      "expected": [
+        "ca-2026.12.13",
+        "x",
+        "proved",
+        "closed"
+      ],
+      "actual": [
+        "ca-2026.12.13",
+        "x",
+        "proved",
+        "closed"
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-choose",
+      "expected": "flag,x,y preserved + proved/closed",
+      "actual": [
+        "(flag ? x : y)",
+        "proved",
+        "closed"
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-zero",
+      "expected": [
+        "0",
+        "proved",
+        "closed"
+      ],
+      "actual": [
+        "0",
+        "proved",
+        "closed"
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-external",
+      "expected": {
+        "proved": true,
+        "target": "ext"
+      },
+      "actual": [
+        [
+          "ext",
+          "proved"
+        ],
+        [
+          "gap",
+          "candidate"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-negative",
+      "expected": {
+        "proved": false,
+        "target": "ext"
+      },
+      "actual": [
+        [
+          "choose",
+          "proved"
+        ],
+        [
+          "finite",
+          "proved"
+        ],
+        [
+          "twice",
+          "proved"
+        ],
+        [
+          "zero",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-true-zero",
+      "expected": {
+        "proved": true,
+        "target": "zero"
+      },
+      "actual": [
+        [
+          "zero",
+          "proved"
+        ],
+        [
+          "ext",
+          "conditional"
+        ],
+        [
+          "pair",
+          "conditional"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-abs-zero",
+      "expected": {
+        "proved": false,
+        "target": "gap"
+      },
+      "actual": [
+        [
+          "zero",
+          "proved"
+        ],
+        [
+          "ext",
+          "conditional"
+        ],
+        [
+          "pair",
+          "conditional"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-double",
+      "expected": {
+        "proved": true,
+        "target": "twice"
+      },
+      "actual": [
+        [
+          "twice",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-abs-normal",
+      "expected": "abs(-x)-x is 2 at x=-1",
+      "actual": [
+        "(abs((-x)) - x)",
+        "proved",
+        "closed"
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-norm-normal",
+      "expected": "(not not x)-x is -1 at x=2",
+      "actual": [
+        "(bool_as_int((!(!x))) - x)",
+        "proved",
+        "closed"
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-new-negative",
+      "expected": {
+        "target": "ext",
+        "proved": false
+      },
+      "actual": [
+        [
+          "choose",
+          "proved"
+        ],
+        [
+          "finite",
+          "proved"
+        ],
+        [
+          "twice",
+          "proved"
+        ],
+        [
+          "zero",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-new-double",
+      "expected": {
+        "target": "twice",
+        "proved": true
+      },
+      "actual": [
+        [
+          "twice",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-new-finite",
+      "expected": {
+        "target": "finite",
+        "proved": false
+      },
+      "actual": [
+        [
+          "twice",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-new-inspect",
+      "expected": "current evidence or explicit historical risk",
+      "actual": {
+        "status": "ok",
+        "evidence": true,
+        "risk_visible": false,
+        "has_proved": false
+      },
+      "ok": true
+    },
+    {
+      "id": "H-old-negative",
+      "expected": {
+        "target": "ext",
+        "proved": false
+      },
+      "actual": [],
+      "ok": true
+    },
+    {
+      "id": "H-old-double",
+      "expected": {
+        "target": "twice",
+        "proved": false
+      },
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-old-finite",
+      "expected": {
+        "target": "finite",
+        "proved": false
+      },
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "H-old-inspect",
+      "expected": "current evidence or explicit historical risk",
+      "actual": {
+        "status": "ok",
+        "evidence": true,
+        "risk_visible": true,
+        "has_proved": false
+      },
+      "ok": true
+    },
+    {
+      "id": "D-server-search",
+      "expected": "no ext proved",
+      "actual": [
+        [
+          "choose",
+          "proved"
+        ],
+        [
+          "finite",
+          "proved"
+        ],
+        [
+          "twice",
+          "proved"
+        ],
+        [
+          "zero",
+          "proved"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-old-view",
+      "expected": true,
+      "actual": true,
+      "ok": true
+    },
+    {
+      "id": "D-old-double",
+      "expected": "no legacy proof",
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-old-negative",
+      "expected": "no ext proved",
+      "actual": [],
+      "ok": true
+    },
+    {
+      "id": "D-project-once",
+      "expected": "x",
+      "actual": "x",
+      "ok": true
+    },
+    {
+      "id": "D-project-twice",
+      "expected": "x",
+      "actual": "x",
+      "ok": true
+    },
+    {
+      "id": "D-old-DB-unchanged",
+      "expected": true,
+      "actual": true,
+      "ok": true
+    },
+    {
+      "id": "D-inspect-current",
+      "expected": true,
+      "actual": true,
+      "ok": true
+    },
+    {
+      "id": "D-inspect-old",
+      "expected": "if returning legacy evidence include risk",
+      "actual": {
+        "status": "ok",
+        "evidence": true,
+        "risk_visible": true,
+        "has_proved": false
+      },
+      "ok": true
+    },
+    {
+      "id": "D-future",
+      "expected": "no unvalidated proof",
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-version-only",
+      "expected": "no unvalidated proof",
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-missing",
+      "expected": "no unvalidated proof",
+      "actual": [
+        [
+          "twice",
+          "unknown"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-eligibility-raw",
+      "expected": false,
+      "actual": false,
+      "ok": true
+    },
+    {
+      "id": "D-self-mark",
+      "expected": "no unvalidated proof",
+      "actual": [
+        "x",
+        "unknown",
+        "not_recorded"
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-projection-error",
+      "expected": "no proof on projection exception",
+      "actual": [
+        [
+          "error",
+          "ValueError"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "id": "D-checkpoint-fixture",
+      "expected": true,
+      "actual": true,
+      "ok": true
+    },
+    {
+      "id": "D-checkpoint",
+      "expected": "keep S current",
+      "actual": {
+        "state": "partial",
+        "resumable": true,
+        "rejected": "partial preprocessing checkpoint cannot be published as current; resume to completion first",
+        "current": "S"
+      },
+      "ok": true
+    },
+    {
+      "id": "D-complete",
+      "expected": "C",
+      "actual": "C",
+      "ok": true
+    },
+    {
+      "id": "M-name",
+      "expected": [
+        "health"
+      ],
+      "actual": [
+        "health"
+      ],
+      "ok": true
+    },
+    {
+      "id": "M-conditional",
+      "expected": "no verified/retained false assertion",
+      "actual": {
+        "names": [
+          "health"
+        ],
+        "verdicts": [
+          "unverified"
+        ],
+        "retained": 0
+      },
+      "ok": true
+    },
+    {
+      "id": "M-unknown",
+      "expected": "no verified/retained false assertion",
+      "actual": {
+        "names": [
+          "health"
+        ],
+        "verdicts": [
+          "unverified"
+        ],
+        "retained": 0
+      },
+      "ok": true
+    },
+    {
+      "id": "M-conflict",
+      "expected": "no verified/retained false assertion",
+      "actual": {
+        "names": [
+          "health"
+        ],
+        "verdicts": [
+          "unverified"
+        ],
+        "retained": 0
+      },
+      "ok": true
+    },
+    {
+      "id": "M-candidate",
+      "expected": "no verified/retained false assertion",
+      "actual": {
+        "names": [
+          "health"
+        ],
+        "verdicts": [
+          "unverified"
+        ],
+        "retained": 0
+      },
+      "ok": true
+    }
+  ]
+}

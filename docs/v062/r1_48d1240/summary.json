@@ -1,0 +1,152 @@
+{
+  "schema": "r1-48d1240-supplement-summary-1",
+  "start_commit": "48d1240f75dff4324746297a51c4ef2485b0c5e3",
+  "code_commit": "c4b5a64e619c9daaa4eea15c73bab476d531bcf5",
+  "code_tree_sha": "5746033ea81b50b3f7f82b99079753e64fc9a279",
+  "parent_commit": "48d1240f75dff4324746297a51c4ef2485b0c5e3",
+  "analysis_version": "ca-2026.12.14",
+  "rules_version": "rules-v0.3",
+  "new_50": {
+    "before_passed": 23,
+    "before_failed": 27,
+    "now_passed": 50,
+    "now_failed": 0,
+    "call_count": {
+      "exact": 27,
+      "abstained": 0,
+      "wrong": 0
+    },
+    "scale_measurement": [
+      {
+        "pairs": 4,
+        "functions": 8,
+        "source_calls": 4,
+        "count_claims": 4,
+        "refuted": 0,
+        "graph_bytes": 127884
+      },
+      {
+        "pairs": 8,
+        "functions": 16,
+        "source_calls": 8,
+        "count_claims": 8,
+        "refuted": 0,
+        "graph_bytes": 247454
+      },
+      {
+        "pairs": 16,
+        "functions": 32,
+        "source_calls": 16,
+        "count_claims": 16,
+        "refuted": 0,
+        "graph_bytes": 488845
+      },
+      {
+        "pairs": 32,
+        "functions": 64,
+        "source_calls": 32,
+        "count_claims": 32,
+        "refuted": 0,
+        "graph_bytes": 973831
+      }
+    ],
+    "groups": {
+      "B": 3,
+      "C": 27,
+      "R": 5,
+      "V": 1,
+      "E": 4,
+      "P": 10
+    }
+  },
+  "clean_archive_suite": {
+    "commit": "c4b5a64e619c9daaa4eea15c73bab476d531bcf5",
+    "passed": 440,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "command": "git archive HEAD | tar -xf - -C clean && (cd clean && python3 -B -m unittest discover -s tests -q)",
+    "evidence": "docs/v062/r1_48d1240/clean-suite.log"
+  },
+  "local_suite": {
+    "passed": 440,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/r1_48d1240/local-suite.log"
+  },
+  "old_114": {
+    "review": 71,
+    "algebra": 20,
+    "validator": 23,
+    "all_passed": true,
+    "evidence": [
+      "old-review.json",
+      "old-algebra.json",
+      "old-validator.json"
+    ]
+  },
+  "proof_graph_576": {
+    "rows": 576,
+    "status": "match",
+    "counts": {
+      "M": {
+        "pass": 64
+      },
+      "L": {
+        "pass": 512
+      }
+    },
+    "identical_bytes_to_reference": true,
+    "input_sha256": "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707",
+    "expected_sha256": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c"
+  },
+  "reference": {
+    "deviations": 441,
+    "unchanged": true
+  },
+  "identity": {
+    "passed": 49,
+    "total": 59,
+    "failed_ids": [
+      "C-if",
+      "V-normal-return",
+      "V-alias-tags",
+      "V-alias-signature",
+      "V-references",
+      "V-slot-map",
+      "S-no-wrong-closed",
+      "S-reads-unique",
+      "S-ternary",
+      "S-twice"
+    ]
+  },
+  "webkit": {
+    "commit": "c4b5a64e619c9daaa4eea15c73bab476d531bcf5",
+    "checks": {
+      "expand_both": true,
+      "select_sync": true,
+      "collapse_only_login": true,
+      "reload_collapsed": true,
+      "reload_expanded": true,
+      "rename_keep_keys": true,
+      "remove_login": true,
+      "restore_without_stale_state": true
+    },
+    "all_passed": true
+  },
+  "tracked_fixtures": {
+    "path": "tests/fixtures/r1",
+    "files": {
+      "proof_graph_input.jsonl": "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707",
+      "proof_graph_expected.jsonl": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c",
+      "k_cases.json": "2220aeb3a0a7a1ca1ae8668ec7bb5720e94d5d4b9898a775519a4cc1b6a519d8"
+    }
+  },
+  "not_run": [
+    "CA62-08 guards 729 entailment matrix",
+    "core59 semantic adapters",
+    "other six math table semantic adapters",
+    "real LLM/external large samples/editing workflows"
+  ]
+}
