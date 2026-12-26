@@ -365,7 +365,8 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
         assumption_for_entry: Optional[Dict[str, Any]] = None
         for guard, constraints, assume in runs:
             try:
-                res = analyze_entry(program, name, alias_constraints=constraints)
+                res = analyze_entry(program, name, alias_constraints=constraints,
+                                    assertions_enabled=bool(snapshot.get("assertions_enabled", True)))
             except Exception as error:
                 branch_results.append({"guard": guard, "result": None,
                                        "status": "analysis_error", "error": str(error)[:200],

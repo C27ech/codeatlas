@@ -12,12 +12,20 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import ANALYSIS_VERSION, RULES_VERSION
+from . import conditions as _cond
 from .ir import Expr, FunctionModel, ProgramModel, Span, Stmt, Target
 from .polynomial import (
     PolyBudget, PolyError, PolyLimits, RESOURCE_REASONS, compare_polynomials,
     evaluate_polynomial, is_zero_polynomial, polynomial_equivalent as _canonical_equivalent,
     _terms as _canonical_terms,
 )
+
+import copy as _copy_mod
+
+
+def _import_copy(value: Any) -> Any:
+    return _copy_mod.deepcopy(value)
+
 
 NUM, BOOL, RULE, OBJ, VOID = "num", "bool", "rule", "obj", "void"
 BUILTINS = {"max", "min", "abs"}
@@ -189,10 +197,16 @@ class State:
     # literal written content can be returned by a subsequent read without
     # pretending the read did not create its own event/result identity.
     field_contents: Dict[str, Optional[Val]] = field(default_factory=dict)
+    # Typed assumptions valid on this path (entry contracts, branch/assert
+    # guards, call-site substitutions).  Raw legacy strings stay in guards /
+    # session.assumptions for display; structured records are the only source
+    # used to justify omitting a proven premise from a displayed condition.
+    assumptions: List[Dict[str, Any]] = field(default_factory=list)
 
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
-                     set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents))
+                     set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents),
+                     list(self.assumptions))
 
 
 @dataclass
@@ -211,6 +225,7 @@ class Session:
     steps: List[str] = field(default_factory=list)
     rules_used: List[str] = field(default_factory=list)
     assumptions: List[str] = field(default_factory=list)
+    structured_assumptions: List[Dict[str, Any]] = field(default_factory=list)
     proof_gaps: List[Dict[str, Any]] = field(default_factory=list)
     # Chronological field reads/writes/unknown interferences for temporal bases
     # (captured_read / pre_store_value / entry_exit). Internal Val refs are
@@ -300,9 +315,11 @@ def _expr_text(expr: Expr) -> str:
 
 class _Analyzer:
     def __init__(self, program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None,
-                 alias_constraints: Optional[Dict[Any, str]] = None):
+                 alias_constraints: Optional[Dict[Any, str]] = None,
+                 assertions_enabled: bool = True):
         self.program = program
         self.entry = entry
+        self.assertions_enabled = bool(assertions_enabled)
         self.domain = program.domain
         self.modulus = 2 ** 32 if program.domain == "u32" else None
         self.session = Session(program=program, entry=entry, domain=program.domain, modulus=self.modulus)
@@ -333,11 +350,269 @@ class _Analyzer:
         fn, path = self._function(fn_name)
         return path or self.program.path
 
-    def nonnegative_assumed(self, name: str) -> bool:
-        for text in self.session.assumptions:
-            if re.search(rf"(^|[^A-Za-z0-9_]){re.escape(name)}\s*(?:>=|≥|>)\s*0(?:\b|$)", text):
-                return True
-        return False
+    # ---------- CA62-09 typed condition / assumption helpers ----------
+    def _fn_entity_id(self, name: Optional[str] = None, path: Optional[str] = None) -> str:
+        nm = name or self.entry
+        return f"fn:{path or self._fn_path(nm)}:{nm}"
+
+    def _param_binding(self, name: str) -> Optional[Dict[str, Any]]:
+        fn = self.program.functions.get(self.entry)
+        if fn is None:
+            return None
+        for slot, p in enumerate(fn.params):
+            if p.name == name:
+                entry_id = self._fn_entity_id(self.entry)
+                base = {"schema": _cond.BINDING_SCHEMA, "kind": "param", "name": name,
+                        "type": "int" if p.kind == NUM else ("bool" if p.kind == BOOL else p.kind),
+                        "entry": self.entry, "function_id": entry_id, "function": self.entry,
+                        "path": self._fn_path(self.entry), "slot": slot,
+                        "definition_span": fn.span.to_dict(), "call_instance": "entry"}
+                base["id"] = "binding:param:" + _cond._digest({k: v for k, v in base.items() if k != "id"})[:20]
+                return base
+        return None
+
+    def _field_binding(self, val: Val, current_fn: Optional[str]) -> Dict[str, Any]:
+        meta = getattr(val, "meta", ()) or ()
+        owner = str(meta[0]) if len(meta) > 0 else ""
+        field = str(meta[1]) if len(meta) > 1 else ""
+        display = str(meta[2]) if len(meta) > 2 else str(val)
+        loc = str(val.value or (f"{display}" if display else ""))
+        read_seq = meta[3] if len(meta) > 3 else None
+        read_version = meta[4] if len(meta) > 4 else None
+        epoch = meta[5] if len(meta) > 5 else None
+        obj_id = loc.split(":", 1)[0] if ":" in loc else None
+        fn_name = current_fn or self.entry
+        base = {"schema": _cond.BINDING_SCHEMA, "kind": "field_read", "entry": self.entry,
+                "function_id": self._fn_entity_id(fn_name), "function": fn_name,
+                "path": self._fn_path(fn_name), "location": loc, "object_id": obj_id,
+                "owner_type": owner, "field": field, "display": display,
+                "read_seq": read_seq, "read_version": read_version, "epoch": epoch,
+                "call_instance": "entry" if fn_name == self.entry else "inlined:" + fn_name}
+        base["id"] = "binding:field:" + _cond._digest({k: v for k, v in base.items() if k != "id"})[:20]
+        return base
+
+    def _term_from_val(self, val: Val, label: Optional[str] = None,
+                       current_fn: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if val.op == "literal":
+            if isinstance(val.value, (bool, int)):
+                return _cond.term_const(val.value)
+            return None
+        if val.op == "param":
+            binding = self._param_binding(str(val.value))
+            if binding is None:
+                return None
+            return _cond.term_ref(binding, label or ("参数 " + str(val.value)))
+        if val.op == "field":
+            binding = self._field_binding(val, current_fn)
+            return _cond.term_ref(binding, label or binding.get("display") or "旧值")
+        if val.op == "unary" and len(val.args) == 1:
+            child = self._term_from_val(val.args[0], None, current_fn)
+            if child is None:
+                return None
+            op = "-" if val.value == "-" else str(val.value)
+            return _cond.term_unary(op, child)
+        if val.op in ("+", "-", "*") and len(val.args) == 2:
+            left = self._term_from_val(val.args[0], None, current_fn)
+            right = self._term_from_val(val.args[1], None, current_fn)
+            if left is None or right is None:
+                return None
+            return _cond.term_binary(val.op, left, right)
+        return None
+
+    def _condition_from_val(self, val: Val, current_fn: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if val.op == "literal" and isinstance(val.value, bool):
+            return _cond.bool_const(val.value)
+        if val.op == "compare" and len(val.args) == 2:
+            left = self._term_from_val(val.args[0], None, current_fn)
+            right = self._term_from_val(val.args[1], None, current_fn)
+            op = str(val.meta[0]) if val.meta else "=="
+            if left is None or right is None:
+                return None
+            return _cond.annotate(_cond.compare(op, left, right))
+        if val.op in ("==", "!=", "<", "<=", ">", ">=") and len(val.args) == 2:
+            left = self._term_from_val(val.args[0], None, current_fn)
+            right = self._term_from_val(val.args[1], None, current_fn)
+            if left is None or right is None:
+                return None
+            return _cond.annotate(_cond.compare(val.op, left, right))
+        if val.op == "unary" and val.value == "not" and val.args:
+            child = self._condition_from_val(val.args[0], current_fn)
+            return _cond.cond_not(child) if child is not None else None
+        if val.op in ("and", "or") and val.args:
+            parts = [self._condition_from_val(a, current_fn) for a in val.args]
+            if all(x is not None for x in parts):
+                joined = _cond.cond_and(parts) if val.op == "and" else _cond.cond_or(parts)
+                return _cond.annotate(joined)
+            return None
+        term = self._term_from_val(val, None, current_fn)
+        if term is not None:
+            return _cond.annotate({"node": "truthy", "term": term})
+        return None
+
+    def _record_structured_assumption(self, state: State, record: Dict[str, Any]) -> None:
+        if not isinstance(record, dict) or not record.get("id"):
+            return
+        if not any(a.get("id") == record["id"] for a in state.assumptions):
+            state.assumptions.append(record)
+        if not any(a.get("id") == record["id"] for a in self.session.structured_assumptions):
+            self.session.structured_assumptions.append(record)
+
+    def _init_entry_assumptions(self, state: State, fn: FunctionModel) -> None:
+        entry_id = self._fn_entity_id(fn.name)
+
+        def resolve(name: str) -> Optional[Dict[str, Any]]:
+            if any(p.name == name for p in fn.params):
+                binding = self._param_binding(name)
+                if binding is not None:
+                    return _cond.term_ref(binding, "参数 " + name)
+            return None
+
+        sources = [(note, "module_assume") for note in getattr(self.program, "assumptions", []) or []]
+        sources += [(note, "entry_assume") for note in (fn.assumptions or [])]
+        sources += [(pre, "entry_pre") for pre in (fn.preconditions or [])]
+        for raw, source in sources:
+            cond = _cond.parse_condition_text(raw, resolve)
+            if cond is None:
+                continue
+            rec = _cond.assumption_record(
+                cond, raw=raw, source=source, entry=self.entry, function_id=entry_id,
+                function_name=fn.name, path=self._fn_path(fn.name), call_instance="entry",
+                call_chain=[fn.name], source_span=fn.span.to_dict(), valid_from="entry")
+            self._record_structured_assumption(state, rec)
+
+    def _call_contract_assumptions(self, fn: FunctionModel, name: str, args: Sequence[Val],
+                                   current_fn: str, span: Optional[Span]) -> List[Dict[str, Any]]:
+        terms: Dict[str, Optional[Dict[str, Any]]] = {}
+        for p, arg in zip(fn.params, args):
+            terms[p.name] = self._term_from_val(arg, None, current_fn)
+
+        def resolve(param_name: str) -> Optional[Dict[str, Any]]:
+            return terms.get(param_name)
+
+        chain = list(getattr(self, "_stack_now", []) or []) + [name]
+        call_instance = "->".join(chain)
+        callee_id = self._fn_entity_id(name)
+        out: List[Dict[str, Any]] = []
+        sources = [(pre, "call_pre") for pre in (fn.preconditions or [])] + \
+                  [(note, "call_assume") for note in (fn.assumptions or [])]
+        for raw, source in sources:
+            cond = _cond.parse_condition_text(raw, resolve)
+            if cond is None:
+                continue
+            rec = _cond.assumption_record(
+                cond, raw=raw, source=source, entry=self.entry, function_id=callee_id,
+                function_name=name, path=self._fn_path(name), call_instance=call_instance,
+                call_chain=chain, source_span=(span.to_dict() if span is not None else fn.span.to_dict()),
+                valid_from="call")
+            out.append(rec)
+        return out
+
+    @staticmethod
+    def _relabel_term(term: Dict[str, Any], *, field_label: Optional[str] = None,
+                      param_label: Optional[str] = None) -> Dict[str, Any]:
+        out = copy.deepcopy(term) if False else __import__("copy").deepcopy(term)
+        def walk(node: Any) -> None:
+            if not isinstance(node, dict):
+                return
+            if node.get("node") == "ref":
+                b = node.get("binding") or {}
+                if b.get("kind") == "field_read" and field_label is not None:
+                    node["label"] = field_label
+                elif b.get("kind") == "param" and param_label is not None:
+                    node["label"] = param_label
+            for k in ("arg", "left", "right"):
+                walk(node.get(k))
+        walk(out)
+        return out
+
+    def _f02_condition_bundle(self, old_term_ir: Dict[str, Any], dec_term_ir: Dict[str, Any],
+                              old_term_legacy: Dict[str, Any], dec_term_legacy: Dict[str, Any],
+                              dec_text: str, dec_is_literal: bool, dec_literal: Any,
+                              state_assumptions: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Build complete/displayed typed conditions for both F02 predicates."""
+        c0 = _cond.term_const(0)
+        entry_uncond_sources = {"entry_pre", "entry_assume", "module_assume"}
+        uncond = [a for a in state_assumptions if a.get("source") in entry_uncond_sources]
+
+        def build(pred: str) -> Dict[str, Any]:
+            if pred == "non_increasing":
+                specs = [("old_lower_bound", ">=", old_term_ir, old_term_legacy, True),
+                         ("decrement_lower_bound", ">=", dec_term_ir, dec_term_legacy, False)]
+            else:
+                specs = [("old_strict_positive", ">", old_term_ir, old_term_legacy, True),
+                         ("decrement_strict_positive", ">", dec_term_ir, dec_term_legacy, False)]
+            requirements: List[Dict[str, Any]] = []
+            displayed_ir: List[Dict[str, Any]] = []
+            full_ir: List[Dict[str, Any]] = []
+            legacy: List[str] = []
+            premises: List[Dict[str, Any]] = []
+            for kind, op, term_ir, term_legacy, is_old in specs:
+                atom_ir = _cond.annotate(_cond.compare(op, _import_copy(term_ir), _import_copy(c0)))
+                atom_leg = _cond.annotate(_cond.compare(op, _import_copy(term_legacy), _import_copy(c0)))
+                full_ir.append(atom_ir)
+                covered: List[Dict[str, Any]] = []
+                include = True
+                if not is_old and dec_is_literal:
+                    if pred == "non_increasing":
+                        include = not (isinstance(dec_literal, int) and not isinstance(dec_literal, bool)
+                                       and dec_literal >= 0)
+                    else:
+                        include = not (isinstance(dec_literal, int) and not isinstance(dec_literal, bool)
+                                       and dec_literal > 0)
+                elif not is_old:
+                    for a in uncond:
+                        if _cond.condition_entails(a.get("condition") or {}, atom_ir):
+                            covered.append(a)
+                    if covered:
+                        include = False
+                if include:
+                    displayed_ir.append(atom_ir)
+                    legacy.append(_cond.render_condition(atom_leg))
+                for rec in covered:
+                    if not any(x.get("id") == rec.get("id") for x in premises):
+                        premises.append(rec)
+                requirements.append({
+                    "kind": kind, "condition": atom_ir,
+                    "legacy_text": _cond.render_condition(atom_leg),
+                    "shown": include,
+                    "covered_by": [{"id": r.get("id"), "source": r.get("source"),
+                                    "condition": r.get("condition"), "raw": r.get("raw")}
+                                   for r in covered],
+                })
+            return {
+                "full": _cond.annotate(_cond.cond_and(full_ir)),
+                "displayed": _cond.annotate(_cond.cond_and(displayed_ir)),
+                "legacy_texts": legacy, "requirements": requirements,
+                "premises_used": premises,
+            }
+        return {"schema": "ca62-f02-conditions-1",
+                "non_increasing": build("non_increasing"),
+                "strict_decrease": build("strict_decrease"),
+                "path_assumptions": __import__("copy").deepcopy(list(state_assumptions)),
+                "full_condition_schema": _cond.CONDITION_SCHEMA}
+
+    def _f02_terms_and_labels(self, old_val: Val, dec: Val, dec_text: str,
+                              current_fn: Optional[str], blocked: bool) -> Dict[str, Any]:
+        meta = getattr(old_val, "meta", ()) or ()
+        field_name = str(meta[1]) if len(meta) > 1 else "字段"
+        old_ir_label = ("读取时旧值" if blocked else "写前 " + field_name)
+        old_ir = self._term_from_val(old_val, old_ir_label, current_fn)
+        dec_ir = self._term_from_val(dec, None, current_fn)
+        if old_ir is None or dec_ir is None:
+            return {"supported": False}
+        conflict = bool(dec.op == "param" and str(dec.value) in ("旧值", field_name, "t." + field_name))
+        if conflict:
+            old_legacy_label = "写前 " + field_name
+            dec_legacy_label = "参数 " + str(dec.value)
+        else:
+            old_legacy_label = "读取时旧值" if blocked else "旧值"
+            dec_legacy_label = dec_text if dec.op != "param" else str(dec.value)
+        old_legacy = self._relabel_term(old_ir, field_label=old_legacy_label)
+        dec_legacy = self._relabel_term(dec_ir, param_label=dec_legacy_label)
+        return {"supported": True, "old_ir": old_ir, "dec_ir": dec_ir,
+                "old_legacy": old_legacy, "dec_legacy": dec_legacy,
+                "conflict": conflict, "old_legacy_label": old_legacy_label,
+                "dec_legacy_label": dec_legacy_label, "field_name": field_name}
 
     # ---------- value helpers ----------
     def const(self, value: Any, span: Span) -> Val:
@@ -445,6 +720,7 @@ class _Analyzer:
                     else:
                         raise AnalysisInputError("alias constraint must be same/distinct")
             state = State({}, {}, {})
+            self._init_entry_assumptions(state, fn)
             for param, value in zip(fn.params, args):
                 state.env[param.name] = value
                 if value.kind == OBJ:
@@ -599,8 +875,10 @@ class _Analyzer:
                 chosen = expr.args[1] if bool(cond.value) else expr.args[2]
                 return self.eval_expr(chosen, state.copy(), stack, current_fn)
             self.record_branch(cond, expr.args[0].span, state, current_fn, kind="ternary")
-            yes_state = self.with_guard(state.copy(), cond, True)
-            no_state = self.with_guard(state.copy(), cond, False)
+            yes_state = self.with_guard(state.copy(), cond, True, current_fn=current_fn,
+                                        span=expr.span, source="ternary_guard")
+            no_state = self.with_guard(state.copy(), cond, False, current_fn=current_fn,
+                                       span=expr.span, source="ternary_guard")
             if yes_state is None or no_state is None:
                 raise EvalError("三元条件在当前路径上不可满足", expr.span, "infeasible_branch")
             yes_val = self.eval_expr(expr.args[1], yes_state, stack, current_fn)
@@ -881,8 +1159,10 @@ class _Analyzer:
                                           stack, current_fn, func_expr)
             branch_span = func_expr.span if func_expr is not None else span
             self.record_branch(cond, branch_span, state, current_fn, kind="target")
-            yes_state = self.with_guard(state.copy(), cond, True)
-            no_state = self.with_guard(state.copy(), cond, False)
+            yes_state = self.with_guard(state.copy(), cond, True, current_fn=current_fn,
+                                        span=branch_span, source="target_guard")
+            no_state = self.with_guard(state.copy(), cond, False, current_fn=current_fn,
+                                       span=branch_span, source="target_guard")
             if yes_state is None or no_state is None:
                 raise EvalError("函数选择条件在当前路径上与已有前提矛盾", span, "infeasible_branch")
             yes_val = self.invoke_target(yes, args, callee_expr, yes_state, span, stack, current_fn, func_expr)
@@ -912,7 +1192,8 @@ class _Analyzer:
                                          result=None, target_kind="local", target_path=target_path)
             if len(stack) + 1 > MAX_INLINE_DEPTH:
                 raise EvalError("跨函数展开深度超过上限，未静默裁剪调用路径", span, "analysis_budget")
-            result = self._invoke_named(name, args, state, stack, record_call=False)
+            result = self._invoke_named(name, args, state, stack, record_call=False,
+                                        caller_fn=current_fn, call_span=span)
             call_rec["result"] = str(result)
             return result
         if target.op == "param":
@@ -943,7 +1224,8 @@ class _Analyzer:
         return rec
 
     def _invoke_named(self, name: str, args: List[Val], state: State, stack: List[str],
-                      record_call: bool = False) -> Val:
+                      record_call: bool = False, caller_fn: Optional[str] = None,
+                      call_span: Optional[Span] = None) -> Val:
         fn, _target_path = self._function(name)
         if fn is None:
             raise EvalError(f"找不到函数 {name}", None, "unknown_function")
@@ -965,10 +1247,21 @@ class _Analyzer:
             self.add_assumption(pre)
         for note in fn.assumptions:
             self.add_assumption(note)
+        contract_records: List[Dict[str, Any]] = []
+        if caller_fn is not None:
+            # Substitute the callee formal preconditions/assumptions with the
+            # actual argument expressions and typed caller bindings.  These are
+            # path assumptions after a normal return; raw display strings above
+            # remain audit text and are never used as proof identities.
+            contract_records = self._call_contract_assumptions(fn, name, args, caller_fn, call_span)
+            for rec in contract_records:
+                if not any(a.get("id") == rec["id"] for a in self.session.structured_assumptions):
+                    self.session.structured_assumptions.append(rec)
         local_env = {p.name: v for p, v in zip(fn.params, args)}
         local_types = {p.name: v.meta[0] for p, v in zip(fn.params, args) if v.kind == OBJ}
         callee_state = State(local_env, local_types, state.heap, list(state.guards),
-                             set(state.stale_locs), int(state.unknown_epoch), state.field_contents)
+                             set(state.stale_locs), int(state.unknown_epoch), state.field_contents,
+                             list(state.assumptions) + list(contract_records))
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -998,6 +1291,8 @@ class _Analyzer:
                 max_epoch = max(max_epoch, int(rst.unknown_epoch))
             state.stale_locs |= union_stale
             state.unknown_epoch = max_epoch
+        for rec in contract_records:
+            self._record_structured_assumption(state, rec)
         return self.merge_returns(local_returns)
 
     def merge_returns(self, returns: List[Dict[str, Any]]) -> Val:
@@ -1060,7 +1355,9 @@ class _Analyzer:
         return Val(BOOL, "and", None, tuple(parts))
 
     # ---------- branches & execution ----------
-    def with_guard(self, state: State, test: Val, expected: bool) -> Optional[State]:
+    def with_guard(self, state: State, test: Val, expected: bool, *,
+                   current_fn: Optional[str] = None, span: Optional[Span] = None,
+                   source: str = "branch_guard") -> Optional[State]:
         if test.op == "literal":
             if bool(test.value) == expected:
                 return state
@@ -1069,6 +1366,20 @@ class _Analyzer:
             if old_test == test and old_expected != expected:
                 return None
         state.guards.append((test, expected))
+        fn_name = current_fn or self.entry
+        cond = self._condition_from_val(test, fn_name)
+        if cond is not None:
+            if not expected:
+                cond = _cond.cond_not(cond)
+            cond = _cond.annotate(cond)
+            chain = list(getattr(self, "_stack_now", []) or [fn_name])
+            rec = _cond.assumption_record(
+                cond, raw=str(test) if expected else "not (" + str(test) + ")",
+                source=source, entry=self.entry, function_id=self._fn_entity_id(fn_name),
+                function_name=fn_name, path=self._fn_path(fn_name),
+                call_instance="->".join(chain), call_chain=chain,
+                source_span=(span.to_dict() if span is not None else None), valid_from="path")
+            self._record_structured_assumption(state, rec)
         return state
 
     def record_branch(self, cond: Val, span: Span, state: State, current_fn: str, kind: str = "if") -> None:
@@ -1140,14 +1451,19 @@ class _Analyzer:
                 return self.exec_block(branch, [state], stack, current_fn, frame_returns)
             self.record_branch(test, test_span, state, current_fn, kind="if")
             out: List[State] = []
-            yes_state = self.with_guard(state.copy(), test, True)
-            no_state = self.with_guard(state.copy(), test, False)
+            yes_state = self.with_guard(state.copy(), test, True, current_fn=current_fn,
+                                        span=test_span, source="if_guard")
+            no_state = self.with_guard(state.copy(), test, False, current_fn=current_fn,
+                                       span=test_span, source="if_guard")
             if yes_state is not None:
                 out.extend(self.exec_block(stmt.body, [yes_state], stack, current_fn, frame_returns))
             if no_state is not None:
                 out.extend(self.exec_block(stmt.orelse, [no_state], stack, current_fn, frame_returns))
             return out
         if tag == "assert":
+            if not self.assertions_enabled:
+                # Disabled assertions neither filter paths nor become premises.
+                return [state]
             test = self.eval_expr(stmt.test, state, stack, current_fn) if stmt.test is not None else val_false()
             if test.kind not in (BOOL, NUM):
                 raise EvalError("assert 条件需要布尔值或数值", stmt.span, "type_error")
@@ -1156,7 +1472,8 @@ class _Analyzer:
                 if bool(test.value):
                     return [state]
                 raise EvalError("断言恒假，不存在正常返回路径", stmt.span, "assert_false")
-            nxt = self.with_guard(state, test, True)
+            nxt = self.with_guard(state, test, True, current_fn=current_fn,
+                                  span=stmt.span, source="assert_guard")
             return [nxt] if nxt is not None else []
         if tag == "raise":
             self.session.exceptions.append({
@@ -1308,7 +1625,8 @@ class _Analyzer:
             }
             f02 = self.detect_f02(f02_old, rhs, state, stmt.span,
                                   intervening_unknown=intervening_unknown,
-                                  intervening_write=intervening_write)
+                                  intervening_write=intervening_write,
+                                  current_fn=current_fn)
             if f02:
                 f02.update({
                     "location": loc_key, "object_id": obj_id, "owner_type": owner,
@@ -1406,7 +1724,8 @@ class _Analyzer:
             }
             f02 = self.detect_f02(old_val, new, state, stmt.span,
                                   intervening_unknown=intervening_unknown,
-                                  intervening_write=intervening_write)
+                                  intervening_write=intervening_write,
+                                  current_fn=current_fn)
             if f02:
                 f02.update({"location": loc_key, "object_id": obj_id, "owner_type": owner,
                             "field": field_name, "source_line": stmt.span.start_line,
@@ -1438,7 +1757,8 @@ class _Analyzer:
     # ---------- F02: clamped decrement ----------
     def detect_f02(self, old_val: Val, new_val: Val, state: State, span: Span,
                    intervening_unknown: bool = False,
-                   intervening_write: bool = False) -> Optional[Dict[str, Any]]:
+                   intervening_write: bool = False,
+                   current_fn: Optional[str] = None) -> Optional[Dict[str, Any]]:
         if self.domain != "int":
             # Wrap-around unsigned subtraction cannot establish decrease from a max() shape alone.
             return None
@@ -1463,17 +1783,31 @@ class _Analyzer:
             if dec.value < 0:
                 return None
         dec_text = str(dec)
-        dec_name = dec.value if (dec.op == "param" and isinstance(dec.value, str)) else None
-        dec_nonneg = (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value >= 0) or (
-            dec_name is not None and self.nonnegative_assumed(dec_name))
         blocked = bool(intervening_unknown or intervening_write)
-        basis_prefix = "读取时旧值" if blocked else "旧值"
-        noninc = [f"{basis_prefix} ≥ 0"]
-        if not dec_nonneg:
-            noninc.append(f"{dec_text} ≥ 0")
-        strict = [f"{basis_prefix} > 0"]
-        if not (dec.op == "literal" and not isinstance(dec.value, bool) and dec.value > 0):
-            strict.append(f"{dec_text} > 0")
+        meta = getattr(old_val, "meta", ()) or ()
+        field_name = str(meta[1]) if len(meta) > 1 else "字段"
+        terms = self._f02_terms_and_labels(old_val, dec, dec_text, current_fn, blocked)
+        if not terms.get("supported"):
+            return None
+        dec_is_literal = bool(dec.op == "literal" and isinstance(dec.value, int)
+                              and not isinstance(dec.value, bool))
+        bundle = self._f02_condition_bundle(
+            terms["old_ir"], terms["dec_ir"], terms["old_legacy"], terms["dec_legacy"],
+            dec_text, dec_is_literal, dec.value if dec_is_literal else None, state.assumptions)
+        noninc = list(bundle["non_increasing"]["legacy_texts"])
+        strict = list(bundle["strict_decrease"]["legacy_texts"])
+        template = {
+            "schema": "ca62-f02-template-1",
+            "field_name": field_name,
+            "conflict": bool(terms["conflict"]),
+            "dec_ir_term": _import_copy(terms["dec_ir"]),
+            "dec_legacy_term": _import_copy(terms["dec_legacy"]),
+            "dec_text": dec_text,
+            "dec_is_literal": dec_is_literal,
+            "dec_literal": dec.value if dec_is_literal else None,
+            "dec_legacy_label": terms["dec_legacy_label"],
+            "blocked": blocked,
+        }
         f02: Dict[str, Any] = {
             "pattern": "clamp_decrement", "lower_bound": 0, "decrement": dec_text,
             "old_expr": str(old_val), "new_expr": str(new_val),
@@ -1486,6 +1820,9 @@ class _Analyzer:
             "intervening_write": bool(intervening_write),
             "comparison_basis": "captured_read" if blocked else "pre_store_value",
             "coverage": "partial" if blocked else "closed",
+            "condition_model": bundle,
+            "condition_template": template,
+            "path_assumptions": _import_copy(bundle["path_assumptions"]),
         }
         if blocked:
             f02["coverage"] = "partial"
@@ -1585,6 +1922,7 @@ class _Analyzer:
             if not isinstance(f02, dict) or not f02.get("pattern"):
                 continue
             f02_old = last_write.get("f02_old")
+            caller = last_write.get("caller")
             # The formula may use a later read result, provided that read observed
             # the same entry storage state (no write/unknown between the reads).
             ridx = None
@@ -1620,12 +1958,20 @@ class _Analyzer:
                 continue
             entry_val = first.get("value")
             exit_val = last_write.get("rhs")
-
-            def _entry_conditions(items: Sequence[str]) -> List[str]:
-                return [str(x).replace("读取时旧值", "入口值").replace("旧值", "入口值") for x in items]
-
-            strict = _entry_conditions(f02.get("strict_decrease_when") or [])
-            noninc = _entry_conditions(f02.get("non_increasing_when") or [])
+            template = f02.get("condition_template") if isinstance(f02.get("condition_template"), dict) else {}
+            if not template or "dec_ir_term" not in template:
+                continue
+            entry_old_ir = self._term_from_val(entry_val, "入口值", caller)
+            if entry_old_ir is None:
+                continue
+            entry_old_legacy = self._relabel_term(entry_old_ir, field_label="入口值")
+            bundle = self._f02_condition_bundle(
+                entry_old_ir, template["dec_ir_term"], entry_old_legacy,
+                template["dec_legacy_term"], str(template.get("dec_text") or ""),
+                bool(template.get("dec_is_literal")), template.get("dec_literal"),
+                f02.get("path_assumptions") or [])
+            strict = list(bundle["strict_decrease"]["legacy_texts"])
+            noninc = list(bundle["non_increasing"]["legacy_texts"])
             common = {
                 "comparison_basis": "entry_exit", "loc_key": loc,
                 "entry_value": str(entry_val), "exit_value": str(exit_val),
@@ -1651,6 +1997,8 @@ class _Analyzer:
                     "无同字段的可能别名写入发生在入口读前或末次写后",
                 ],
                 "rule": "F02",
+                "condition_model": bundle,
+                "path_assumptions": _import_copy(bundle.get("path_assumptions") or []),
             }
             if strict:
                 out.append({"predicate": "entry_exit_strict_decrease", "conditions": strict, **common})
@@ -1745,6 +2093,8 @@ class _Analyzer:
             "branches": session.branches, "exceptions": session.exceptions,
             "steps": session.steps, "rules_used": session.rules_used,
             "assumptions": session.assumptions, "unknowns": session.unknowns,
+            "structured_assumptions": _import_copy(session.structured_assumptions),
+            "assertions_enabled": self.assertions_enabled,
             "proof_gaps": session.proof_gaps, "poly_signature": poly_sig,
             "behavior_tags": tags, "metrics": metrics,
             "is_entry_candidate": True,
@@ -1904,9 +2254,11 @@ class _Analyzer:
 
 
 def analyze_entry(program: ProgramModel, entry: str, bindings: Optional[Dict[str, str]] = None,
-                  alias_constraints: Optional[Dict[Any, str]] = None) -> Dict[str, Any]:
+                  alias_constraints: Optional[Dict[Any, str]] = None,
+                  assertions_enabled: bool = True) -> Dict[str, Any]:
     """Analyze one entry and return a JSON-friendly summary with claims inputs."""
-    return _Analyzer(program, entry, bindings, alias_constraints).run()
+    return _Analyzer(program, entry, bindings, alias_constraints,
+                     assertions_enabled=assertions_enabled).run()
 
 
 def analyze_program(program: ProgramModel, bindings: Optional[Dict[str, str]] = None,

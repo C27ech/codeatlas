@@ -124,7 +124,9 @@ def proof_material_digest(snapshot: Any) -> str:
     families = copy.deepcopy((snapshot.get("structure") or {}).get("families") or [])
     payload = {"files": files, "entities": entities, "operations": operations,
                "claims": claims, "equif_relations": equif, "families": families,
-               "call_target_specs": _normalize_call_target_specs(snapshot)}
+               "call_target_specs": _normalize_call_target_specs(snapshot),
+               "condition_assumptions": copy.deepcopy(snapshot.get("condition_assumptions") or []),
+               "assertions_enabled": snapshot.get("assertions_enabled", True)}
     return _sha_json(payload)
 
 

@@ -527,7 +527,8 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
                    batch_limit: Optional[int] = None, batch_offset: int = 0,
                    alias_assumptions: Optional[Dict[str, Any]] = None,
                    prep_batch_limit: Optional[int] = None, prep_cursor: int = 0,
-                   check_requirements: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+                   check_requirements: Optional[List[Dict[str, Any]]] = None,
+                   assertions_enabled: bool = True) -> Dict[str, Any]:
     """Load inputs, analyse, attach inventory/storage evidence/preprocessing and return raw snapshot.
 
     ``batch_limit``/``batch_offset`` process a slice of the complete input inventory
@@ -575,7 +576,7 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     builder = SnapshotBuilder(
         inputs, snapshot_id=sid, seq=seq, label=lbl, parent_id=parent_id,
         created_at=created_at, published_at=created_at, mode=mode,
-        started_at=created_at, duration_ms=0,
+        started_at=created_at, duration_ms=0, assertions_enabled=assertions_enabled,
     )
     snapshot = builder.build()
     # Real Python storage evidence (alias branches + actual write providers).

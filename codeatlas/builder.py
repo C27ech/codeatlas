@@ -130,8 +130,9 @@ class SnapshotBuilder:
     def __init__(self, inputs: Any, *, snapshot_id: str, seq: int, label: str,
                  parent_id: Optional[str], created_at: str, published_at: str,
                  mode: str = "full", started_at: Optional[str] = None,
-                 duration_ms: int = 0):
+                 duration_ms: int = 0, assertions_enabled: bool = True):
         self.inputs = inputs
+        self.assertions_enabled = bool(assertions_enabled)
         self.snapshot_id = snapshot_id
         self.seq = seq
         self.label = label
@@ -171,6 +172,8 @@ class SnapshotBuilder:
         self.field_writes: Dict[str, set] = defaultdict(set)
         self.field_clues: Dict[str, List[str]] = defaultdict(list)
         self.f02_writes: List[Dict[str, Any]] = []
+        self.condition_assumptions: List[Dict[str, Any]] = []
+        self._condition_assumption_ids: set = set()
         self.raw_field_traces: Dict[str, List[Dict[str, Any]]] = {}
         self.field_traces: Dict[str, List[Dict[str, Any]]] = {}
         self.builds: List[Dict[str, Any]] = []
@@ -244,7 +247,8 @@ class SnapshotBuilder:
                   unknowns: Optional[List[str]] = None,
                   counterexamples: Optional[List[Dict[str, Any]]] = None,
                   discriminator: str = "", subject_type: str = "function",
-                  lifecycle: str = "active", derived_from: Optional[List[str]] = None) -> str:
+                  lifecycle: str = "active", derived_from: Optional[List[str]] = None,
+                  structured_condition: Optional[Dict[str, Any]] = None) -> str:
         scope = scope or {}
         evidence = evidence or []
         cid = "claim:" + _sha("|".join([
@@ -274,6 +278,8 @@ class SnapshotBuilder:
             "unknowns": unknowns or [], "counterexamples": counterexamples or [],
             "lifecycle": lifecycle, "derived_from": derived_from or [],
         }
+        if structured_condition is not None:
+            claim["structured_condition"] = structured_condition
         self.claim_by_id[cid] = claim
         self.claims.append(claim)
         self.claim_ids_by_subject[subject].append(cid)
@@ -345,6 +351,7 @@ class SnapshotBuilder:
                 stack.append(ref)
         payload = {
             "analysis_version": ANALYSIS_VERSION, "rules_version": RULES_VERSION,
+            "assertions_enabled": self.assertions_enabled,
             "path": program.path, "domain": program.domain, "entry": entry,
             "assumptions": program.assumptions,
             "functions": {n: program.functions[n].to_dict() for n in sorted(closure)},
@@ -372,9 +379,14 @@ class SnapshotBuilder:
                     self.reused_functions += 1
                     self.cache_hits += 1
                 else:
-                    result = analyze_entry(program, name)
+                    result = analyze_entry(program, name, assertions_enabled=self.assertions_enabled)
                     self.cache[key] = json.loads(json.dumps(result, ensure_ascii=False))
                     self.analyzed_functions += 1
+                for rec in result.get("structured_assumptions") or []:
+                    rid = rec.get("id") if isinstance(rec, dict) else None
+                    if rid and rid not in self._condition_assumption_ids:
+                        self._condition_assumption_ids.add(rid)
+                        self.condition_assumptions.append(json.loads(json.dumps(rec, ensure_ascii=False)))
                 results[name] = result
             self.source_results[path] = results
 
@@ -1406,6 +1418,65 @@ class SnapshotBuilder:
                 # Prefer the record from the caller's own entry when it carries F02.
                 if e == caller:
                     break
+        f02_withheld_reason = None
+        if f02 and kind == "write":
+            # A write operation may merge several source paths with the same
+            # line/column.  A universal pre-store/entry-exit rule is emitted
+            # only if every merged path has an F02 model and all paths share
+            # the same complete required conditions; otherwise branches with
+            # different expressions/conditions must stay undecided rather than
+            # silently using the first path's condition.
+            def _deep(value: Any) -> Any:
+                return json.loads(json.dumps(value, ensure_ascii=False))
+            f02_records = [r.get("f02") for _e, r in records]
+            all_present = all(isinstance(rf, dict) and isinstance(rf.get("condition_model"), dict)
+                              for rf in f02_records)
+            def _model_sig(rf: Dict[str, Any]) -> str:
+                lookup = {"schema": "ca62-model-sig-1"}
+                for pred in ("non_increasing", "strict_decrease"):
+                    bundle = (rf.get("condition_model") or {}).get(pred) or {}
+                    full = bundle.get("full") or {}
+                    shown = bundle.get("displayed") or {}
+                    def norm(node: Any) -> Any:
+                        if isinstance(node, dict):
+                            if node.get("node") == "ref" and isinstance(node.get("binding"), dict):
+                                b = node["binding"]
+                                sem = {k: b.get(k) for k in ("kind", "name", "type", "location",
+                                                              "field", "owner_type", "function", "entry",
+                                                              "slot") if b.get(k) is not None}
+                                # read_seq/read_version/call_instance distinguish execution
+                                # traces within respective path models, not the rule shape.
+                                return {"node": "ref", "binding": sem}
+                            return {k: norm(v) for k, v in sorted(node.items())
+                                    if k not in ("id", "display", "label")}
+                        if isinstance(node, list):
+                            return [norm(x) for x in node]
+                        return node
+                    lookup[pred] = {"full": norm(full), "shown": norm(shown)}
+                return json.dumps(lookup, ensure_ascii=False, sort_keys=True)
+            same_condition = all_present and len({_model_sig(rf) for rf in f02_records}) == 1
+            if not same_condition:
+                f02_withheld_reason = ("branch_paths_differ_or_missing_f02"
+                                       if all_present else "some_branch_path_lacks_f02")
+                f02 = None
+            else:
+                path_models = []
+                seen_paths = set()
+                for e, r in records:
+                    rf = r.get("f02")
+                    item = {
+                        "caller": r.get("caller"), "entry": e,
+                        "guards": list(r.get("guards") or []),
+                        "write_line": r.get("line"), "write_col": r.get("col"),
+                        "path_assumptions": _deep(rf.get("path_assumptions") or []),
+                        "condition_model": _deep(rf["condition_model"]),
+                    }
+                    pkey = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                    if pkey not in seen_paths:
+                        seen_paths.add(pkey)
+                        path_models.append(item)
+                f02 = _deep(f02)
+                f02["path_models"] = path_models
         if kind == "read":
             label = f"读取 {display}"
             detail = f"读取字段当前值 {primary.get('value', display)}；每次读取生成独立值版本，不默认复用环境状态。"
@@ -1440,6 +1511,8 @@ class SnapshotBuilder:
         }
         if f02:
             op["f02"] = f02
+        if f02_withheld_reason:
+            op["f02_withheld"] = f02_withheld_reason
         self.op_by_id[op_id] = op
         self.operations.append(op)
         if kind == "read":
@@ -1450,6 +1523,19 @@ class SnapshotBuilder:
             self.f02_writes.append({"op_id": op_id, "caller": caller, "caller_id": caller_id,
                                     "record": primary, "f02": f02,
                                     "field_entity": field_entity})
+        elif kind == "write" and f02_withheld_reason:
+            reason = ("分支路径的写回条件/表达式不一致或部分路径不满足 F02；"
+                      "未发布统一的写前非增/严格下降结论（原因：%s）" % f02_withheld_reason)
+            self.add_claim(
+                op_id, "proof_gap", "未证明", reason,
+                strength="unknown", quantifier="unknown", coverage="partial",
+                scope={"entry": caller, "domain": program.domain, "condition": [],
+                       "field_entity": field_entity, "reason": f02_withheld_reason},
+                observables=["writes"], basis="rule",
+                evidence=[_source_evidence(path, primary["span"], f"写回 {display}", caller_id)],
+                unknowns=[reason],
+                discriminator=f"f02-withheld-{line}-{col}", subject_type="operation",
+            )
         if field_entity:
             seen: set = set()
             for e, r in records:
@@ -1628,6 +1714,35 @@ class SnapshotBuilder:
                           "observables": ["writes"]}
             strict = list(f02.get("strict_decrease_when", []))
             noninc = list(f02.get("non_increasing_when", []))
+            cm = f02.get("condition_model") if isinstance(f02.get("condition_model"), dict) else {}
+            strict_bundle = cm.get("strict_decrease") if isinstance(cm.get("strict_decrease"), dict) else {}
+            noninc_bundle = cm.get("non_increasing") if isinstance(cm.get("non_increasing"), dict) else {}
+            path_models = f02.get("path_models") if isinstance(f02.get("path_models"), list) else []
+            path_assumptions = f02.get("path_assumptions") if isinstance(f02.get("path_assumptions"), list) else []
+
+            def _f02_structured(bundle: Dict[str, Any], predicate: str) -> Optional[Dict[str, Any]]:
+                if not bundle or not bundle.get("full"):
+                    return None
+                models = []
+                for pm in path_models:
+                    pmcm = pm.get("condition_model") if isinstance(pm.get("condition_model"), dict) else {}
+                    sub = pmcm.get(predicate) if isinstance(pmcm.get(predicate), dict) else {}
+                    models.append({"guards": pm.get("guards") or [],
+                                   "path_assumptions": pm.get("path_assumptions") or [],
+                                   "full": sub.get("full"), "displayed": sub.get("displayed"),
+                                   "premises_used": sub.get("premises_used") or []})
+                return {
+                    "schema": "ca62-structured-condition-1", "predicate": predicate,
+                    "basis": f02.get("comparison_basis", "pre_store_value"),
+                    "full": bundle.get("full"), "displayed": bundle.get("displayed"),
+                    "requirements": bundle.get("requirements") or [],
+                    "premises_used": bundle.get("premises_used") or [],
+                    "path_assumptions": path_assumptions,
+                    "path_models": models,
+                    "display_note": "full is the complete predicate; displayed omits only requirements covered by recorded unconditional premises; legacy value/preconditions remain for display compatibility.",
+                }
+            strict_struct = _f02_structured(strict_bundle, "strict_decrease")
+            noninc_struct = _f02_structured(noninc_bundle, "non_increasing")
             intervening_unknown = bool(f02.get("intervening_unknown"))
             intervening_write = bool(f02.get("intervening_write"))
             intervening = bool(intervening_unknown or intervening_write)
@@ -1665,9 +1780,15 @@ class SnapshotBuilder:
                 op["id"], "strict_decrease", " 且 ".join(strict), strict_summary,
                 strength="conditional", quantifier="all", coverage=f02_coverage,
                 scope={**base_scope, **basis_scope, "condition": strict,
-                       "preconditions": noninc + ["数学整数域，扣减前无回绕"]},
+                       "preconditions": noninc + ["数学整数域，扣减前无回绕"],
+                       **({"condition_ir": strict_bundle.get("full"),
+                           "condition_ir_displayed": strict_bundle.get("displayed"),
+                           "condition_premises": strict_bundle.get("premises_used") or [],
+                           "condition_requirements": strict_bundle.get("requirements") or [],
+                           "path_assumptions": path_assumptions} if strict_struct else {})},
                 observables=["writes"], basis="rule",
                 evidence=ev, assumptions=assumptions, unknowns=f02_unknowns,
+                structured_condition=strict_struct,
                 counterexamples=[{"inputs": "d = 0", "difference": "max(0, 旧值 − 0) = 旧值，不下降"},
                                  {"inputs": "旧值 = 0, d > 0", "difference": "max(0, −d) = 0，等于旧值"}],
                 discriminator=f"strict-{f02.get('decrement')}",
@@ -1683,9 +1804,15 @@ class SnapshotBuilder:
                 op["id"], "non_increasing", " 且 ".join(noninc), noninc_summary,
                 strength="conditional", quantifier="all", coverage=f02_coverage,
                 scope={**base_scope, **basis_scope, "condition": noninc,
-                       "preconditions": ["数学整数域，扣减前无回绕"]},
+                       "preconditions": ["数学整数域，扣减前无回绕"],
+                       **({"condition_ir": noninc_bundle.get("full"),
+                           "condition_ir_displayed": noninc_bundle.get("displayed"),
+                           "condition_premises": noninc_bundle.get("premises_used") or [],
+                           "condition_requirements": noninc_bundle.get("requirements") or [],
+                           "path_assumptions": path_assumptions} if noninc_struct else {})},
                 observables=["writes"], basis="rule",
                 evidence=ev, assumptions=assumptions, unknowns=f02_unknowns,
+                structured_condition=noninc_struct,
                 counterexamples=[{"inputs": "旧值 = −1, d = 0", "difference": "max(0, −1) = 0 > −1，更新上升"}],
                 discriminator=f"noninc-{f02.get('decrement')}",
             )
@@ -1759,6 +1886,32 @@ class SnapshotBuilder:
                 }
                 ee_strict = list(ee.get("entry_exit_strict_conditions") or [])
                 ee_noninc = list(ee.get("entry_exit_noninc_conditions") or [])
+                ee_cm = ee.get("condition_model") if isinstance(ee.get("condition_model"), dict) else {}
+                ee_path_assumptions = ee.get("path_assumptions") if isinstance(ee.get("path_assumptions"), list) else []
+
+                def _ee_structured(bundle: Dict[str, Any], predicate: str) -> Optional[Dict[str, Any]]:
+                    if not bundle or not bundle.get("full"):
+                        return None
+                    return {
+                        "schema": "ca62-structured-condition-1", "predicate": predicate,
+                        "basis": "entry_exit", "full": bundle.get("full"),
+                        "displayed": bundle.get("displayed"),
+                        "requirements": bundle.get("requirements") or [],
+                        "premises_used": bundle.get("premises_used") or [],
+                        "path_assumptions": ee_path_assumptions,
+                        "path_models": [{"guards": [],
+                                         "path_assumptions": ee_path_assumptions,
+                                         "full": bundle.get("full"),
+                                         "displayed": bundle.get("displayed"),
+                                         "premises_used": bundle.get("premises_used") or []}],
+                        "display_note": "entry_exit rebinds the old field term to the typed entry-read value version; no string replacement.",
+                    }
+                ee_strict_struct = _ee_structured(
+                    ee_cm.get("strict_decrease") if isinstance(ee_cm.get("strict_decrease"), dict) else {},
+                    "entry_exit_strict_decrease")
+                ee_noninc_struct = _ee_structured(
+                    ee_cm.get("non_increasing") if isinstance(ee_cm.get("non_increasing"), dict) else {},
+                    "entry_exit_non_increasing")
                 if ee_strict:
                     self.add_claim(
                         op["id"], "entry_exit_strict_decrease", " 且 ".join(ee_strict),
@@ -1767,12 +1920,18 @@ class SnapshotBuilder:
                          "即使中途未知调用可能改写字段，末次写回覆盖该字段且写回后无未知调用。"),
                         strength="conditional", quantifier="all", coverage="closed",
                         scope={**ee_base, "condition": ee_strict,
-                               "preconditions": assumptions + list(ee.get("assumptions") or [])},
+                               "preconditions": assumptions + list(ee.get("assumptions") or []),
+                               **({"condition_ir": ee_strict_struct["full"],
+                                   "condition_ir_displayed": ee_strict_struct["displayed"],
+                                   "condition_premises": ee_strict_struct["premises_used"],
+                                   "condition_requirements": ee_strict_struct["requirements"],
+                                   "path_assumptions": ee_path_assumptions} if ee_strict_struct else {})},
                         observables=["writes", "entry_exit"], basis="rule",
                         evidence=ee_ev, assumptions=assumptions, unknowns=[],
                         counterexamples=[{"inputs": "入口值 = 0, d > 0", "difference": "出口仍为 0，净变化未下降"},
                                          {"inputs": "入口值 < 0, d = 0", "difference": "入口值就落入钳位区间，出口为 0 > 入口值"}],
                         discriminator=f"entry-exit-strict-{ee.get('write_line')}-{ee.get('write_col')}",
+                        structured_condition=ee_strict_struct,
                     )
                 if ee_noninc:
                     self.add_claim(
@@ -1782,11 +1941,17 @@ class SnapshotBuilder:
                          "该结论只比较入口与出口状态，不等于本次写入相对写回前状态的方向。"),
                         strength="conditional", quantifier="all", coverage="closed",
                         scope={**ee_base, "condition": ee_noninc,
-                               "preconditions": assumptions + list(ee.get("assumptions") or [])},
+                               "preconditions": assumptions + list(ee.get("assumptions") or []),
+                               **({"condition_ir": ee_noninc_struct["full"],
+                                   "condition_ir_displayed": ee_noninc_struct["displayed"],
+                                   "condition_premises": ee_noninc_struct["premises_used"],
+                                   "condition_requirements": ee_noninc_struct["requirements"],
+                                   "path_assumptions": ee_path_assumptions} if ee_noninc_struct else {})},
                         observables=["writes", "entry_exit"], basis="rule",
                         evidence=ee_ev, assumptions=assumptions, unknowns=[],
                         counterexamples=[{"inputs": "入口值 < 0, d = 0", "difference": "出口为 0，严格大于入口值"}],
                         discriminator=f"entry-exit-noninc-{ee.get('write_line')}-{ee.get('write_col')}",
+                        structured_condition=ee_noninc_struct,
                     )
         # proof gaps
         for idx, gap in enumerate(proof_gaps):
@@ -1984,6 +2149,9 @@ class SnapshotBuilder:
                 "reason": "本快照没有汇编构建，未生成值/状态版本图（未记录不等于零访问）",
             }),
             "field_traces": getattr(self, "field_traces", {}),
+            "condition_assumptions": self.condition_assumptions,
+            "assertions_enabled": self.assertions_enabled,
+            "condition_schema": "ca62-conditions-1",
             "temporal_bases": {
                 "schema": "temporal-bases-1", "status": "recorded",
                 "canonical": ["captured_read", "pre_store_value", "entry_exit"],
