@@ -233,6 +233,12 @@ def _project_claim(claim: Dict[str, Any], risks: List[Dict[str, Any]],
     out["legacy_risk_ids"] = sorted(set(prior + affected))
     out["proof_eligible"] = False
     out["lifecycle"] = "quarantined"
+    if "proof_decision" in out:
+        if "legacy_original_proof_decision" not in out:
+            out["legacy_original_proof_decision"] = out.get("proof_decision")
+        out["proof_decision"] = "unknown"
+    if "proof_gap" in out:
+        out["legacy_original_proof_gap"] = out.get("proof_gap")
     if out.get("strength") in ("proved", "verified", "conditional", "unverified", None, ""):
         # "unknown" is the only token search normalizes without substring alias.
         out["strength"] = "unknown"
@@ -253,6 +259,21 @@ def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]
     risks = [r for r in LEGACY_RISKS if any(x["risk_id"] == r["risk_id"] for x in state["risks"])]
     analysis_version = snapshot.get("analysis_version")
     view = dict(snapshot)  # shallow top-level; nested proof containers copied below
+    # A legacy/quarantined view must not expose an active proof graph, its
+    # settled decisions or summary as if they were current evidence.  Keep
+    # only historical digests for audit; raw storage remains untouched.
+    graph = snapshot.get("proof_graph")
+    if isinstance(graph, dict):
+        view["legacy_original_proof_graph_digest"] = graph.get("digest")
+        view["legacy_original_proof_settlement"] = copy.deepcopy(graph.get("settlement"))
+    view.pop("proof_graph", None)
+    if isinstance(snapshot.get("proof_summary"), dict):
+        view["proof_summary"] = {
+            "schema": "proof-summary-legacy-isolation", "status": "quarantined",
+            "reason": state.get("reason"),
+            "proof_eligible": False,
+            "note": "历史/校验失败视图：原证明图、判定与摘要仅为审计原文保留在 raw/历史字段，不得作为当前证明。",
+        }
     view[LEGACY_RULE_UNVERIFIED] = True
     view["legacy_isolation"] = {
         "schema": "legacy-isolation-1", "risk_ids": [r["risk_id"] for r in risks],
@@ -279,6 +300,11 @@ def isolate_snapshot_for_current_use(snapshot: Any) -> Tuple[Any, Dict[str, Any]
                                      "returns_input", "conditional_result", "pure_candidate",
                                      "strict_decrease", "clamp_decrement"}]
                 e["behavior_tags"] = tags
+                for _proof_key in ("proof_eligible", "proof_normal_return_assertion",
+                                   "proof_factor_assertion", "proof_factor"):
+                    if _proof_key in e:
+                        e.setdefault("legacy_original_" + _proof_key, e.get(_proof_key))
+                        e[_proof_key] = False if _proof_key == "proof_eligible" else None
                 if e.get("poly_signature") and "legacy_original_poly_signature" not in e:
                     e["legacy_original_poly_signature"] = e.get("poly_signature")
                 e["poly_signature"] = None

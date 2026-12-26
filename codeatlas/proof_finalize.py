@@ -26,7 +26,7 @@ GRAPH_SCHEMA = "proof-graph-1"
 BINDING_SCHEMA = "proof-binding-1"
 RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
     "return.direct_poly": {
-        "id": "return.direct_poly", "version": 2,
+        "id": "return.direct_poly", "version": 3,
         "inputs": ["definition", "binding", "normal_exits", "optional:return_value_premise"],
         "predicates": ["normal_return", "return_scale"],
         "quantifier": "forall", "certificate": "poly-cert-1",
@@ -36,7 +36,7 @@ RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "failure_reasons": ["missing_root", "unproved_closure", "certificate_replay_failed"],
     },
     "return.compose_call": {
-        "id": "return.compose_call", "version": 2,
+        "id": "return.compose_call", "version": 3,
         "inputs": ["all_callee_normal_return_premises", "definition", "binding", "normal_exits", "all_call_bindings"],
         "predicates": ["normal_return", "return_scale"],
         "quantifier": "forall", "certificate": "poly-substitution-1",
@@ -46,13 +46,13 @@ RULE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "failure_reasons": ["unresolved_premise", "argument_mapping_mismatch", "certificate_replay_failed"],
     },
     "call.count_exact": {
-        "id": "call.count_exact", "version": 2,
+        "id": "call.count_exact", "version": 3,
         "inputs": ["definition", "call_events", "normal_exits"],
         "predicates": ["call_count"],
-        "quantifier": "per_normal_execution", "certificate": "event-count-paths-1",
-        "checker": "direct-call-path-count-2", "budget": {"events": 256},
-        "positive_example": "every feasible normal path has exactly one direct closed call to the target",
-        "negative_example": "zero calls (K2), a feasible normal path with zero/two calls, or unresolved branch/target",
+        "quantifier": "per_normal_execution", "certificate": "event-count-paths-2",
+        "checker": "entry-binding-trace-replay-3", "budget": {"events": 256, "bool_variables": 6, "paths": 64},
+        "positive_example": "every feasible entry bool valuation replays through assignments/if-else/ternary with exactly one executed target call",
+        "negative_example": "zero calls, a feasible entry valuation with non-one count, skipped ternary branch counted, overwritten condition ignored, or unresolved branch/target",
         "failure_reasons": ["event_unresolved", "coverage_open", "count_mismatch"],
     },
 }
@@ -75,6 +75,48 @@ def proof_graph_digest(graph: Any) -> str:
         return ""
     body = {k: v for k, v in graph.items() if k != "digest"}
     return _sha_json(body)
+
+
+def proof_material_digest(snapshot: Any) -> str:
+    """Digest every source/proof input that gives a stored graph its meaning.
+
+    Covers file contents, resolved call operations, function result/contract
+    records, all claims, equivalence relations, structure families and
+    explicit call-count target registrations.  It deliberately excludes the
+    derived proof graph/summary/binding and preprocess payloads: these are
+    validated/rebuilt separately.  Any post-save SQLite edit to source,
+    operations, result, claim or target specs invalidates the binding.
+    """
+    if not isinstance(snapshot, dict):
+        return ""
+    files = []
+    for f in snapshot.get("files") or []:
+        if not isinstance(f, dict):
+            continue
+        content = f.get("content")
+        files.append({
+            "id": f.get("id"), "path": f.get("path"), "language": f.get("language"),
+            "hash": f.get("hash"), "size": f.get("size"),
+            "content_sha256": hashlib.sha256(str(content).encode("utf-8")).hexdigest()
+            if isinstance(content, str) else None,
+        })
+    entity_keys = ("id", "kind", "name", "path", "language", "domain", "result",
+                   "normal_return", "status", "params", "span", "summary",
+                   "behavior_tags", "poly_signature", "proof_eligible",
+                   "proof_normal_return_assertion", "proof_factor_assertion",
+                   "proof_factor", "legacy_original_behavior_tags",
+                   "legacy_original_result", "legacy_rule_unverified")
+    entities = [{k: e.get(k) for k in entity_keys if k in e}
+                for e in snapshot.get("entities") or [] if isinstance(e, dict)]
+    claims = [copy.deepcopy(c) for c in snapshot.get("claims") or [] if isinstance(c, dict)]
+    operations = [copy.deepcopy(o) for o in snapshot.get("operations") or [] if isinstance(o, dict)]
+    equif = [copy.deepcopy(r) for r in snapshot.get("relations") or []
+             if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]
+    families = copy.deepcopy((snapshot.get("structure") or {}).get("families") or [])
+    payload = {"files": files, "entities": entities, "operations": operations,
+               "claims": claims, "equif_relations": equif, "families": families,
+               "call_target_specs": _normalize_call_target_specs(snapshot)}
+    return _sha_json(payload)
 
 
 def _domain(ent: Dict[str, Any]) -> str:
@@ -637,214 +679,325 @@ def _inline_function_return(sid: str, ctx: Dict[str, Any], *, stack: Tuple[str, 
         return {"supported": False, "reason": exc.reason}
 
 
-def _path_test_literals(test: ast.AST) -> Optional[Tuple[List[str], List[str]]]:
-    """Supported boolean condition subset: Name / not Name / bool constants."""
-    if isinstance(test, ast.Constant) and type(test.value) is bool:
-        return ([], ["__never__"]) if test.value else (["__never__"], [])
-    if isinstance(test, ast.Name):
-        return ([test.id], ["!" + test.id])
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        inner = _path_test_literals(test.operand)
-        if inner is None:
-            return None
-        return (inner[1], inner[0])
-    return None
+_UNKNOWN = object()
+MAX_CALL_PATH_BOOL_VARS = 6
+MAX_CALL_PATH_VARIANTS = 64
+CALL_PATH_CONDITION_MODEL = "entry-bindings-versioned-trace-v2"
 
 
-def _condition_consistent(literals: Sequence[str]) -> Optional[Dict[str, bool]]:
-    vals: Dict[str, bool] = {}
-    for lit in literals:
-        if lit in ("", "__never__"):
-            return None
-        neg = lit.startswith("!")
-        name = lit[1:] if neg else lit
-        if not name:
-            return None
-        want = not neg
-        if name in vals and vals[name] != want:
-            return None
-        vals[name] = want
-    return vals
+def replay_call_trace(sid: str, callee: str, bindings: Dict[str, Any],
+                      ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically execute a supported function for one entry valuation.
 
-
-def analyze_call_paths(sid: str, callee: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """Enumerate feasible normal-return paths and count direct calls to callee.
-
-    Supports straight-line statements and if/else over boolean Names (and
-    negations), plus benign assignments/expressions.  Any unsupported control
-    flow, unresolved/multi-target call, open target closure or non-normal exit
-    makes the result unsupported (never silently zero).
+    This is the concrete replay used both to enumerate paths and to verify a
+    stored certificate.  It interprets only straight-line statements, local
+    assignments, if/else, boolean/not/bool-op/compare/ternary expressions,
+    direct calls and arithmetic evaluation order.  Calls in unselected ternary
+    or short-circuit branches are NOT executed.  Assignments bind a new value
+    in the current path environment, so `flag=True`/`flag=not flag` are modeled
+    as versions rather than as the entry name.  Any unsupported construct
+    raises _UnsupportedSource (never a guessed zero).
     """
-    info = ctx["source_info"][sid]
+    info = ctx["source_info"].get(sid)
+    if info is None:
+        raise _UnsupportedSource("unknown_subject")
     fn = info["fn"]
-    owner = sid
     functions = ctx["functions"]
-    calls = ctx["calls_from"].get(sid, [])
-    all_ops_by_id = {o.get("id"): o for o in calls}
+    bool_params = list(info.get("bool_params") or [])
+    if not isinstance(bindings, dict) or set(bindings) != set(bool_params) \
+            or any(type(v) is not bool for v in bindings.values()):
+        raise _UnsupportedSource("entry_binding_shape_mismatch")
+    if len(bool_params) > MAX_CALL_PATH_BOOL_VARS:
+        raise _UnsupportedSource("entry_bool_variable_cap")
+    env: Dict[str, Any] = {}
+    for p in info.get("param_names") or []:
+        env[str(p)] = bindings[str(p)] if p in bindings else _UNKNOWN
+    events: List[str] = []
+    branch_trace: List[Dict[str, Any]] = []
+    owner = sid
 
-    def resolve_event(call: ast.Call) -> Tuple[str, Optional[str]]:
-        key = (owner, getattr(call, "lineno", None), getattr(call, "col_offset", -1) + 1)
+    def locate_call(node: ast.Call) -> Dict[str, Any]:
+        key = (owner, getattr(node, "lineno", None), getattr(node, "col_offset", -1) + 1)
         ops = ctx["ops_by_loc"].get(key) or []
         if len(ops) != 1:
             line_ops = [o for o in ctx["ops_by_line"].get((owner, key[1]), [])
-                        if isinstance(call.func, ast.Name) and o.get("callee_name") == call.func.id]
-            if len(line_ops) != 1:
-                raise _UnsupportedSource("unresolved_call_operation_in_path")
+                        if isinstance(node.func, ast.Name) and o.get("callee_name") == node.func.id]
+            if len(line_ops) > 1:
+                line_ops.sort(key=lambda o: abs(int((o.get("span") or {}).get("start_col") or 0) - key[2]))
+                if abs(int((line_ops[0].get("span") or {}).get("start_col") or 0) - key[2]) == \
+                        abs(int((line_ops[1].get("span") or {}).get("start_col") or 0) - key[2]):
+                    line_ops = []
+            if len(line_ops) != 1 or (ops and ops[0].get("id") not in {o.get("id") for o in line_ops}):
+                raise _UnsupportedSource("unresolved_call_operation_in_replay")
             ops = line_ops
-        op = ops[0]
-        target = _op_target(op, functions)
-        if not target:
-            # Calls to unresolved externals make normal-path coverage unknown.
-            raise _UnsupportedSource("unresolved_call_target_in_path")
-        if str(op.get("condition") or []) and False:
-            pass
-        if str(op.get("target_closure") or "closed") not in ("closed", "conditional"):
-            raise _UnsupportedSource("call_target_closure_open")
-        if str(op.get("strength") or "") not in ("proved", "verified", "conditional"):
-            raise _UnsupportedSource("call_strength_not_closed")
-        return str(op.get("id")), target
+        return ops[0]
 
-    def calls_in_expr(expr: ast.AST) -> List[str]:
-        out: List[str] = []
-        def visit(node: ast.AST) -> None:
-            if isinstance(node, ast.Call):
-                # Record nested argument calls before the enclosing call.
-                for arg in node.args:
-                    visit(arg)
-                if node.keywords:
-                    raise _UnsupportedSource("keyword_call_in_path")
-                oid, _target = resolve_event(node)
-                out.append(oid)
-                if isinstance(node.func, ast.Attribute):
-                    visit(node.func.value)
-                return
-            for child in ast.iter_child_nodes(node):
-                visit(child)
-        visit(expr)
-        return out
+    def evaluate(node: ast.AST) -> Any:
+        if isinstance(node, ast.Constant):
+            if type(node.value) is bool:
+                return node.value
+            if type(node.value) is int:
+                return node.value
+            raise _UnsupportedSource("unsupported_constant_type")
+        if isinstance(node, ast.Name):
+            if node.id not in env:
+                raise _UnsupportedSource("free_name_in_replay:" + node.id)
+            return env[node.id]
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                v = evaluate(node.operand)
+                if type(v) is not bool:
+                    raise _UnsupportedSource("boolean_condition_unknown")
+                return not v
+            if isinstance(node.op, (ast.USub, ast.UAdd)):
+                v = evaluate(node.operand)
+                if v is _UNKNOWN:
+                    return _UNKNOWN
+                if type(v) is not int and type(v) is not bool:
+                    raise _UnsupportedSource("arithmetic_type_unsupported")
+                return -int(v) if isinstance(node.op, ast.USub) else int(v)
+            raise _UnsupportedSource("unsupported_unary_in_replay")
+        if isinstance(node, ast.BinOp):
+            a = evaluate(node.left)
+            b = evaluate(node.right)
+            op = type(node.op)
+            if op not in (ast.Add, ast.Sub, ast.Mult):
+                raise _UnsupportedSource("unsupported_arithmetic_in_replay")
+            if a is _UNKNOWN or b is _UNKNOWN:
+                return _UNKNOWN
+            if (type(a) not in (int, bool)) or (type(b) not in (int, bool)):
+                raise _UnsupportedSource("arithmetic_type_unsupported")
+            if op is ast.Add:
+                return a + b
+            if op is ast.Sub:
+                return a - b
+            return a * b
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                for value_node in node.values:
+                    v = evaluate(value_node)
+                    if type(v) is not bool:
+                        raise _UnsupportedSource("boolean_condition_unknown")
+                    if not v:
+                        return False
+                return True
+            if isinstance(node.op, ast.Or):
+                for value_node in node.values:
+                    v = evaluate(value_node)
+                    if type(v) is not bool:
+                        raise _UnsupportedSource("boolean_condition_unknown")
+                    if v:
+                        return True
+                return False
+            raise _UnsupportedSource("unsupported_boolean_operator")
+        if isinstance(node, ast.Compare):
+            left = evaluate(node.left)
+            for op_node, comparator in zip(node.ops, node.comparators):
+                right = evaluate(comparator)
+                if left is _UNKNOWN or right is _UNKNOWN:
+                    raise _UnsupportedSource("comparison_operand_unknown")
+                if type(left) not in (int, bool) or type(right) not in (int, bool):
+                    raise _UnsupportedSource("comparison_type_unsupported")
+                if isinstance(op_node, ast.Eq):
+                    ok = left == right
+                elif isinstance(op_node, ast.NotEq):
+                    ok = left != right
+                elif isinstance(op_node, ast.Lt):
+                    ok = left < right
+                elif isinstance(op_node, ast.LtE):
+                    ok = left <= right
+                elif isinstance(op_node, ast.Gt):
+                    ok = left > right
+                elif isinstance(op_node, ast.GtE):
+                    ok = left >= right
+                else:
+                    raise _UnsupportedSource("unsupported_comparison_operator")
+                if not ok:
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.IfExp):
+            cond = evaluate(node.test)
+            if type(cond) is not bool:
+                raise _UnsupportedSource("ternary_condition_unknown")
+            # Only the selected branch is evaluated; the other branch's calls
+            # do not occur and must not be counted.
+            return evaluate(node.body if cond else node.orelse)
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.keywords:
+                raise _UnsupportedSource("indirect_or_keyword_call_in_replay")
+            # Python evaluates callable, then arguments left-to-right, then
+            # performs the call.  Our call event is recorded after arguments.
+            args = [evaluate(a) for a in node.args]
+            op = locate_call(node)
+            if op.get("kind") != "call":
+                raise _UnsupportedSource("call_operation_kind_mismatch")
+            target = _op_target(op, functions)
+            if target is None:
+                raise _UnsupportedSource("unresolved_or_ambiguous_call_target")
+            if str(op.get("target_closure") or "closed") not in ("closed", "conditional"):
+                raise _UnsupportedSource("call_target_closure_open")
+            if str(op.get("strength") or "") not in ("proved", "verified", "conditional"):
+                raise _UnsupportedSource("call_strength_not_closed")
+            eid = str(op.get("id") or "")
+            if not eid:
+                raise _UnsupportedSource("call_operation_missing_id")
+            events.append(eid)
+            return _UNKNOWN
+        raise _UnsupportedSource("unsupported_expression_in_replay:" + type(node).__name__)
 
-    def exec_stmt(stmt: ast.AST, literals: List[str], events: List[str]) -> List[Tuple[List[str], List[str], bool]]:
-        if isinstance(stmt, ast.Return):
-            if stmt.value is None:
-                raise _UnsupportedSource("bare_return_path")
-            ev = list(events) + calls_in_expr(stmt.value)
-            return [(list(literals), ev, True)]
-        if isinstance(stmt, ast.Expr):
-            if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
-                return [(list(literals), list(events), False)]
-            ev = list(events) + calls_in_expr(stmt.value)
-            return [(list(literals), ev, False)]
-        if isinstance(stmt, ast.Assign):
-            ev = list(events)
-            for t in stmt.targets:
-                if isinstance(t, ast.Name):
-                    continue
-                if isinstance(t, ast.Attribute) or isinstance(t, ast.Subscript):
-                    raise _UnsupportedSource("store_effect_in_path")
-                raise _UnsupportedSource("assignment_shape_in_path")
-            ev = ev + calls_in_expr(stmt.value)
-            return [(list(literals), ev, False)]
-        if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            ev = list(events) + calls_in_expr(stmt.value)
-            return [(list(literals), ev, False)]
-        if isinstance(stmt, ast.Pass):
-            return [(list(literals), list(events), False)]
-        if isinstance(stmt, ast.If):
-            lits = _path_test_literals(stmt.test)
-            if lits is None:
-                raise _UnsupportedSource("unsupported_branch_condition")
-            positive, negative = lits
-            output: List[Tuple[List[str], List[str], bool]] = []
-            for branch_cond, branch_body in ((positive, stmt.body), (negative, stmt.orelse)):
-                base = list(literals) + list(branch_cond)
-                if _condition_consistent(base) is None:
-                    continue
-                substates = [(base, list(events), False)]
-                for body_stmt in branch_body:
-                    next_states = []
-                    for c, ev, done in substates:
-                        if done:
-                            next_states.append((c, ev, done)); continue
-                        next_states.extend(exec_stmt(body_stmt, c, ev))
-                    substates = next_states
-                output.extend(substates)
-            return output
-        raise _UnsupportedSource("unsupported_control_flow:" + type(stmt).__name__)
-
-    try:
-        states: List[Tuple[List[str], List[str], bool]] = [([], [], False)]
-        for stmt in fn.body:
-            next_states = []
-            for lits, ev, done in states:
-                if done:
-                    next_states.append((lits, ev, done)); continue
-                next_states.extend(exec_stmt(stmt, lits, ev))
-            states = next_states
-        seen_ops: Set[str] = set()
-        paths: List[Dict[str, Any]] = []
-        for lits, ev, returned in states:
-            if not returned:
-                raise _UnsupportedSource("normal_fallthrough_without_return")
-            if any(e not in all_ops_by_id for e in ev):
-                raise _UnsupportedSource("path_event_not_in_operations")
-            if len(set(ev)) != len(ev):
-                raise _UnsupportedSource("duplicate_event_on_same_path")
-            seen_ops.update(ev)
-            witness = _condition_consistent(lits)
-            if witness is None:
+    def exec_block(stmts: Sequence[ast.stmt]) -> bool:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Pass):
                 continue
-            target_events = [e for e in ev if _op_target(all_ops_by_id[e], functions) == callee]
-            count = len(target_events)
-            paths.append({"conditions": sorted(lits), "witness": witness,
-                          "all_event_ids": list(ev), "event_ids": target_events,
-                          "count": count})
-        # Every recorded call op must be reachable on at least one supported
-        # normal path; otherwise coverage is incomplete.
-        if {o.get("id") for o in calls} != seen_ops:
-            raise _UnsupportedSource("unreached_call_operation")
-        if not paths:
-            raise _UnsupportedSource("no_feasible_normal_path")
-        # Dedupe identical path condition/event/count summaries while retaining
-        # the first concrete witness.
-        uniq = []
-        keys = set()
-        for p in paths:
-            key = (tuple(p["conditions"]), tuple(p["event_ids"]), p["count"])
-            if key not in keys:
-                keys.add(key); uniq.append(p)
-        return {"supported": True, "paths": uniq,
-                "all_paths_one": all(p["count"] == 1 for p in uniq),
-                "witness": next((p for p in uniq if p["count"] != 1), None),
-                "operations": sorted(calls, key=lambda o: str(o.get("id")))}
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
+                    and isinstance(stmt.value.value, str):
+                continue
+            if isinstance(stmt, ast.Assign):
+                value = evaluate(stmt.value)
+                for tgt in stmt.targets:
+                    if not isinstance(tgt, ast.Name):
+                        raise _UnsupportedSource("non_name_assignment_in_replay")
+                    env[tgt.id] = value
+                continue
+            if isinstance(stmt, ast.AnnAssign):
+                if not isinstance(stmt.target, ast.Name) or stmt.value is None:
+                    raise _UnsupportedSource("unsupported_annassign_in_replay")
+                env[stmt.target.id] = evaluate(stmt.value)
+                continue
+            if isinstance(stmt, ast.Expr):
+                evaluate(stmt.value)
+                continue
+            if isinstance(stmt, ast.If):
+                cond = evaluate(stmt.test)
+                if type(cond) is not bool:
+                    raise _UnsupportedSource("branch_condition_unknown")
+                branch_trace.append({"line": getattr(stmt, "lineno", 0),
+                                     "condition": _expr_text_from(stmt.test),
+                                     "value": cond})
+                chosen = stmt.body if cond else stmt.orelse
+                if exec_block(chosen):
+                    return True
+                continue
+            if isinstance(stmt, ast.Return):
+                if stmt.value is not None:
+                    evaluate(stmt.value)
+                return True
+            raise _UnsupportedSource("unsupported_statement_in_replay:" + type(stmt).__name__)
+        return False
+
+    if not exec_block(fn.body):
+        raise _UnsupportedSource("normal_fallthrough_without_return")
+    all_ops = {str(o.get("id")) for o in ctx["calls_from"].get(sid, [])}
+    if any(e not in all_ops for e in events) or len(set(events)) != len(events):
+        raise _UnsupportedSource("event_sequence_invalid_in_replay")
+    target_events = []
+    for eid in events:
+        op = ctx["ops_by_id"].get(eid) or {}
+        if _op_target(op, functions) == callee:
+            target_events.append(eid)
+    conditions = ["L%d:%s=%s" % (tr["line"], tr["condition"], "true" if tr["value"] else "false")
+                  for tr in branch_trace]
+    return {
+        "bindings": {k: bool(bindings[k]) for k in bool_params},
+        "branch_trace": branch_trace,
+        "conditions": conditions,
+        "all_event_ids": list(events),
+        "event_ids": target_events,
+        "count": len(target_events),
+    }
+
+
+def analyze_call_paths(sid: str, callee: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Enumerate all feasible entry boolean valuations by concrete replay.
+
+    The feasible domain is the finite boolean parameter vector (bounded);
+    numeric parameters are symbolic but may not influence supported branch
+    conditions.  Paths are keyed by actual entry bindings, so assignments and
+    aliases cannot masquerade as independent proof inputs.  Any unsupported
+    syntax, unknown condition, ambiguous target, open closure, or path-cap
+    overflow yields `supported=False` (no definite call-count claim).
+    """
+    import itertools
+    info = ctx["source_info"].get(sid)
+    if info is None:
+        return {"supported": False, "reason": "unknown_subject"}
+    bool_params = list(info.get("bool_params") or [])
+    if len(bool_params) > MAX_CALL_PATH_BOOL_VARS:
+        return {"supported": False, "reason": "entry_bool_variable_cap"}
+    paths: List[Dict[str, Any]] = []
+    try:
+        for vals in itertools.product((False, True), repeat=len(bool_params)):
+            bindings = dict(zip(bool_params, vals))
+            paths.append(replay_call_trace(sid, callee, bindings, ctx))
     except _UnsupportedSource as exc:
         return {"supported": False, "reason": exc.reason}
+    if not paths or len(paths) > MAX_CALL_PATH_VARIANTS:
+        return {"supported": False, "reason": "no_feasible_paths_or_cap"}
+    witness = next((p for p in paths if p["count"] != 1), None)
+    all_ops = {str(o.get("id")) for o in ctx["calls_from"].get(sid, [])}
+    visited = {e for p in paths for e in p["all_event_ids"]}
+    # Any engine call not reachable in any supported concrete path means the
+    # source/model coverage is not accounted for; stay undecided rather than
+    # declaring a universal count over an incomplete event universe.
+    dead_ops = sorted(all_ops - visited)
+    return {
+        "supported": True, "paths": paths,
+        "all_paths_one": all(p["count"] == 1 for p in paths),
+        "witness": witness, "unvisited_operations": dead_ops,
+        "path_cap": MAX_CALL_PATH_VARIANTS, "condition_model": CALL_PATH_CONDITION_MODEL,
+        "operations": sorted(ctx["calls_from"].get(sid, []), key=lambda o: str(o.get("id"))),
+    }
+
+
+CALL_TARGET_KEYS = ("proof_call_targets", "call_count_protections",
+                    "previous_call_count_targets")
+
+
+def _normalize_call_target_specs(snapshot: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Union and normalise explicit/protected/legacy caller->target registrations.
+
+    Accepts either a mapping `{subject: [callee,...]}` or a list of
+    `{subject_id, callee_id}` records.  All three carriers are additive; older
+    and newer goals are both kept.  Ordering is sorted and duplicates removed.
+    """
+    explicit: Dict[str, Set[str]] = {}
+    for key in CALL_TARGET_KEYS:
+        raw = snapshot.get(key)
+        if isinstance(raw, dict):
+            for subj, tgts in raw.items():
+                if isinstance(tgts, (list, tuple, set)):
+                    explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict) and item.get("subject_id") and item.get("callee_id"):
+                    explicit.setdefault(str(item["subject_id"]), set()).add(str(item["callee_id"]))
+                elif isinstance(item, dict):
+                    for subj, tgts in item.items():
+                        if isinstance(tgts, (list, tuple, set)):
+                            explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
+    return {k: sorted(v) for k, v in sorted(explicit.items()) if v}
 
 
 def _select_count_targets(snapshot: Dict[str, Any], functions: Dict[str, Any], source_info: Dict[str, Any],
                           calls_from: Dict[str, List[Dict[str, Any]]], actual_by_subject: Dict[str, Set[str]],
                           called_targets: Set[str]) -> List[Tuple[str, str]]:
-    """Only actual call targets, explicit protections and legacy targets.
+    """Select count goals without a caller×target Cartesian product.
 
-    Never the Cartesian product of every caller and every called function.
-    A function with no actual calls still gets zero-call control claims for
-    registered targets (K2 preview->scale; a standalone outer in the 27-row
-    matrix), while leaf callees are not asked empty questions.
+    Rules:
+    - always include the caller's actual direct targets plus explicit /
+      protected / legacy-registered targets;
+    - a caller with no actual calls gets zero-call goals only for explicit
+      registrations, or when exactly one target is registered project-wide
+      (the C-000 `outer` control and K2 preview->scale zero-call controls);
+    - a leaf callee with no actual calls gets no goals unless explicitly
+      registered;
+    - projects with multiple called targets do NOT synthesize zero-call claims
+      for every no-call function, so adding unrelated plain functions cannot
+      create N² negative records.
     """
-    explicit: Dict[str, Set[str]] = {}
-    raw_specs = snapshot.get("proof_call_targets") or snapshot.get("call_count_protections") \
-        or snapshot.get("previous_call_count_targets") or []
-    if isinstance(raw_specs, dict):
-        for subj, tgts in raw_specs.items():
-            if isinstance(tgts, list):
-                explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
-    elif isinstance(raw_specs, list):
-        for item in raw_specs:
-            if isinstance(item, dict) and item.get("subject_id") and item.get("callee_id"):
-                explicit.setdefault(str(item["subject_id"]), set()).add(str(item["callee_id"]))
-            elif isinstance(item, dict):
-                for subj, tgts in item.items():
-                    if isinstance(tgts, list):
-                        explicit.setdefault(str(subj), set()).update(str(t) for t in tgts)
+    explicit_norm = _normalize_call_target_specs(snapshot)
+    explicit = {k: set(v) for k, v in explicit_norm.items()}
     pairs: List[Tuple[str, str]] = []
     for sid in sorted(source_info):
         if sid not in functions:
@@ -853,20 +1006,15 @@ def _select_count_targets(snapshot: Dict[str, Any], functions: Dict[str, Any], s
         explicit_targets = {t for t in explicit.get(sid, set()) if t in functions and t != sid}
         if actual:
             targets = actual | explicit_targets
+        elif explicit_targets:
+            targets = explicit_targets
+        elif len(called_targets) == 1 and sid not in called_targets:
+            targets = {t for t in called_targets if t != sid}
         else:
-            if sid in called_targets or not called_targets:
-                # A leaf callee is not asked how often it calls others; if no
-                # target is registered anywhere there is no count goal.
-                if explicit_targets:
-                    targets = explicit_targets
-                else:
-                    continue
-            else:
-                targets = explicit_targets or {t for t in called_targets if t != sid}
+            targets = set()
         for callee in sorted(targets):
             pairs.append((sid, callee))
     return pairs
-
 
 def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (),
                       revoked_groups: Iterable[str] = ()) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -961,9 +1109,11 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         if not numeric_params:
             numeric_params = [p for p in param_names if p not in
                               {str(x["name"]) for x in params_meta if x.get("kind") == "bool"}]
+        bool_params = [str(p["name"]) for p in params_meta
+                       if str(p.get("kind") or "") == "bool" and p["name"] in param_names]
         source_info[sid] = {"source": source, "file": file_rec, "fn": fn, "ret": ret_ast,
                             "domain": domain, "canonical": canonical, "param_names": param_names,
-                            "numeric_params": numeric_params,
+                            "numeric_params": numeric_params, "bool_params": bool_params,
                             "source_root": src_root["id"], "binding_root": bind_root["id"],
                             "exit_root": exit_root["id"], "nr_claim": nr_claim,
                             "scope": scope, "entry_scope": entry_scope,
@@ -1035,16 +1185,21 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
                     factor = _factor_of(expr_text, var, domain)
                 if factor is not None and var is not None:
                     faid = "as:%s:return_scale:%s:%d" % (sid, canonical, factor)
-                    fscope = {"entry": info["fn"].name, "domain": canonical, "input_slot": 0,
-                              "param": var, "coverage": nr_claim.get("coverage"), "guards": [],
+                    slot_index = info["param_names"].index(var)
+                    fscope = {"entry": info["fn"].name, "domain": canonical,
+                              "input_slot": slot_index, "param": var,
+                              "declared_slots": list(info["param_names"]),
+                              "coverage": nr_claim.get("coverage"), "guards": [],
                               "assumptions": list(info["scope"]["assumptions"])}
-                    fq = _sha_json({"subject": sid, "predicate": "return_scale", "input_slot": 0,
+                    fq = _sha_json({"subject": sid, "predicate": "return_scale",
+                                    "input_slot": slot_index,
                                     "factor": factor, "domain": canonical, "quantifier": "forall",
                                     "scope": fscope})
                     assertions[faid] = _assertion(
-                        faid, sid, {"kind": "return_scale", "input_slot": 0, "factor": factor,
+                        faid, sid, {"kind": "return_scale", "input_slot": slot_index, "factor": factor,
                                     "slot_map_id": "map:%s:%s" % (sid, var)},
-                        {"factor": factor, "param": var}, fscope, fq, "return", canonical, "forall")
+                        {"factor": factor, "param": var, "input_slot": slot_index},
+                        fscope, fq, "return", canonical, "forall")
                     factor_assertion[sid] = faid
         if not proof_ready:
             # Keep a migrated (quarantinable) goal for this fragment with no
@@ -1109,7 +1264,7 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
             root_ids = [info["source_root"], info["binding_root"], info["exit_root"]] + call_roots
             _add_group(groups, assertions, roots, gid, "return.compose_call", aid, "+",
                        "scope:" + sid + ":normal", root_ids, premise_ids, cert, events,
-                       ["set:rule:return.compose_call:v2"] +
+                       ["set:rule:return.compose_call:v3"] +
                        ["set:%s:definition_hash" % sid] +
                        ["set:call:%s" % e for e in events])
             groups[gid]["premises"] = [
@@ -1129,7 +1284,7 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
             _add_group(groups, assertions, roots, gid, "return.direct_poly", aid, "+",
                        "scope:" + sid + ":normal",
                        [info["source_root"], info["binding_root"], info["exit_root"]], [], cert, [],
-                       ["set:rule:return.direct_poly:v2", "set:%s:definition_hash" % sid])
+                       ["set:rule:return.direct_poly:v3", "set:%s:definition_hash" % sid])
 
     # Factor scale proof is derived from the SAME subject's already-proved
     # normal_return premise.  It never feeds back into that normal_return group.
@@ -1152,6 +1307,8 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
             "type": "poly-cert-1", "subject": sid, "domain": info["canonical"],
             "physical_domain": info["domain"], "expression": expr_text,
             "target_expression": target_expr, "premise_normal_assertion": normal_aid,
+            "input_slot": assertions[aid]["predicate"]["input_slot"],
+            "param_name": var, "slot_map_id": assertions[aid]["predicate"]["slot_map_id"],
             "poly_certificate": poly,
         })
         has_occ = bool((info["inline"].get("occurrences") or []))
@@ -1159,7 +1316,7 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         _add_group(groups, assertions, roots, gid, "return.direct_poly", aid, "+",
                    "scope:" + sid + ":normal",
                    [info["source_root"], info["binding_root"], info["exit_root"]], [normal_aid], cert, [],
-                   ["set:rule:return.direct_poly:v2", "set:%s:definition_hash" % sid,
+                   ["set:rule:return.direct_poly:v3", "set:%s:definition_hash" % sid,
                     "set:%s:normal_return" % sid])
         groups[gid]["premises"] = [{"role": "return_value", "assertion": normal_aid,
                                     "substitution": expr_text}]
@@ -1192,7 +1349,9 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         cscope = {"entry": info["fn"].name, "target": callee,
                   "observation": "calls", "quantifier": "per_normal_execution",
                   "coverage": nr_claim.get("coverage"), "guards": [],
-                  "condition_model": "boolean-name-paths-v1"}
+                  "condition_model": CALL_PATH_CONDITION_MODEL,
+                  "bool_variables": list(info.get("bool_params") or []),
+                  "path_cap": MAX_CALL_PATH_VARIANTS}
         cq = _sha_json({"subject": sid, "target": callee, "predicate": "call_count",
                         "count": 1, "domain": "events", "scope": cscope})
         assertions[aid] = _assertion(
@@ -1200,37 +1359,44 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
             {"count": 1, "satisfies": all_one,
              "observed_counts": sorted({p["count"] for p in paths})}, cscope, cq, "calls", "events",
             "per_normal_execution")
-        scan_sig = {"subject": sid, "callee": callee, "paths": [
-            {"conditions": p["conditions"], "event_ids": p["event_ids"],
-             "all_event_ids": p["all_event_ids"], "count": p["count"]} for p in paths],
-            "all_operation_ids": all_ops}
+        scan_sig = {"subject": sid, "callee": callee, "paths": [copy.deepcopy(p) for p in paths],
+                    "all_operation_ids": all_ops}
         srid = "root:%s:call_scan:%s:%s" % (sid, callee, _short(scan_sig))
         roots[srid] = {"id": srid, "kind": "call_event_scan", "subject_id": sid,
                        "target_id": callee, "operation_ids": all_ops,
                        "event_ids": sorted(event_set), "target_event_ids": target_events,
-                       "paths": scan_sig["paths"], "observed_counts": sorted({p["count"] for p in paths}),
-                       "target_closure": "closed",
-                       "producer": {"kind": "normal_path_call_scan", "rule": "call.path_scan_v2"},
+                       "paths": [copy.deepcopy(p) for p in paths],
+                       "observed_counts": sorted({p["count"] for p in paths}),
+                       "target_closure": "source_replayed",
+                       "bool_variables": list(info.get("bool_params") or []),
+                       "path_cap": MAX_CALL_PATH_VARIANTS,
+                       "producer": {"kind": "entry_binding_trace_scan", "rule": "call.trace_scan_v3"},
                        "lifecycle": "active",
-                       "trust_boundary": "direct resolved call events over enumerated feasible normal paths; unsupported control flow yields no count claim"}
+                       "trust_boundary": "source/operation concrete replay over bounded entry boolean valuations; unsupported control flow yields no count claim"}
         witness = None
         if not all_one:
             w = analysis.get("witness")
             if w is None:
                 continue
-            witness = {"expected": 1, "observed": w["count"], "conditions": w["conditions"],
-                       "bindings": w["witness"], "event_ids": w["event_ids"]}
+            witness = {"expected": 1, "observed": w["count"],
+                       "bindings": copy.deepcopy(w["bindings"]),
+                       "branch_trace": copy.deepcopy(w["branch_trace"]),
+                       "conditions": list(w["conditions"]),
+                       "event_ids": list(w["event_ids"]), "count": w["count"]}
         cert = _seal_certificate({
-            "type": "event-count-paths-1", "subject": sid, "callee": callee,
-            "expected": 1, "paths": [dict(p) for p in paths], "witness": witness,
+            "type": "event-count-paths-2", "subject": sid, "callee": callee,
+            "expected": 1, "paths": [copy.deepcopy(p) for p in paths], "witness": witness,
             "all_paths_one": all_one, "all_operation_ids": all_ops,
-            "condition_model": "boolean-name-paths-v1",
+            "condition_model": CALL_PATH_CONDITION_MODEL,
+            "bool_variables": list(info.get("bool_params") or []),
+            "path_cap": MAX_CALL_PATH_VARIANTS,
+            "unvisited_operations": list(analysis.get("unvisited_operations") or []),
         })
         gid = "g:%s:call_count:%s:%s" % (sid, callee, "positive" if all_one else "counter")
         _add_group(groups, assertions, roots, gid, "call.count_exact", aid,
                    "+" if all_one else "-", "scope:%s:calls:%s" % (sid, callee),
                    [info["source_root"], info["exit_root"], srid], [], cert, target_events,
-                   ["set:rule:call.count_exact:v2", "set:%s:calls:%s:events" % (sid, callee)])
+                   ["set:rule:call.count_exact:v3", "set:%s:calls:%s:events" % (sid, callee)])
 
     # Settlement kernel: all roots available except explicit revocations.
     all_root_ids = sorted(roots)
@@ -1332,7 +1498,8 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         "projection_base": {"claims": {}, "entity_tags": {},
                             "structure": copy.deepcopy(snapshot.get("structure")),
                             "equif_relations": [copy.deepcopy(r) for r in (snapshot.get("relations") or [])
-                                                if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]},
+                                                if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"],
+                            "call_target_specs": _normalize_call_target_specs(snapshot)},
         "claim_assertion": claim_assertion,
         "normal_assertions": normal_assertion, "factor_assertions": factor_assertion,
     }
@@ -1554,6 +1721,16 @@ def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (
         "revoked_roots": list((graph.get("settlement") or {}).get("revoked_roots") or []),
         "consumers": "claims/tags/families/relations projected after settlement",
     }
+    binding = out.get("proof_binding") if isinstance(out.get("proof_binding"), dict) else {}
+    if binding:
+        binding.update({
+            "schema": BINDING_SCHEMA, "analysis_version": ANALYSIS_VERSION,
+            "rules_version": RULES_VERSION, "snapshot_id": out.get("id"),
+            "input_digest": out.get("source_hash") or "",
+            "proof_graph_digest": graph["digest"],
+            "material_digest": proof_material_digest(out),
+        })
+        out["proof_binding"] = binding
     return out
 
 
@@ -1724,6 +1901,17 @@ def _validate_extra_group(graph: Dict[str, Any], snapshot: Dict[str, Any],
                     and isinstance(eq2, dict) and eq2.get("status") == "equal"
                     and isinstance(pc, dict) and pc.get("status") == "equal"):
                 raise ValueError("scale certificate does not replay to the requested factor")
+            ent0 = next((e for e in snapshot.get("entities") or []
+                         if isinstance(e, dict) and e.get("id") == subject_id), None)
+            decl_names = [str(p.get("name")) for p in ((ent0 or {}).get("params") or [])
+                          if isinstance(p, dict) and p.get("name")]
+            expected_slot = decl_names.index(param) if param in decl_names else -1
+            if predicate.get("input_slot") != expected_slot:
+                raise ValueError("scale predicate input_slot does not match declaration order: %s != %s"
+                                 % (predicate.get("input_slot"), expected_slot))
+            if cert.get("input_slot") not in (None, expected_slot) \
+                    or cert.get("param_name") not in (None, param):
+                raise ValueError("scale certificate slot/parameter binding mismatch")
             own_normal = str((graph.get("normal_assertions") or {}).get(subject_id) or "")
             if rid == "return.direct_poly":
                 if premise_ids != [own_normal] or not own_normal:
@@ -1740,51 +1928,10 @@ def _validate_extra_group(graph: Dict[str, Any], snapshot: Dict[str, Any],
         callee = str(predicate.get("callee_id") or "")
         if not callee or predicate.get("count") != 1:
             raise ValueError("call count assertion has invalid target/count")
-        paths = cert.get("paths")
-        ops = {str(o.get("id")): o for o in (snapshot.get("operations") or []) if isinstance(o, dict)}
-        functions = {e.get("id") for e in snapshot.get("entities") or [] if e.get("kind") == "function"}
-        if not isinstance(paths, list) or not paths:
-            raise ValueError("call count certificate needs feasible normal paths")
-        recomputed_counts = []
-        for path in paths:
-            if not isinstance(path, dict):
-                raise ValueError("malformed path record")
-            conds = path.get("conditions")
-            if not isinstance(conds, list) or _condition_consistent([str(x) for x in conds]) is None:
-                raise ValueError("infeasible or malformed path condition")
-            evs = path.get("event_ids")
-            if not isinstance(evs, list):
-                raise ValueError("path missing event list")
-            recomputed = []
-            for eid in evs:
-                op = ops.get(str(eid))
-                if op is None or str(op.get("entity_id") or "") != subject_id:
-                    raise ValueError("count path event not owned by subject")
-                if str(op.get("target_closure") or "closed") != "closed":
-                    raise ValueError("count path target closure open")
-                target_id = _op_target(op, functions)
-                if target_id is None:
-                    raise ValueError("count path event has unresolved target")
-                if target_id == callee:
-                    recomputed.append(str(eid))
-            if len(recomputed) != len(evs) or path.get("count") != len(recomputed) or len(set(evs)) != len(evs):
-                raise ValueError("path event count does not replay")
-            recomputed_counts.append(len(recomputed))
-        all_one = all(c == 1 for c in recomputed_counts)
-        if (direction == "+") != all_one:
-            raise ValueError("call count direction disagrees with replayed paths")
-        if cert.get("all_paths_one") is not all_one:
-            raise ValueError("call count all_paths_one flag mismatch")
-        if direction == "-":
-            witness = cert.get("witness")
-            if not isinstance(witness, dict) or witness.get("observed") == 1 or witness.get("expected") != 1:
-                raise ValueError("refuting call count needs a concrete non-one witness")
-            if witness.get("observed") not in recomputed_counts:
-                raise ValueError("call count witness does not match a path")
-            if _condition_consistent([str(x) for x in (witness.get("conditions") or [])]) is None:
-                raise ValueError("call count witness condition infeasible")
-        elif cert.get("witness") is not None:
-            raise ValueError("positive call count must not carry counterexample witness")
+        count_errors = _count_certificate_errors(snapshot, gid, subject_id, callee,
+                                                 cert, direction)
+        if count_errors:
+            raise ValueError("call count certificate invalid: " + "; ".join(count_errors[:4]))
     # Digest, when serialized, must bind the exact content; recomputation above
     # remains authoritative regardless.
     digest = cert.get("digest")
@@ -1937,7 +2084,8 @@ def settle_snapshot_proof(snapshot: Dict[str, Any], *, revoked_roots: Optional[I
     binding.update({"schema": BINDING_SCHEMA, "analysis_version": ANALYSIS_VERSION,
                     "rules_version": RULES_VERSION, "snapshot_id": out.get("id"),
                     "input_digest": out.get("source_hash") or "",
-                    "proof_graph_digest": graph["digest"]})
+                    "proof_graph_digest": graph["digest"],
+                    "material_digest": proof_material_digest(out)})
     out["proof_binding"] = binding
     out["proof_summary"] = {
         "schema": "proof-summary-1", "graph_digest": graph["digest"],
@@ -1967,7 +2115,8 @@ def _refresh_graph_identity(snapshot: Dict[str, Any], new_id: str, new_seq: int,
     binding.update({"schema": BINDING_SCHEMA, "analysis_version": ANALYSIS_VERSION,
                     "rules_version": RULES_VERSION, "snapshot_id": new_id,
                     "input_digest": snapshot.get("source_hash") or "",
-                    "proof_graph_digest": graph.get("digest")})
+                    "proof_graph_digest": graph.get("digest"),
+                    "material_digest": proof_material_digest(snapshot)})
     snapshot["proof_binding"] = binding
     prep = snapshot.get("preprocess")
     if isinstance(prep, dict):
@@ -2155,6 +2304,137 @@ def _root_role_errors(graph: Dict[str, Any], g: Dict[str, Any], pred: Dict[str, 
     return errors
 
 
+def _replay_context_from_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Build the minimal source+operation context for independent replay."""
+    functions = {e["id"]: e for e in snapshot.get("entities") or []
+                 if isinstance(e, dict) and e.get("kind") == "function" and e.get("id")}
+    files = {str(f.get("path")): f for f in snapshot.get("files") or [] if isinstance(f, dict)}
+    ops = [o for o in snapshot.get("operations") or [] if isinstance(o, dict)]
+    ops_by_id = {str(o.get("id")): o for o in ops if o.get("id")}
+    calls_from: Dict[str, List[Dict[str, Any]]] = {}
+    ops_by_loc: Dict[Tuple[str, int, int], List[Dict[str, Any]]] = {}
+    ops_by_line: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+    for o in ops:
+        if o.get("kind") != "call" or o.get("entity_id") not in functions:
+            continue
+        owner = str(o["entity_id"])
+        calls_from.setdefault(owner, []).append(o)
+        span = o.get("span") if isinstance(o.get("span"), dict) else {}
+        line = int(span.get("start_line") or o.get("line") or 0)
+        col = int(span.get("start_col") or o.get("col") or 0)
+        if line and col:
+            ops_by_loc.setdefault((owner, line, col), []).append(o)
+        if line:
+            ops_by_line.setdefault((owner, line), []).append(o)
+    source_info: Dict[str, Dict[str, Any]] = {}
+    for sid, ent in functions.items():
+        f = files.get(str(ent.get("path") or ""))
+        source = str(f.get("content") or "") if isinstance(f, dict) else ""
+        if not source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except Exception:
+            continue
+        fn = None
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and node.name == str(ent.get("name") or ""):
+                fn = node; break
+        if fn is None:
+            continue
+        params = [p for p in (ent.get("params") or []) if isinstance(p, dict) and p.get("name")]
+        param_names = _param_names(fn)
+        numeric = [str(p["name"]) for p in params if str(p.get("kind") or "") == "num"
+                   and p["name"] in param_names]
+        bools = [str(p["name"]) for p in params if str(p.get("kind") or "") == "bool"
+                 and p["name"] in param_names]
+        if not numeric:
+            numeric = [p for p in param_names if p not in set(bools)]
+        source_info[sid] = {"fn": fn, "param_names": param_names,
+                            "numeric_params": numeric, "bool_params": bools}
+    return {"functions": functions, "source_info": source_info, "calls_from": calls_from,
+            "ops_by_id": ops_by_id, "ops_by_loc": ops_by_loc, "ops_by_line": ops_by_line}
+
+
+def _count_certificate_errors(snapshot: Dict[str, Any], gid: str, subject: str, callee: str,
+                              cert: Dict[str, Any], direction: str,
+                              ctx: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Independently replay a call-count certificate from source + operations.
+
+    The certificate's paths are never trusted as evidence of their own path
+    conditions: each entry `bindings` is fed to `replay_call_trace`, which
+    executes the original source/operation graph and yields the event order,
+    counts and branch trace.  Complete entry-valuation coverage is required;
+    a refutation witness must land on a feasible non-one replay, not merely be
+    present in a list of counts.
+    """
+    import itertools
+    errors: List[str] = []
+    ctx = ctx or _replay_context_from_snapshot(snapshot)
+    if cert.get("condition_model") != CALL_PATH_CONDITION_MODEL:
+        errors.append("count_condition_model_mismatch:%s" % gid)
+    info = ctx["source_info"].get(subject)
+    if info is None:
+        return errors + ["count_subject_source_missing:%s" % gid]
+    bool_params = list(info.get("bool_params") or [])
+    if len(bool_params) > MAX_CALL_PATH_BOOL_VARS:
+        return errors + ["count_bool_variable_cap:%s" % gid]
+    if cert.get("path_cap") != MAX_CALL_PATH_VARIANTS:
+        errors.append("count_path_cap_mismatch:%s" % gid)
+    if list(cert.get("bool_variables") or []) != bool_params:
+        errors.append("count_bool_variable_list_mismatch:%s" % gid)
+    expected_paths: List[Dict[str, Any]] = []
+    try:
+        for vals in itertools.product((False, True), repeat=len(bool_params)):
+            bindings = dict(zip(bool_params, vals))
+            expected_paths.append(replay_call_trace(subject, callee, bindings, ctx))
+    except _UnsupportedSource as exc:
+        return errors + ["count_source_replay_unsupported:%s:%s" % (gid, exc.reason)]
+    stored_paths = cert.get("paths")
+    if not isinstance(stored_paths, list) or len(stored_paths) != len(expected_paths):
+        errors.append("count_path_coverage_mismatch:%s:expected=%d" % (gid, len(expected_paths)))
+    else:
+        for idx, (got, want) in enumerate(zip(stored_paths, expected_paths)):
+            if got != want:
+                errors.append("count_path_replay_mismatch:%s:path=%d" % (gid, idx))
+    all_one = bool(expected_paths) and all(p["count"] == 1 for p in expected_paths)
+    if cert.get("all_paths_one") is not all_one:
+        errors.append("count_direction_or_flag_mismatch:%s" % gid)
+    if (direction == "+") != all_one:
+        errors.append("count_direction_mismatch:%s" % gid)
+    all_ops = sorted({str(o.get("id")) for o in ctx["calls_from"].get(subject, [])})
+    if sorted(str(x) for x in (cert.get("all_operation_ids") or [])) != all_ops:
+        errors.append("count_all_operations_mismatch:%s" % gid)
+    visited = sorted({e for p in expected_paths for e in p["all_event_ids"]})
+    unvisited = sorted(set(all_ops) - set(visited))
+    if sorted(str(x) for x in (cert.get("unvisited_operations") or [])) != unvisited:
+        errors.append("count_unvisited_operations_mismatch:%s" % gid)
+    witness = cert.get("witness")
+    if all_one:
+        if witness is not None:
+            errors.append("positive_count_has_witness:%s" % gid)
+    else:
+        if not isinstance(witness, dict) or witness.get("expected") != 1:
+            errors.append("count_refutation_witness_invalid:%s" % gid)
+        else:
+            wbind = witness.get("bindings")
+            try:
+                if not isinstance(wbind, dict) or set(wbind) != set(bool_params) \
+                        or any(type(v) is not bool for v in wbind.values()):
+                    raise _UnsupportedSource("witness_bindings_shape")
+                replayed = replay_call_trace(subject, callee, wbind, ctx)
+            except _UnsupportedSource:
+                replayed = None
+            if replayed is None or replayed["count"] == 1 \
+                    or witness.get("observed") != replayed["count"] \
+                    or witness.get("event_ids") != replayed["event_ids"] \
+                    or witness.get("conditions") != replayed["conditions"] \
+                    or witness.get("branch_trace") != replayed["branch_trace"]:
+                errors.append("count_refutation_witness_invalid:%s" % gid)
+    return errors
+
+
 def _certificate_errors(graph: Dict[str, Any], snapshot: Dict[str, Any]) -> List[str]:
     errors: List[str] = []
     assertions = graph.get("assertions") or {}
@@ -2162,6 +2442,7 @@ def _certificate_errors(graph: Dict[str, Any], snapshot: Dict[str, Any]) -> List
     ops = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
     functions = {str(e.get("id")) for e in snapshot.get("entities") or []
                  if isinstance(e, dict) and e.get("kind") == "function"}
+    replay_ctx: Optional[Dict[str, Any]] = None
     for gid, g in sorted(groups.items()):
         target = str(g.get("target") or "")
         a = assertions.get(target)
@@ -2249,60 +2530,44 @@ def _certificate_errors(graph: Dict[str, Any], snapshot: Dict[str, Any]) -> List
                     errors.append("scale_premise_binding_mismatch:%s" % gid)
                 if cert.get("domain") not in (None, a.get("domain")):
                     errors.append("scale_domain_binding_mismatch:%s" % gid)
+                ent0 = next((e for e in snapshot.get("entities") or []
+                             if isinstance(e, dict) and e.get("id") == a.get("subject_id")), None)
+                decl_names = [str(p.get("name")) for p in ((ent0 or {}).get("params") or [])
+                              if isinstance(p, dict) and p.get("name")]
+                expected_slot = decl_names.index(param) if param in decl_names else -1
+                if pred.get("input_slot") != expected_slot:
+                    errors.append("scale_declared_slot_mismatch:%s:%s!=%s" % (
+                        gid, pred.get("input_slot"), expected_slot))
+                if (a.get("answer") or {}).get("input_slot") != expected_slot:
+                    errors.append("scale_answer_slot_mismatch:%s" % gid)
+                if cert.get("input_slot") not in (None, expected_slot) \
+                        or cert.get("param_name") not in (None, param):
+                    errors.append("scale_certificate_slot_mismatch:%s" % gid)
+                if ((a.get("proposition") or {}).get("scope") or {}).get("input_slot") \
+                        not in (None, expected_slot):
+                    errors.append("scale_scope_slot_mismatch:%s" % gid)
         elif rid == "call.count_exact":
             callee = str(pred.get("callee_id") or "")
-            paths = cert.get("paths")
-            if pred.get("count") != 1 or not callee or not isinstance(paths, list) or not paths:
-                errors.append("count_certificate_fields_missing:%s" % gid); continue
-            counts = []
-            for path in paths:
-                if not isinstance(path, dict):
-                    errors.append("count_path_malformed:%s" % gid); continue
-                cond_ok = _condition_consistent([str(x) for x in (path.get("conditions") or [])])
-                all_ev = path.get("all_event_ids"); tgt_ev = path.get("event_ids")
-                if cond_ok is None or not isinstance(all_ev, list) or not isinstance(tgt_ev, list):
-                    errors.append("count_path_condition_or_events_invalid:%s" % gid); continue
-                recomputed_target = []
-                for eid in all_ev:
-                    op = ops.get(str(eid))
-                    if op is None or str(op.get("entity_id") or "") != str(a.get("subject_id") or ""):
-                        errors.append("count_operation_not_owned:%s:%s" % (gid, eid)); break
-                    if str(op.get("target_closure") or "closed") != "closed":
-                        errors.append("count_operation_open:%s:%s" % (gid, eid)); break
-                    tid = _op_target(op, functions)
-                    if tid is None:
-                        errors.append("count_operation_unresolved:%s:%s" % (gid, eid)); break
-                    if tid == callee:
-                        recomputed_target.append(str(eid))
-                else:
-                    if [str(x) for x in tgt_ev] != recomputed_target or path.get("count") != len(recomputed_target) \
-                            or len(set(all_ev)) != len(all_ev):
-                        errors.append("count_path_replay_failed:%s" % gid)
-                    counts.append(len(recomputed_target))
-            all_one = bool(counts) and all(c == 1 for c in counts)
-            if (g.get("direction") == "+") != all_one or cert.get("all_paths_one") is not all_one:
-                errors.append("count_direction_or_flag_mismatch:%s" % gid)
-            if not all_one:
-                w = cert.get("witness")
-                if not isinstance(w, dict) or w.get("expected") != 1 or w.get("observed") == 1 \
-                        or w.get("observed") not in counts \
-                        or _condition_consistent([str(x) for x in (w.get("conditions") or [])]) is None:
-                    errors.append("count_refutation_witness_invalid:%s" % gid)
-            elif cert.get("witness") is not None:
-                errors.append("positive_count_has_witness:%s" % gid)
+            if pred.get("count") != 1 or not callee:
+                errors.append("count_certificate_fields_missing:%s" % gid)
+                continue
+            if replay_ctx is None:
+                replay_ctx = _replay_context_from_snapshot(snapshot)
+            count_errors = _count_certificate_errors(snapshot, gid, str(a.get("subject_id") or ""),
+                                                     callee, cert, str(g.get("direction") or ""),
+                                                     ctx=replay_ctx)
+            errors.extend(count_errors)
             scan = next((r for r in (graph.get("roots") or {}).values()
                          if isinstance(r, dict) and r.get("id") in (g.get("root_ids") or [])
                          and r.get("kind") == "call_event_scan"), None)
-            if scan:
-                root_counts = sorted({int(p.get("count", -1)) for p in scan.get("paths") or []
-                                      if isinstance(p, dict)})
-                if root_counts != sorted(set(counts)):
-                    errors.append("count_root_counts_mismatch:%s" % gid)
-                if sorted(scan.get("target_event_ids") or []) != sorted({str(e) for p in paths
-                                                                         for e in (p.get("event_ids") or [])}):
-                    errors.append("count_root_events_mismatch:%s" % gid)
+            if scan is None:
+                errors.append("count_scan_root_missing:%s" % gid)
+            elif scan.get("paths") != cert.get("paths") \
+                    or scan.get("bool_variables") != cert.get("bool_variables") \
+                    or scan.get("path_cap") != cert.get("path_cap"):
+                errors.append("count_root_paths_mismatch:%s" % gid)
             ans = a.get("answer") or {}
-            if ans.get("satisfies") is not all_one:
+            if ans.get("satisfies") is not bool(cert.get("all_paths_one")):
                 errors.append("count_answer_satisfies_mismatch:%s" % gid)
     return errors
 
@@ -2376,6 +2641,11 @@ def _reconstruct_projection_base(snapshot: Dict[str, Any], graph: Dict[str, Any]
         else:
             relations_out.append(r)
     base["relations"] = relations_out
+    specs = pbase.get("call_target_specs")
+    if isinstance(specs, dict):
+        base["proof_call_targets"] = copy.deepcopy(specs)
+    elif specs is not None:
+        errors.append("projection_base_call_target_specs_malformed")
     return base, errors
 
 
@@ -2465,6 +2735,8 @@ def _proof_snapshot_validation_uncached(snapshot: Any, *, deep: bool = True) -> 
             errors.append("proof_binding_fields_mismatch")
         if str(binding.get("proof_graph_digest") or "") != proof_graph_digest(graph):
             errors.append("proof_binding_digest_mismatch")
+        if str(binding.get("material_digest") or "") != proof_material_digest(snapshot):
+            errors.append("material_digest_mismatch")
     if graph.get("digest") != proof_graph_digest(graph):
         errors.append("graph_self_digest_mismatch")
     run = graph.get("run") if isinstance(graph.get("run"), dict) else {}
@@ -2648,31 +2920,15 @@ _QUICK_VALIDATION_ORDER: List[str] = []
 def _quick_validation_fingerprint(snapshot: Any) -> str:
     if not isinstance(snapshot, dict):
         return "not-object"
+    graph = snapshot.get("proof_graph")
     payload = {
         "analysis_version": snapshot.get("analysis_version"),
         "id": snapshot.get("id"),
         "source_hash": snapshot.get("source_hash"),
-        "graph_digest": (snapshot.get("proof_graph") or {}).get("digest")
-                        if isinstance(snapshot.get("proof_graph"), dict) else None,
+        "graph_actual_digest": proof_graph_digest(graph) if isinstance(graph, dict) else None,
         "binding": snapshot.get("proof_binding") if isinstance(snapshot.get("proof_binding"), dict) else None,
         "markers": snapshot.get("proof_validation_errors"),
-        "claims": [{k: c.get(k) for k in ("id", "subject", "predicate", "value", "strength", "coverage",
-                                          "lifecycle", "proof_eligible", "proof_assertion_id",
-                                          "proof_decision", "proof_factor_assertion_id", "proof_gap",
-                                          "legacy_original_strength")}
-                   for c in snapshot.get("claims") or [] if isinstance(c, dict)],
-        "entities": [{k: e.get(k) for k in ("id", "kind", "behavior_tags", "proof_eligible",
-                                            "proof_normal_return_assertion", "proof_factor_assertion",
-                                            "proof_factor")}
-                     for e in snapshot.get("entities") or [] if isinstance(e, dict)],
-        "families": [{k: f.get(k) for k in ("id", "confidence", "proof_eligible", "proof_gap",
-                                            "shared_summary", "legacy_original_confidence")}
-                     for f in ((snapshot.get("structure") or {}).get("families") or [])
-                     if isinstance(f, dict)],
-        "equif": [{k: r.get(k) for k in ("id", "source", "target", "certainty", "proof_eligible",
-                                         "proof_gap", "legacy_original_certainty")}
-                  for r in snapshot.get("relations") or []
-                  if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"],
+        "material_digest": proof_material_digest(snapshot),
     }
     return _sha_json(payload)
 

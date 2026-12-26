@@ -612,6 +612,7 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     # rule/analysis versions.  Legacy projections require both this binding
     # and the top-level version; relabelling only the top-level field fails.
     from . import ANALYSIS_VERSION, RULES_VERSION
+    from .proof_finalize import proof_material_digest
     snapshot["proof_binding"] = {
         "schema": "proof-binding-1",
         "analysis_version": ANALYSIS_VERSION,
@@ -619,6 +620,7 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
         "snapshot_id": snapshot.get("id"),
         "input_digest": snapshot.get("source_hash") or "",
         "proof_graph_digest": (snapshot.get("proof_graph") or {}).get("digest") or "",
+        "material_digest": proof_material_digest(snapshot),
     }
     errs = validate_preprocess(snapshot)
     if errs:

@@ -16,7 +16,7 @@ from codeatlas import ANALYSIS_VERSION
 from codeatlas.pipeline import build_snapshot, canonical_snapshot
 from codeatlas.proof_dependency import observe_dependency_rows, settle_dependency_graph
 from codeatlas.proof_finalize import (add_proof_group, proof_view, revoke_snapshot_proof,
-                                      verify_reverse_indexes)
+                                      verify_reverse_indexes, proof_snapshot_validation_errors)
 from codeatlas.proof_policy import legacy_state
 from codeatlas.query_api import execute_query
 from codeatlas.search import search_snapshot
@@ -53,7 +53,7 @@ def _inject_synthetic_conflict_fixture(snapshot, target, root, gid="g:test:count
     assertions = graph["assertions"]
     groups = graph["groups"]
     groups[gid] = {
-        "id": gid, "rule": {"id": "return.direct_poly", "version": 2}, "target": target,
+        "id": gid, "rule": {"id": "return.direct_poly", "version": 3}, "target": target,
         "direction": "-", "scope_id": "scope:test:conflict", "roots": [{"role": "root", "id": root}],
         "root_ids": [root], "premises": [], "premise_ids": [], "events": [], "event_ids": [],
         "certificate": {"type": "poly-counterexample-1", "payload": {"fault_injection": True}},
@@ -494,10 +494,14 @@ class RealProofChainTests(unittest.TestCase):
                            and a["predicate"].get("callee_id") == "fn:calc.py:scale"]
                     expected = "proved" if (n + i, n + j) == (1, 1) else "refuted"
                     self.assertEqual(got, [expected], (n, i, j))
+                    # Deep validation is the save/activate gate: conditional
+                    # calls must survive it under the versioned trace rule.
+                    self.assertEqual(proof_snapshot_validation_errors(snap, deep=True), [], (n, i, j))
         # N unrelated caller/callee pairs produce only N count claims, not N^2.
         for count in (4, 8, 16):
             src = "\n".join("def callee%d(x: int) -> int:\n    return x*2\n"
-                            "def user%d(x: int) -> int:\n    return callee%d(x)\n" % (k, k, k)
+                            "def user%d(x: int) -> int:\n    return callee%d(x)\n"
+                            "def plain%d(x: int) -> int:\n    return x+1\n" % (k, k, k, k)
                             for k in range(count))
             (self.root / "calc.py").write_text(src, encoding="utf-8")
             snap = build_snapshot(self.root, snapshot_id="N%d" % count, seq=1)
@@ -537,7 +541,7 @@ class RealProofChainTests(unittest.TestCase):
                                   "premise_normal_assertion": normal,
                                   "poly_certificate": _poly_equal("2 * x", "2 * x", "int")})
         extra = {"id": "g:extra:valid-support", "target": aid, "direction": "+",
-                 "rule_id": "return.direct_poly", "rule_version": 2, "scope_id": "scope:extra:valid",
+                 "rule_id": "return.direct_poly", "rule_version": 3, "scope_id": "scope:extra:valid",
                  "root_ids": roots, "premise_ids": [normal], "certificate": cert}
         appended = add_proof_group(k0, extra, new_snapshot_id="K0-extra", new_seq=50)
         self.assertEqual(appended["proof_graph"]["settlement"]["decisions"][aid], "proved")
@@ -584,6 +588,133 @@ class RealProofChainTests(unittest.TestCase):
                             search_snapshot(reopened, "哪些函数返回输入的两倍")["results"]))
         with self.assertRaises(ValueError):
             Store(self.db, self.root).activate_snapshot("D2")
+
+    def _read_counts(self, snapshot, target="scale"):
+        out = execute_query(snapshot, {"v": "ca-query-1", "snapshot": snapshot["id"], "op": "inspect",
+                                       "args": {"ids": ["fn:calc.py:outer"], "parts": ["support"]}})
+        deps = out.get("proof_dependency") or {}
+        return [a["decision"] for a in deps.get("assertions", [])
+                if a["subject_id"] == "fn:calc.py:outer"
+                and a["predicate"]["kind"] == "call_count"
+                and a["predicate"]["callee_id"] == "fn:calc.py:" + target]
+
+    def test_assigned_conditions_ternaries_aliases_and_save_reopen(self):
+        cases = [
+            ("if_else", ["if flag:", "    scale(x)", "else:", "    scale(x)"], "proved"),
+            ("fixed", ["flag = True", "if flag:", "    scale(x)"], "proved"),
+            ("local", ["active = True", "if active:", "    scale(x)"], "proved"),
+            ("flip", ["if flag:", "    scale(x)", "flag = not flag", "if flag:", "    scale(x)"], "proved"),
+            ("flip_back", ["if flag:", "    scale(x)", "flag = not flag", "if not flag:", "    scale(x)"], "refuted"),
+            ("alias", ["if flag:", "    scale(x)", "other = not flag", "if other:", "    scale(x)"], "proved"),
+            ("ternary", ["return scale(x) if flag else x+x"], "refuted"),
+            ("ternary_both", ["return scale(x) if flag else scale(x)"], "proved"),
+            ("nested", ["return scale(scale(x))"], "refuted"),
+            ("direct", ["scale(x)"], "proved"),
+        ]
+        head = "def scale(x: int) -> int:\n    return 2*x\n\ndef outer(x: int, flag: bool) -> int:\n"
+        for idx, (tag, lines, expected) in enumerate(cases):
+            src = head + "\n".join("    " + line for line in lines) + "\n    return 2*x\n"
+            (self.root / "calc.py").write_text(src, encoding="utf-8")
+            snap = build_snapshot(self.root, snapshot_id="A-%d" % idx, seq=idx + 1)
+            self.assertEqual(self._read_counts(snap), [expected], tag)
+            st = Store(self.db, self.root)
+            st.save_snapshot(snap)
+            reopened = Store(self.db, self.root).get_snapshot_raw(snap["id"])
+            self.assertFalse(legacy_state(reopened)["applies"], tag)
+            self.assertEqual(self._read_counts(reopened), [expected], tag)
+            self.assertEqual(proof_snapshot_validation_errors(reopened, deep=True), [], tag)
+
+    def test_declared_parameter_slots_and_explicit_target_registration(self):
+        # L: numeric parameter at declaration slot 0/1/2 -> same predicate slot.
+        for slot in (0, 1, 2):
+            params = ["a%d: bool" % k for k in range(slot)] + ["x: int"] + \
+                     ["b%d: bool" % k for k in range(2 - slot)]
+            src = "def outer(%s) -> int:\n    return x+x\n" % ", ".join(params)
+            (self.root / "calc.py").write_text(src, encoding="utf-8")
+            snap = build_snapshot(self.root, snapshot_id="L%d" % slot, seq=slot + 1)
+            fa = next(a for a in snap["proof_graph"]["assertions"].values()
+                      if a["subject_id"] == "fn:calc.py:outer"
+                      and a["predicate"]["kind"] == "return_scale")
+            self.assertEqual(fa["decision"], "proved")
+            self.assertEqual(fa["predicate"]["input_slot"], slot)
+            self.assertEqual(fa["answer"]["input_slot"], slot)
+            self.assertEqual(proof_snapshot_validation_errors(snap, deep=True), [])
+            out = execute_query(snap, {"v": "ca-query-1", "snapshot": snap["id"], "op": "inspect",
+                                       "args": {"ids": ["fn:calc.py:outer"], "parts": ["support"]}})
+            slots = [a["predicate"]["input_slot"] for a in out["proof_dependency"]["assertions"]
+                     if a["subject_id"] == "fn:calc.py:outer"
+                     and a["predicate"]["kind"] == "return_scale" and a["decision"] == "proved"]
+            self.assertEqual(slots, [slot])
+        # T: explicit registrations are additive, persisted in projection base,
+        # and survive deep rebuild/save/reopen as zero-call refutations.
+        src = ("def scale(x: int) -> int:\n    return 2*x\n\n"
+               "def spare(x: int) -> int:\n    return 2*x\n\n"
+               "def outer(x: int) -> int:\n    return x+x\n")
+        (self.root / "calc.py").write_text(src, encoding="utf-8")
+        from codeatlas.proof_finalize import finalize_proof
+        seed = build_snapshot(self.root, snapshot_id="Tseed", seq=20)
+        for field, values in (("proof_call_targets", {"fn:calc.py:outer": ["fn:calc.py:scale"]}),
+                              ("previous_call_count_targets", {"fn:calc.py:outer": ["fn:calc.py:spare"]})):
+            s = copy.deepcopy(seed)
+            s[field] = values
+            t = finalize_proof(s)
+            self.assertEqual(proof_snapshot_validation_errors(t, deep=True), [], field)
+            with tempfile.TemporaryDirectory(prefix="r1-target-") as td:
+                db2 = Path(td) / "db.sqlite3"
+                Store(db2, self.root).save_snapshot(t)
+                reopened = Store(db2, self.root).get_snapshot_raw(t["id"])
+            target = "scale" if field == "proof_call_targets" else "spare"
+            other = "spare" if target == "scale" else "scale"
+            self.assertEqual(self._read_counts(reopened, target), ["refuted"], field)
+            self.assertEqual(self._read_counts(reopened, other), [], field)
+
+    def test_material_mutations_detected_and_legacy_consumers_quarantined(self):
+        import sqlite3
+        from codeatlas.proof_finalize import proof_graph_digest
+        src = ("def scale(x: int) -> int:\n    return 2*x\n\n"
+               "def outer(x: int) -> int:\n    return scale(x)\n")
+        (self.root / "calc.py").write_text(src, encoding="utf-8")
+        old = build_snapshot(self.root, snapshot_id="D1", seq=1)
+        Store(self.db, self.root).save_snapshot(old)
+        clean = build_snapshot(self.root, snapshot_id="D2", seq=2)
+        st = Store(self.db, self.root)
+        st.save_snapshot(clean, set_current=False)
+        clean_raw = Store(self.db, self.root).get_snapshot_raw("D2")
+        self.assertIsNone(legacy_state(clean_raw).get("applies") or None)
+        self.assertEqual(self._read_counts(clean_raw), ["proved"])
+        for mode in ("source", "result", "operation", "root"):
+            mut = copy.deepcopy(clean)
+            if mode == "source":
+                f = next(f for f in mut["files"] if f["path"] == "calc.py")
+                f["content"] = f["content"].replace("return 2*x", "return 3*x")
+            if mode == "result":
+                e = next(e for e in mut["entities"] if e.get("name") == "outer")
+                e["result"] = "(3 * x)"
+            if mode == "operation":
+                op = next(o for o in mut["operations"] if o.get("kind") == "call")
+                op["callee_entity"] = "fn:calc.py:missing"
+            if mode == "root":
+                root = next(r for r in mut["proof_graph"]["roots"]
+                            if mut["proof_graph"]["roots"][r]["subject_id"] == "fn:calc.py:outer"
+                            and mut["proof_graph"]["roots"][r]["kind"] == "source_anchor")
+                del mut["proof_graph"]["roots"][root]
+            # Bypass validation and simulate an externally damaged stored row.
+            with sqlite3.connect(self.db) as conn:
+                conn.execute("UPDATE snapshots SET raw_json=? WHERE id=?", (json.dumps(mut), "D2"))
+            reopened = Store(self.db, self.root).get_snapshot_raw("D2")
+            self.assertTrue(reopened.get("proof_validation_errors"), mode)
+            self.assertTrue(legacy_state(reopened)["applies"], mode)
+            out = execute_query(reopened, {"v": "ca-query-1", "snapshot": "D2", "op": "inspect",
+                                           "args": {"ids": ["fn:calc.py:outer"], "parts": ["support"]}})
+            numeric = [a["decision"] for a in (out.get("proof_dependency") or {}).get("assertions", [])
+                       if a["predicate"]["kind"] in ("normal_return", "return_scale")]
+            self.assertNotIn("proved", numeric, mode)
+            proved = [r["title"] for r in search_snapshot(reopened, "哪些函数返回输入的两倍")["results"]
+                      if r.get("strength") == "proved"]
+            self.assertNotIn("outer", proved, mode)
+            self.assertNotIn("scale", proved, mode)
+            with self.assertRaises(ValueError):
+                Store(self.db, self.root).activate_snapshot("D2")
 
 
 if __name__ == "__main__":

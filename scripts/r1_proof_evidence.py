@@ -37,7 +37,7 @@ def inject_synthetic_conflict_fixture(snapshot, target, root,
     from codeatlas.proof_dependency import settle_dependency_graph
     out = copy.deepcopy(snapshot); graph = out["proof_graph"]
     assertions = graph["assertions"]; groups = graph["groups"]
-    groups[gid] = {"id": gid, "rule": {"id": "return.direct_poly", "version": 2},
+    groups[gid] = {"id": gid, "rule": {"id": "return.direct_poly", "version": 3},
                    "target": target, "direction": "-", "scope_id": "scope:test:conflict",
                    "roots": [{"role": "root", "id": root}], "root_ids": [root],
                    "premises": [], "premise_ids": [], "events": [], "event_ids": [],

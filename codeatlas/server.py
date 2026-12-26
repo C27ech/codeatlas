@@ -982,8 +982,13 @@ class AppState:
         cv.update(base)
         return cv
 
-    def acceptance_view(self, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
-        raw, decorated, effective, _ = self._snapshot_side(snapshot_id)
+    def acceptance_view(self, snapshot_id: Optional[str] = None, *,
+                        side: Optional[Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]],
+                                             List[Dict[str, Any]]]] = None) -> Dict[str, Any]:
+        if side is None:
+            raw, decorated, effective, _ = self._snapshot_side(snapshot_id)
+        else:
+            raw, decorated, effective = side
         if raw is None:
             return {"items": [], "passed": 0, "partial": 0, "failed": 0, "total": 0,
                     "generated_at": now_iso()}
@@ -1003,7 +1008,7 @@ class AppState:
         llm = self.llm_info(raw)
         obs = self.list_observations(raw["id"] if raw else None).get("observations", [])
         activity = self.store.list_activity(40)
-        acc = self.acceptance_view(raw["id"]) if raw else None
+        acc = self.acceptance_view(raw["id"], side=(raw, decorated, effective)) if raw else None
         # Enrich task views with annotation references for the frontend.
         tasks_out = []
         for t in tasks:
