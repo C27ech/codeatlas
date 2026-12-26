@@ -1,0 +1,959 @@
+{
+  "analysis_version": "ca-2026.12.15",
+  "data_rows": 26276,
+  "evaluated_rows": 21903,
+  "groups": {
+    "algebra.int": {
+      "match": 3160
+    },
+    "algebra.u32": {
+      "match": 3160
+    },
+    "guards.compatible": {
+      "match": 729
+    },
+    "machine.x86_64": {
+      "match": 442,
+      "wrong": 48
+    },
+    "machine.arm64": {
+      "match": 435,
+      "wrong": 60,
+      "unresolved": 45
+    },
+    "bytes.model": {
+      "match": 13824
+    }
+  },
+  "deviation_count": 153,
+  "deviations": [
+    {
+      "id": "I-00054",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00055",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00059",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00060",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00064",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00065",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00066",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00067",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00068",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00071",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00072",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00073",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00079",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00080",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00084",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00085",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00089",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00090",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00091",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00092",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00093",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00096",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00097",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00098",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00104",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00105",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00109",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00110",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00114",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00115",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00116",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00117",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00118",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00121",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00122",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00123",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00129",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00130",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00134",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00135",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00139",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00140",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00141",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00142",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00143",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00146",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00147",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00148",
+      "group": "machine.x86_64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00544",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00545",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00549",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00550",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00554",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00555",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00556",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00557",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00558",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00561",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00562",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00563",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00569",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00570",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00574",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00575",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00579",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00580",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00581",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00582",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00583",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00586",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00587",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00588",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00594",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00595",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00599",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00600",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00604",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00605",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00606",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00607",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00608",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00611",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00612",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00613",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00619",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00620",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00624",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00625",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00629",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00630",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00631",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00632",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00633",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00636",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00637",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00638",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00745",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00750",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00756",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00761",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00762",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00763",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00770",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00775",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "0"
+    },
+    {
+      "id": "I-00781",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00786",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00787",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00788",
+      "group": "machine.arm64",
+      "status": "wrong",
+      "actual": "1"
+    },
+    {
+      "id": "I-00944",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00945",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00946",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00950",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00951",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00952",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00956",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00957",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00958",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00962",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00963",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00964",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00968",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00969",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00970",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00974",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00975",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00976",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00980",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00981",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00982",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00986",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00987",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00988",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00992",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00993",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00994",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00998",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-00999",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01000",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01004",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01005",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01006",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01010",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01011",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01012",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01016",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01017",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01018",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01022",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01023",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01024",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01028",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01029",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    },
+    {
+      "id": "I-01030",
+      "group": "machine.arm64",
+      "status": "unresolved",
+      "actual": null
+    }
+  ],
+  "not_checked": [
+    "guards.entailment",
+    "machine.cmp_flags",
+    "aliases",
+    "temporal",
+    "graph",
+    "publication",
+    "HTTP",
+    "UI"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "status": "observed",
+  "input_rows": 576,
+  "observed_rows": 576,
+  "input_sha256": "fc3c65a3619226a3db2c75942fb50f38765ea27667a1eaae6730672e60e41707",
+  "observed_sha256": "6c9c1afa76ae0f96cc6a26912c4fad14bc1ace5589d2da27ec34313d84da658c",
+  "kernel": "codeatlas.proof_dependency.settle_dependency_graph"
+}

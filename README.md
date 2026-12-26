@@ -49,4 +49,4 @@ CodeAtlas 读取项目文件，把函数、字段和使用它们的代码行连�
 
 目前支持部分 Python、C、ARM64 和 x86-64 汇编代码，也能读取约定格式的 JSON 文件。默认会跳过 `tests`、`web` 等目录，复杂的调用也可能漏掉或判断错。**搜不到结果，不能说明没人用。** 修改前请核对源码，改完后运行项目测试。
 
-[更多示例和界面截图](docs/TECHNICAL_REFERENCE.md#界面一览) · [命令和配置](docs/TECHNICAL_REFERENCE.md) · [实现原理](docs/ARCHITECTURE.md) · [测试和已知限制](docs/V062_CA62_00_07_DELIVERY.md) · [MIT 许可](LICENSE)
+[更多示例和界面截图](docs/TECHNICAL_REFERENCE.md#界面一览) · [命令和配置](docs/TECHNICAL_REFERENCE.md) · [实现原理](docs/ARCHITECTURE.md) · [最新 CA62-08/09 交付与已知限制](docs/v062/CA62_09_DELIVERY.md) · [v0.6.2 首批记录](docs/V062_CA62_00_07_DELIVERY.md) · [MIT 许可](LICENSE)

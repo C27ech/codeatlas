@@ -1,0 +1,21 @@
+{
+  "ordered": 729,
+  "asymmetric_ordered": 0,
+  "compatible": {
+    "expected_true": 343,
+    "stats": {
+      "match": 729
+    },
+    "examples": {}
+  },
+  "left_implies_right": {
+    "expected_true": 125,
+    "stats": {
+      "match": 729
+    },
+    "examples": {}
+  },
+  "mode": "external_observation",
+  "local_analysis_version": "ca-2026.12.15",
+  "status": "pass"
+}

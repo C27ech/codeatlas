@@ -225,3 +225,8 @@ python3 -B scripts/export_acceptance.py           # 临时库生成 docs/ACCEPTA
 ## 21. R1 第三轮复审补修与 CA62-08 守卫适配（dedc9e3 → f6df154）
 
 按 `docs/review/r1-dedc9e3`：保留并提交复审者已保存撤销→恢复修复；补齐最后 5 项 R（`R-ternary/R-one/R-local-branch/R-if/R-expression`），新 31 项由原版 21/31、本地修复 26/31 到最终 **31/31**（B 精确 18 程序132/132绑定、cap7 弃答1、观察2；R 10 撤销+恢复全过）。新增 invalidation-only 旧返回依赖（值/选择/覆盖写/丢弃语义）贯穿投影/恢复/反向索引/校验/消费者；schema 升 proof-graph-2/proof-binding-2，旧同名记录隔离不自动重算；独立 `R-unused*`/`R-pure` 保留。CA62-08 守卫适配器 `codeatlas/ca62_guards.py` + `scripts/ca62_guard_adapter.py` 独立判卷 **729/729 相容（真值343）/729/729 蕴含（真值125）/不对称0**，32 项单测；未接线旧搜索，未完成其余 CA62 数学表。干净/local 完整测试 **478/478**，旧48+HTTP3/3、旧50、旧114、576、441、identity49 保持；WebKit 本轮默认检查在最终重建 DOM 等待超时未通过，如实列残余。详见 [R1_DEDC9E3_REPAIR_DELIVERY.md](v062/R1_DEDC9E3_REPAIR_DELIVERY.md)。
+
+
+## 22. CA62-08 本地五文件合并与 CA62-09 交付（fa49187 → 878bfe7）
+
+先独立提交复审者五文件 `c0df37d`（typed guard identity、`!`/`not` 同操作数、搜索 `_conditions_compatible` 接 `analyze_pair`、HTTP 重复 condition 合取、`test_search_guards.py` + `test_api` 回归）；独立 `ca62-08/review.py --check` 退出0（chains4/lib12/http12/typed18），`formulas.py` 4096 对全部 0 偏差，搜索内部相容 729/729、适配器相容/蕴含 729/729；`参考复测.py` 总偏差由历史 441 降到 **153（仅 machine）**。CA62-09：新增类型化条件/假设 IR、受限解析与整数边界蕴含、路径/assert/跨函数实参代入、assertions_enabled、F02 完整条件与覆盖证据、字段/参数/入口 binding 区分与 entry_exit typed 重绑定、多路径一致才发布否则 withhold+proof_gap；`ca62_09_collector.py` 仅读 inputs09，真实构建→保存→重开→结构化求值，oracle09 **520 行 / 1040 判断全 match、missing0**；证据 validator 拒绝作用域错绑、`-d`→`d`、删分支、入口→参数、翻行值、撤前提6类篡改。分析/规则身份升 `ca-2026.12.15`/`rules-v0.4`，旧快照隔离。干净与本地测试 **495/495**；R1 31/31、48+HTTP3/3、50、114、576、identity49 保持。WebKit 原时限本轮超时（返回4 step9），放宽诊断 8/8、48.63s；不宣告原时限通过。未运行 CA62-10/其余表/真实模型，machine 153 等仍余。

@@ -341,3 +341,10 @@ tests/                   自动化与集成测试
 - **旧返回失效依赖**：`analyze_legacy_return_dependencies` 对未迁移但有调用的旧 `normal_return` claim 做赋值版本/分支/三元/短路/选择条件/丢弃表达式的调用结果影响分析，登记 `legacy_dependencies`（`grants_proof:false`，仅撤销资格）。撤销依据根或前提未证 → 旧 claim/标签/族/关系退出确定资格并在 `proof_view`/inspect/`/api/proof`/搜索/HTTP 一致可见；清空撤销后从 `projection_base` 原始 claim 与实体字段恢复；`R-unused`/`R-unused-branch`/`R-pure` 独立事实保留。`_inline_function_return` 只保留真正流入返回值的调用 occurrence，覆盖写不误依赖。桥接未具名/无源码锚点被调保持不透明，不误伤既有 `fixed`/`same_result` 旧结论。
 - **版本与校验**：`proof_graph`/`proof_binding` 升 schema v2；旧 schema 记录按历史风险隔离、不自动重算。反向索引新增旧依赖四张表并重算核对；快速/深校验重算依赖状态、投影一致性与整图重建。保留复审者对已保存撤销→恢复的不可变基线修复与证据脚本真实落盘步骤。
 - **CA62-08 守卫适配**：`codeatlas/ca62_guards.py` + `scripts/ca62_guard_adapter.py` 对有限布尔守卫输出三键结果（`compatible`, `left_implies_right`）；覆盖规范 3 字符模式及文档化扩展（相同名不同绑定、覆盖写序列、无解/空真、未知/不透明、预算），无解/超预算/未知保守处理。独立判卷 729/729 相容（真值343）、729/729 蕴含（真值125）、不对称0；32 项单测。旧 `search._conditions_compatible` 尚未接线，不宣告完整 CA62-08。详见 [R1 第三轮补修与 CA62-08 交付](v062/R1_DEDC9E3_REPAIR_DELIVERY.md)。
+
+
+### 10.12 CA62-08 本地修复合并与 CA62-09 结构化条件（c0df37d → 878bfe7）
+
+- **CA62-08 五文件**：保留复审者的 typed guard identity、`!atom`/`not` 同操作数、搜索改用 `analyze_pair`、HTTP 重复 `condition` 按合取、类型化身份与搜索回归。历史 441/729 只作历史记录；当前内部搜索相容 729/729，独立适配器相容/蕴含均 729/729，参考总偏差 153 仅剩 machine。
+- **CA62-09**：新增 `conditions.py` 有类型条件 IR（binding 区分入口参数槽位与字段读取版本；条件 ID 与显示文本独立；受限假设语法解析与保守整数边界蕴含）及 `condition_audit.py` 审计。`State.assumptions` 随路径复制；入口 `@pre/@assume`、分支/三元/assert guard、跨函数契约实参代入均记为带入口/函数/调用实例/路径/跨度的 typed assumptions；支持 `assertions_enabled` 关闭断言重跑。F02 始终保留完整非增/严格下降条件，仅当无条件入口前提可证覆盖时才在显示条件省略并记录 `covered_by`；字段旧值/同名形参/入口值按 binding 区分，entry_exit 用入口读 binding 重建而无字符串替换。多路径合并保留全部 path_models，条件不一致或部分路径无 F02 时以 `f02_withheld`/proof_gap 弃答。
+- **采集与独立验算**：`scripts/ca62_09_collector.py` 只读无答案 inputs09，每组构建一次→SQLite 保存→重开→按结构化 full condition 与路径前提对具体输入求值，输出三键候选与完整可审计证据；`--validate-evidence` 做内部一致性、逐行重算与源码根复核，拒绝 6 类篡改。oracle09 520 行/1040 判断全部 match；干净/本地测试 495/495。详见 [CA62-09 交付](v062/CA62_09_DELIVERY.md)。

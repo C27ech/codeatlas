@@ -1,0 +1,172 @@
+{
+  "schema": "ca62-08-09-delivery-summary-1",
+  "start_commit": "fa491878cd2d76a5593fbf1f3d54ff16932e5345",
+  "merged_ca62_08_local_fix_commit": "c0df37d4a417badd7e16cd3a615119d2f25fba60",
+  "ca62_09_code_commit": "878bfe72cff6385cf45036298030dd04ef673874",
+  "code_tree_sha": "84108fd4fd941b48c90d2fc74289fc2c45f74f1d",
+  "parent_commit": "c0df37d4a417badd7e16cd3a615119d2f25fba60",
+  "analysis_version": "ca-2026.12.15",
+  "rules_version": "rules-v0.4",
+  "reviewer_five_files": {
+    "codeatlas/ca62_guards.py": "c66e81e4d08e85003a24ab391a114194b2d4816aedf6a9d9652935e7bd88fcd3",
+    "codeatlas/search.py": "d4e37b140b03bc4405e6105740af56160a4bb488030dba98a4d88b5bef4dbde3",
+    "codeatlas/server.py": "e7a47d71af116d3df67cd23f08f0cf4c805c47f1dbc6d6a3ca79e8af6f35e326",
+    "tests/test_api.py": "f21d2a73e2589d2de511898fda0d67e46d0c86d86f2c9cfb9f929ba6110fd4a8",
+    "tests/test_search_guards.py": "68e2c19d5b69df8a73d24a79f0cc4005f6d00672a824fb96ad1672e5c4d4d5f9"
+  },
+  "clean_suite": {
+    "passed": 495,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/ca62_09/clean-suite.log"
+  },
+  "local_suite": {
+    "passed": 495,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "evidence": "docs/v062/ca62_09/local-suite.log"
+  },
+  "ca62_08_review": {
+    "chains": 4,
+    "lib": 12,
+    "http": 12,
+    "typed": 18
+  },
+  "ca62_08_formulas": {
+    "pairs": 4096,
+    "compatible_mismatch": 0,
+    "entails_mismatch": 0,
+    "vacuity_mismatch": 0,
+    "asymmetry": 0,
+    "wrong_pairs": 0,
+    "empty_left": 785
+  },
+  "guard_adapter": {
+    "checker_status": "pass",
+    "compatible": {
+      "match": 729
+    },
+    "left_implies_right": {
+      "match": 729
+    },
+    "asymmetric_ordered": 0,
+    "candidate_sha256": "0258e5ef3a08cdb476eb7ab72f9cd5fc017573b5465bb317554ce02fb02f717b"
+  },
+  "old_reviews": {
+    "r1_31": 31,
+    "r1_48": 48,
+    "r1_48_http": [
+      [
+        "direct",
+        true
+      ],
+      [
+        "fixed",
+        true
+      ],
+      [
+        "if_else",
+        true
+      ]
+    ],
+    "r1_50": 50,
+    "old114": {
+      "review": [],
+      "algebra": [],
+      "validator": []
+    },
+    "proof_graph_576": "match",
+    "identity": 49
+  },
+  "reference": {
+    "deviations": 153,
+    "groups": {
+      "algebra.int": {
+        "match": 3160
+      },
+      "algebra.u32": {
+        "match": 3160
+      },
+      "guards.compatible": {
+        "match": 729
+      },
+      "machine.x86_64": {
+        "match": 442,
+        "wrong": 48
+      },
+      "machine.arm64": {
+        "match": 435,
+        "wrong": 60,
+        "unresolved": 45
+      },
+      "bytes.model": {
+        "match": 13824
+      }
+    },
+    "note": "441 was historical pre-CA62-08 baseline; current internal compatibility 729/729 leaves only machine 153"
+  },
+  "ca62_09": {
+    "oracle_selftest": {
+      "rows": 520,
+      "checks": 1040,
+      "control": true,
+      "mutations_rejected": 5
+    },
+    "oracle_result": {
+      "rows": 520,
+      "observed": 520,
+      "missing": 0,
+      "first_missing": [],
+      "counts": {
+        "match": 1040
+      },
+      "examples": [],
+      "passed": true
+    },
+    "candidate_rows": 520,
+    "candidate_sha256": "10965f0329e5c23f8905555f9f1e7481417f7608e1bcfd777c0fc6e437628be8",
+    "evidence_sha256": "cc44affe6e566fb5f9e1b2ed67cdf48297514756b51cb57509dea39a8ae020df",
+    "evidence_validation": {
+      "status": "pass",
+      "errors": []
+    },
+    "outputs_true": {
+      "non_increasing": 204,
+      "strict_decrease": 96
+    },
+    "outputs_null": 0,
+    "preflight_cases": 13,
+    "condition_tests": 11
+  },
+  "webkit": {
+    "original": {
+      "exit_code": 1,
+      "failure": "RuntimeError: WebKit returned 4. Last step 9 (DOM-empty wait; host timing)",
+      "evidence": "docs/v062/ca62_09/webkit-original.err"
+    },
+    "diagnostic": {
+      "exit_code": 0,
+      "checks": {
+        "expand_both": true,
+        "select_sync": true,
+        "collapse_only_login": true,
+        "reload_collapsed": true,
+        "reload_expanded": true,
+        "rename_keep_keys": true,
+        "remove_login": true,
+        "restore_without_stale_state": true
+      },
+      "all_passed": true,
+      "log": "docs/v062/ca62_09/webkit-diagnostic.log"
+    }
+  },
+  "not_run": [
+    "CA62-10",
+    "full CA62 mathematical tables beyond guards and CA62-09 F02 slice",
+    "machine x86-64/ARM64 remaining 153 reference deviations",
+    "core59/identity remaining 10",
+    "real LLM/external large samples/automatic edits"
+  ]
+}
