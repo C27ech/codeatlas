@@ -1432,7 +1432,12 @@ class SnapshotBuilder:
             all_present = all(isinstance(rf, dict) and isinstance(rf.get("condition_model"), dict)
                               for rf in f02_records)
             def _model_sig(rf: Dict[str, Any]) -> str:
-                lookup = {"schema": "ca62-model-sig-1"}
+                # Equal formulas can refer to different times. A callback on just
+                # one arm invalidates a shared pre-store proof, in either order.
+                lookup = {"schema": "ca62-model-sig-2", "basis": rf.get("comparison_basis"),
+                          "coverage": rf.get("coverage"),
+                          "intervening_unknown": rf.get("intervening_unknown"),
+                          "intervening_write": rf.get("intervening_write")}
                 for pred in ("non_increasing", "strict_decrease"):
                     bundle = (rf.get("condition_model") or {}).get(pred) or {}
                     full = bundle.get("full") or {}
@@ -1899,11 +1904,12 @@ class SnapshotBuilder:
                         "requirements": bundle.get("requirements") or [],
                         "premises_used": bundle.get("premises_used") or [],
                         "path_assumptions": ee_path_assumptions,
-                        "path_models": [{"guards": [],
+                        "path_models": [{"guards": list(pm.get("guards") or []),
                                          "path_assumptions": ee_path_assumptions,
                                          "full": bundle.get("full"),
                                          "displayed": bundle.get("displayed"),
-                                         "premises_used": bundle.get("premises_used") or []}],
+                                         "premises_used": bundle.get("premises_used") or []}
+                                        for pm in path_models],
                         "display_note": "entry_exit rebinds the old field term to the typed entry-read value version; no string replacement.",
                     }
                 ee_strict_struct = _ee_structured(

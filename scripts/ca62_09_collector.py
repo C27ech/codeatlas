@@ -69,6 +69,13 @@ def _group_key(row: Dict[str, Any]) -> Tuple[str, str, str, bool]:
             row["source"], bool(row.get("assertions_enabled", True)))
 
 
+def _source_file(root: Path, path: str) -> Path:
+    relative = Path(path)
+    if relative.is_absolute() or ".." in relative.parts or not relative.name:
+        raise ValueError("a project-relative source path is required")
+    return root / relative
+
+
 def _build_group(key: Tuple[str, str, str, bool]) -> Dict[str, Any]:
     path, entry, source, enabled = key
     digest = _canonical({"path": path, "entry": entry, "source": source,
@@ -76,7 +83,7 @@ def _build_group(key: Tuple[str, str, str, bool]) -> Dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="ca62-09-") as td:
         root = Path(td) / "project"
         root.mkdir()
-        target = root / path
+        target = _source_file(root, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source, encoding="utf-8")
         snap = build_snapshot(root, mode="full", snapshot_id="ca62-09-" + digest[:10], seq=1,
@@ -138,7 +145,8 @@ def _collect_bindings(node: Any, out: Dict[str, Dict[str, Any]]) -> None:
             _collect_bindings(value, out)
 
 
-def _value_for_binding(binding: Dict[str, Any], row: Dict[str, Any]) -> Any:
+def _value_for_binding(binding: Dict[str, Any], row: Dict[str, Any],
+                       snapshot: Dict[str, Any]) -> Any:
     kind = binding.get("kind")
     if kind == "param":
         name = binding.get("name")
@@ -149,6 +157,22 @@ def _value_for_binding(binding: Dict[str, Any], row: Dict[str, Any]) -> Any:
         values = _normalize_field_map(row["before"])
         loc = binding.get("location")
         display = binding.get("display")
+        # "before" supplies entry state, not every subsequent version. With
+        # no path-specific value provider, abstain on intervening effects.
+        owner = "fn:%s:%s" % (row.get("path") or "calc.py", row["entry"])
+        for event in (snapshot.get("field_traces") or {}).get(owner, []):
+            if (event.get("kind") == "read" and event.get("location") == loc
+                    and event.get("read_seq") == binding.get("read_seq")
+                    and event.get("read_version") == binding.get("read_version")):
+                break
+            if event.get("kind") == "unknown" or (
+                    event.get("kind") == "write" and (
+                        event.get("location") == loc or (
+                            event.get("owner_type") == binding.get("owner_type")
+                            and event.get("field") == binding.get("field")))):
+                raise ValueError("field read requires a post-entry provider")
+        else:
+            raise ValueError("field read version missing from entry trace")
         for key in (loc, display):
             if key in values:
                 return values[key]
@@ -207,7 +231,7 @@ def _evaluate_claim(claim: Dict[str, Any], snapshot: Dict[str, Any], row: Dict[s
         _collect_bindings(a.get("condition"), bindings)
     concrete: Dict[str, Any] = {}
     for bid, binding in bindings.items():
-        concrete[bid] = _value_for_binding(binding, row)
+        concrete[bid] = _value_for_binding(binding, row, snapshot)
 
     def lookup(bid: str) -> Any:
         if bid not in concrete:
@@ -360,7 +384,7 @@ def _fresh_condition_projection(source: str, path: str, entry: str, enabled: boo
     with tempfile.TemporaryDirectory(prefix="ca62-09-validate-") as td:
         root = Path(td) / "project"
         root.mkdir()
-        target = root / path
+        target = _source_file(root, path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source, encoding="utf-8")
         snap = build_snapshot(root, mode="full", snapshot_id="ca62-09-validate", seq=1,
@@ -471,6 +495,16 @@ def validate_evidence_document(doc: Any, *, deep_source: bool = True) -> List[st
                     errors.append("row_path_feasibility_mismatch:%s:%s" % (rid, pred))
     return errors
 
+def verify_input_evidence(doc: Any, input_path: Path) -> List[str]:
+    """Replay the declared input independently of the supplied evidence."""
+    if not isinstance(doc, dict) or doc.get("inputs_sha256") != hashlib.sha256(input_path.read_bytes()).hexdigest():
+        return ["input_digest_mismatch"]
+    _, replay = collect(input_path)
+    errors = ["replay_mismatch:" + key for key in sorted(set(doc) | set(replay))
+              if key not in doc or key not in replay or _canonical(doc[key]) != _canonical(replay[key])]
+    return errors or validate_evidence_document(doc)
+
+
 def main(argv: Any = None) -> int:
     ap = argparse.ArgumentParser(description="CA62-09 independent product condition collector")
     ap.add_argument("--input", type=Path, required=True)
@@ -483,7 +517,7 @@ def main(argv: Any = None) -> int:
     try:
         if args.validate_evidence:
             doc = json.loads(args.validate_evidence.read_text(encoding="utf-8"))
-            errs = validate_evidence_document(doc)
+            errs = verify_input_evidence(doc, args.input)
             print(json.dumps({"status": "pass" if not errs else "reject", "errors": errs[:20]},
                              ensure_ascii=False))
             return 0 if not errs else 1

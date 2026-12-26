@@ -203,10 +203,13 @@ class State:
     # used to justify omitting a proven premise from a displayed condition.
     assumptions: List[Dict[str, Any]] = field(default_factory=list)
 
+    # Share immutable event objects, never a sibling branch's event sequence.
+    field_events: List[Dict[str, Any]] = field(default_factory=list)
+
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
                      set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents),
-                     list(self.assumptions))
+                     list(self.assumptions), list(self.field_events))
 
 
 @dataclass
@@ -473,7 +476,9 @@ class _Analyzer:
         for raw, source in sources:
             cond = _cond.parse_condition_text(raw, resolve)
             if cond is None:
-                continue
+                # An unparsed contract still limits applicability. Preserve
+                # the obligation without using it to discharge any condition.
+                cond = _cond.annotate({"node": "opaque", "text": raw})
             rec = _cond.assumption_record(
                 cond, raw=raw, source=source, entry=self.entry, function_id=entry_id,
                 function_name=fn.name, path=self._fn_path(fn.name), call_instance="entry",
@@ -498,7 +503,7 @@ class _Analyzer:
         for raw, source in sources:
             cond = _cond.parse_condition_text(raw, resolve)
             if cond is None:
-                continue
+                cond = _cond.annotate({"node": "opaque", "text": raw})
             rec = _cond.assumption_record(
                 cond, raw=raw, source=source, entry=self.entry, function_id=callee_id,
                 function_name=name, path=self._fn_path(name), call_instance=call_instance,
@@ -1006,7 +1011,7 @@ class _Analyzer:
         if not record:
             return result_val
         meta = getattr(val, "meta", ())
-        self.session.field_events.append({
+        self._record_field_event(state, {
             "kind": "read", "loc_key": loc_key, "display": display,
             "object_id": str(base.value), "owner_type": owner, "field": field_name,
             "read_seq": int(meta[3]) if len(meta) > 4 else None,
@@ -1135,7 +1140,7 @@ class _Analyzer:
         for _lk in list(state.field_contents):
             state.field_contents[_lk] = None
         state.unknown_epoch = int(getattr(state, "unknown_epoch", 0)) + 1
-        self.session.field_events.append({
+        self._record_field_event(state, {
             "kind": "unknown", "loc_key": None, "display": None,
             "line": span.start_line, "col": span.start_col, "caller": current_fn,
             "epoch": int(state.unknown_epoch), "callee": callee_name,
@@ -1259,9 +1264,10 @@ class _Analyzer:
                     self.session.structured_assumptions.append(rec)
         local_env = {p.name: v for p, v in zip(fn.params, args)}
         local_types = {p.name: v.meta[0] for p, v in zip(fn.params, args) if v.kind == OBJ}
+        first_callee_event = len(self.session.field_events)
         callee_state = State(local_env, local_types, state.heap, list(state.guards),
                              set(state.stale_locs), int(state.unknown_epoch), state.field_contents,
-                             list(state.assumptions) + list(contract_records))
+                             list(state.assumptions) + list(contract_records), list(state.field_events))
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -1278,6 +1284,9 @@ class _Analyzer:
                 raise EvalError(f"{name} 存在未返回值就结束的正常路径", fn.span, "missing_return")
         if not local_returns:
             raise EvalError(f"{name} 没有正常返回路径（仅异常或不可达）", fn.span, "no_normal_return")
+        # The caller still has one state. Keep all possible callee writes
+        # as barriers until a path-sensitive return summary is available.
+        state.field_events.extend(self.session.field_events[first_callee_event:])
         # Propagate merged effect state (stale locations + unknown-call epoch) back
         # into the caller. Heap is shared; local env bindings are not leaked.
         ret_states = [r.get("state") for r in local_returns if isinstance(r.get("state"), State)]
@@ -1505,7 +1514,11 @@ class _Analyzer:
     def _meta_read_seq(meta: Optional[Tuple[Any, ...]]) -> Optional[int]:
         return int(meta[3]) if meta and len(meta) > 3 and isinstance(meta[3], int) else None
 
-    def _possible_alias_write_after_read(self, compared: Val, object_id: str, owner: str,
+    def _record_field_event(self, state: State, event: Dict[str, Any]) -> None:
+        self.session.field_events.append(event)
+        state.field_events.append(event)
+
+    def _possible_alias_write_after_read(self, state: State, compared: Val, object_id: str, owner: str,
                                          field_name: str) -> bool:
         """True if a prior write to the same owner/field went through another
         object identity after the formula's read was captured.  We have no
@@ -1515,7 +1528,7 @@ class _Analyzer:
         if meta is None:
             return False
         read_seq = self._meta_read_seq(meta)
-        events = self.session.field_events
+        events = state.field_events
         read_idx = None
         for idx, ev in enumerate(events):
             if (ev.get("kind") == "read" and ev.get("loc_key") == compared.value
@@ -1532,7 +1545,7 @@ class _Analyzer:
                 return True
         return False
 
-    def _write_after_read(self, compared: Optional[Val], loc_key: str, owner: str,
+    def _write_after_read(self, state: State, compared: Optional[Val], loc_key: str, owner: str,
                           field_name: str) -> Optional[bool]:
         """Whether an actual field write occurred after the formula's captured read.
 
@@ -1542,7 +1555,7 @@ class _Analyzer:
         """
         if compared is None:
             return False
-        events = self.session.field_events
+        events = state.field_events
         ridx = None
         for i, ev in enumerate(events):
             if (ev.get("kind") == "read" and ev.get("loc_key") == loc_key
@@ -1596,13 +1609,13 @@ class _Analyzer:
             compared_meta = self._field_meta(compared) if compared is not None else None
             old_meta = self._field_meta(old_val)
             write_after = self._write_after_read(
-                compared if compared is not None else old_val, loc_key, owner, field_name)
+                state, compared if compared is not None else old_val, loc_key, owner, field_name)
             if write_after is None:
                 version_mismatch = bool(compared is not None and compared_meta != old_meta)
             else:
                 version_mismatch = bool(write_after)
             possible_alias_before = self._possible_alias_write_after_read(
-                compared if compared is not None else old_val, obj_id, owner, field_name)
+                state, compared if compared is not None else old_val, obj_id, owner, field_name)
             if possible_alias_before:
                 version_mismatch = True
             intervening_write = bool(version_mismatch)
@@ -1640,7 +1653,7 @@ class _Analyzer:
                 })
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
-            self.session.field_events.append({
+            self._record_field_event(state, {
                 "kind": "write", "loc_key": loc_key, "display": display,
                 "object_id": obj_id, "owner_type": owner, "field": field_name,
                 "line": stmt.span.start_line, "col": stmt.span.start_col,
@@ -1736,7 +1749,7 @@ class _Analyzer:
                             "version_match": not intervening_write, "possible_alias_before": False})
                 write_record["f02"] = f02
                 self.session.note("识别下界为零的钳位扣减（F02 模式）；严格下降须满足相应条件", "F02")
-            self.session.field_events.append({
+            self._record_field_event(state, {
                 "kind": "write", "loc_key": loc_key, "display": display,
                 "object_id": obj_id, "owner_type": owner, "field": field_name,
                 "line": stmt.span.start_line, "col": stmt.span.start_col,

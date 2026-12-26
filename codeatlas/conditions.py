@@ -20,6 +20,7 @@ CONDITION_SCHEMA = "ca62-condition-1"
 BINDING_SCHEMA = "ca62-binding-1"
 ASSUMPTION_SCHEMA = "ca62-assumption-1"
 _OP_TEXT = {">=": "≥", ">": ">", "<=": "≤", "<": "<", "==": "=", "!=": "≠"}
+_REVERSE_OP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 _NEG_OP = {">=": "<", ">": "<=", "<=": ">", "<": ">=", "==": "!=", "!=": "=="}
 
 
@@ -120,6 +121,8 @@ def render_term(node: Dict[str, Any]) -> str:
 
 def render_condition(node: Dict[str, Any]) -> str:
     kind = node.get("node")
+    if kind == "opaque":
+        return "未解析前提 " + str(node.get("text", ""))
     if kind == "compare":
         return "%s %s %s" % (render_term(node.get("left") or {}), _OP_TEXT.get(node.get("op"), node.get("op")),
                              render_term(node.get("right") or {}))
@@ -340,7 +343,8 @@ def _negate_atom(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {"node": "compare", "op": op,
                 "left": node.get("left"), "right": node.get("right")}
     if kind == "truthy":
-        return cond_not(node)
+        # Rewrapping in "not" would feed the same node back into _dnf.
+        return compare("==", node["term"], term_const(0))
     return None
 
 
@@ -365,9 +369,9 @@ def _dnf(node: Dict[str, Any]) -> Optional[List[List[Dict[str, Any]]]]:
             sub = _dnf(child)
             if sub is None:
                 return None
-            result = [a + b for a in result for b in sub]
-            if len(result) > 256:
+            if len(result) * len(sub) > 256:
                 return None
+            result = [a + b for a in result for b in sub]
         return result
     if kind == "or":
         result = []
@@ -388,14 +392,19 @@ def _dnf(node: Dict[str, Any]) -> Optional[List[List[Dict[str, Any]]]]:
 
 
 def _const_value(term: Dict[str, Any]) -> Optional[int]:
+    if term.get("node") == "unary" and term.get("op") == "-":
+        child = _const_value(term.get("arg") or {})
+        return -child if child is not None else None
     if term.get("node") == "const" and isinstance(term.get("value"), int) \
             and not isinstance(term.get("value"), bool):
         return int(term["value"])
     return None
 
 
-def _atom_bounds(atom: Dict[str, Any]) -> Optional[Tuple[str, Optional[int], Optional[int], Optional[int]]]:
-    """Return (term_key, low_inclusive, high_inclusive, neq) for one atom."""
+def _atom_bounds(atom: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Optional[int], Optional[int], Optional[int]]]:
+    """Return (term, low_inclusive, high_inclusive, neq) for one atom."""
+    if atom.get("node") == "truthy":
+        atom = compare("!=", atom["term"], term_const(0))
     if atom.get("node") != "compare":
         return None
     op = atom.get("op")
@@ -404,34 +413,72 @@ def _atom_bounds(atom: Dict[str, Any]) -> Optional[Tuple[str, Optional[int], Opt
     if lc is not None and rc is not None:
         return None
     if rc is not None:
-        key = _term_key(left)
+        term = left
         c = rc
     elif lc is not None:
-        key = _term_key(right)
+        term = right
         c = lc
-        op = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}.get(str(op))
+        op = _REVERSE_OP.get(str(op))
     else:
         return None
+    while term.get("node") == "unary" and term.get("op") == "-":
+        term = term["arg"]
+        c = -c
+        op = _REVERSE_OP.get(str(op))
+    if term.get("node") != "ref":
+        return None
     if op == ">=":
-        return key, c, None, None
+        return term, c, None, None
     if op == ">":
-        return key, c + 1, None, None
+        return term, c + 1, None, None
     if op == "<=":
-        return key, None, c, None
+        return term, None, c, None
     if op == "<":
-        return key, None, c - 1, None
+        return term, None, c - 1, None
     if op == "==":
-        return key, c, c, None
+        return term, c, c, None
     if op == "!=":
-        return key, None, None, c
+        return term, None, None, c
     return None
 
 
 def _conjunction_implies_atom(conj: Sequence[Dict[str, Any]], target: Dict[str, Any]) -> bool:
-    # Evaluate constant boolean atoms.
+    # Omission requires a feasible premise. Check *all* slots, including ones
+    # not mentioned by the target. Only independent integer/boolean bounds
+    # are supported here. Preserve the requirement for other expressions.
+    bounds: Dict[str, Tuple[Optional[int], Optional[int], set]] = {}
     for atom in conj:
-        if atom.get("node") == "bool_const" and atom.get("value") is False:
+        if atom.get("node") == "bool_const":
+            if atom.get("value") is not True:
+                return False
+            continue
+        ab = _atom_bounds(atom)
+        if ab is None:
             return False
+        term, low, high, neq = ab
+        key = _term_key(term)
+        lo, hi, excluded = bounds.get(key, (None, None, set()))
+        kind = (term.get("binding") or {}).get("type")
+        if kind not in ("int", "bool"):
+            return False
+        if kind == "bool":
+            lo = max(0, lo) if lo is not None else 0
+            hi = min(1, hi) if hi is not None else 1
+        if low is not None:
+            lo = low if lo is None else max(lo, low)
+        if high is not None:
+            hi = high if hi is None else min(hi, high)
+        if neq is not None:
+            excluded.add(neq)
+        bounds[key] = (lo, hi, excluded)
+    for key, (lo, hi, excluded) in bounds.items():
+        while lo is not None and lo in excluded:
+            lo += 1
+        while hi is not None and hi in excluded:
+            hi -= 1
+        if lo is not None and hi is not None and lo > hi:
+            return False
+        bounds[key] = (lo, hi, excluded)
     tb = _atom_bounds(target)
     if tb is None:
         # Structural membership or constant true.
@@ -440,30 +487,11 @@ def _conjunction_implies_atom(conj: Sequence[Dict[str, Any]], target: Dict[str, 
         if target.get("node") == "truthy":
             return any(a.get("node") == "truthy" and _strip_meta(a) == _strip_meta(target) for a in conj)
         return False
-    tkey, tlow, thigh, tneq = tb
-    lows: List[int] = []
-    highs: List[int] = []
-    neqs: set = set()
-    for atom in conj:
-        ab = _atom_bounds(atom)
-        if ab is None:
-            continue
-        key, low, high, neq = ab
-        if key != tkey:
-            continue
-        if low is not None:
-            lows.append(low)
-        if high is not None:
-            highs.append(high)
-        if neq is not None:
-            neqs.add(neq)
-    if not lows and not highs and not neqs:
+    target_term, tlow, thigh, tneq = tb
+    tkey = _term_key(target_term)
+    if tkey not in bounds:
         return False
-    lo = max(lows) if lows else None
-    hi = min(highs) if highs else None
-    if lo is not None and hi is not None and lo > hi:
-        # Infeasible conjunction: do not use it to drop conditions.
-        return False
+    lo, hi, neqs = bounds[tkey]
     if tlow is not None and (lo is None or lo < tlow):
         return False
     if thigh is not None and (hi is None or hi > thigh):

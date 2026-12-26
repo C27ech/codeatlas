@@ -97,9 +97,14 @@ def validate_claim_conditions(claim: Dict[str, Any], snapshot: Dict[str, Any]) -
         if req.get("shown") and covered:
             errors.append("included_requirement_has_coverage:%d" % idx)
         if not req.get("shown") and not covered:
-            # Literal side-conditions may be omitted as constant-known with a
-            # reason; only requirements with no coverage are suspicious.
-            if not str(req.get("kind") or "").startswith("decrement_"):
+            # The decrement role alone does not establish a constant.
+            left, right = atom.get("left") or {}, atom.get("right") or {}
+            expected_op = ">" if pred.endswith("strict_decrease") else ">="
+            if not (str(req.get("kind") or "").startswith("decrement_")
+                    and atom.get("node") == "compare" and atom.get("op") == expected_op
+                    and left.get("node") == right.get("node") == "const"
+                    and type(left.get("value")) is int and type(right.get("value")) is int
+                    and right["value"] == 0 and C.evaluate_condition(atom, lambda _: None)):
                 errors.append("omitted_requirement_without_premise:%d" % idx)
     if _strip(C.cond_and(atoms)) != _strip(full):
         errors.append("full_not_conjunction_of_requirements")
