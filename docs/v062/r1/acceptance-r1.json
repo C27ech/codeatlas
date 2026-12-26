@@ -1,7 +1,7 @@
 {
   "schema": "v062-acceptance-1",
   "analysis_version": "ca-2026.12.14",
-  "commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+  "commit": "5c321ed55653c306582ff4f8e37ec536c6c5ac0b",
   "scope": "R1 first-repair verification: frozen identities, assertion contract, M0 isolation, M1 bounded algebra, 576-row proof-dependency kernel",
   "status": "pass",
   "frozen": {

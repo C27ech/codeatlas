@@ -1,8 +1,8 @@
 {
   "schema": "r1-commit-metadata-1",
-  "code_commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
-  "parent_commit": "a6aaf449c504116b05f609670d51b0dd06605857",
-  "code_tree_sha": "4721ea7a2f6cb93e2f0af001974f7d4a0caffc0b",
+  "code_commit": "5c321ed55653c306582ff4f8e37ec536c6c5ac0b",
+  "parent_commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+  "code_tree_sha": "d091ab21e965be9d3aff2db5d8382514940479c3",
   "analysis_version": "ca-2026.12.14",
   "rules_version": "rules-v0.3",
   "reference_inputs": {
@@ -16,5 +16,11 @@
   "scope": "R1 first repair (28 ch. steps 1-5): 114-row review closure, 576-row dependency kernel verification, proof finalize/revocation/conflict and K0-K4 real chain; CA62-08+ not started",
   "independent_material_policy": "工程框架/**, docs/review/**, audit-full/**, historical zips/root audit reports remain unmodified and are not part of the product commit.",
   "worktree_note": "At capture time README.md, pyproject.toml description and docs/TECHNICAL_REFERENCE.md were changed separately by another editor and were not included in the R1 code commit; independent bundles remain untracked.",
-  "final_code_test": "434/434 OK at 0f3a582 (docs/v062/r1/tests-434.log)"
+  "final_code_test": "434/434 OK at 5c321ed (docs/v062/r1/tests-434.log)",
+  "webkit": "8/8 pass at 5c321ed (docs/v062/r1/webkit-after-r1.json)",
+  "code_commits_this_round": [
+    "72fe037d29c47a220101b1693656a3c63cc2fba5 (amended into 0f3a58214bba57a86888c7d80a5682842f63c364)",
+    "0f3a58214bba57a86888c7d80a5682842f63c364 (R1 kernel/finalize/acceptance/real chain)",
+    "5c321ed55653c306582ff4f8e37ec536c6c5ac0b (compact projection base for bootstrap/WebKit)"
+  ]
 }

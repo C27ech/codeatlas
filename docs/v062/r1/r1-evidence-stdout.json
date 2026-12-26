@@ -2,7 +2,7 @@
   "status": "observed",
   "cases": {
     "K0": {
-      "proof_graph_digest": "0385e4c9e06a36c017c6feaec307161fd89e97e11ea92a213d594f54db72777e",
+      "proof_graph_digest": "f9b7a99186077d9e6fbd5e62b4e40eb49a39864970a972dff4ba6356b4a4e24d",
       "search_double": [
         [
           "scale",
@@ -19,11 +19,11 @@
       ]
     },
     "K1": {
-      "proof_graph_digest": "bbb2f801fc6fc8f770f1038e7509af5bc07d32bb62d8719edd8356e9e9263ea5",
+      "proof_graph_digest": "f548a49c607fae59462fe703330bd7f862ce351014138ae7f4a90bda0aca0abb",
       "search_double": []
     },
     "K2": {
-      "proof_graph_digest": "4f36991b4b91740bb65e40f6e8a77a9c0dc1176f955a72047e9cc9cd0ed68f7a",
+      "proof_graph_digest": "2a111bd00e4784e92b4c943576893c833ec6d5ae70ec09e65c4eac674c428845",
       "search_double": [
         [
           "scale",
@@ -36,7 +36,7 @@
       ]
     },
     "K3": {
-      "proof_graph_digest": "7fa046ec0b7f178efe198d56114f3f6871259ecb7835d4dc1d8d32f399588026",
+      "proof_graph_digest": "c4a438b30fc6851439d3b96c913bd8b631768c65b6decda69293463115425d91",
       "search_double": [
         [
           "scale",
@@ -49,7 +49,7 @@
       ]
     },
     "K4": {
-      "proof_graph_digest": "8b9236afcf6f3da08bab2c4e821367503cc0b4134bf34fc8ee207f62cf59f4d8",
+      "proof_graph_digest": "bd0309be919fa63a2aaac5f5d535e14778eb67e159f048c5877ffc9c0001683d",
       "search_double": [
         [
           "scale",

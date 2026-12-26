@@ -1,8 +1,8 @@
 # CodeAtlas v0.6.2 · R1 首批补验、证明依赖图与真实链路交付
 
-**开工入口** `工程框架/v0.6.2-首批补修与证明依赖图/README.md`（按第 27/28 章及 `docs/review/first-a6aaf44/`）  
-**起点** `a6aaf44`（产品代码 `0b7dd24` 的后继交付记录；分析版本 `ca-2026.12.14`，规则 `rules-v0.3`）  
-**本轮代码提交** `0f3a58214bba57a86888c7d80a5682842f63c364`（[提交记录](https://github.com/C27ech/codeatlas/commit/0f3a58214bba57a86888c7d80a5682842f63c364) 待推送后可用）  
+**开工入口** `工程框架/v0.6.2-首批补修与证明依赖图/README.md`（按第 27/28 章及 `docs/review/first-a6aaf44/`）
+**起点** `a6aaf44`（产品代码 `0b7dd24` 的后继交付记录；分析版本 `ca-2026.12.14`，规则 `rules-v0.3`）
+**本轮代码提交** `5c321ed55653c306582ff4f8e37ec536c6c5ac0b`（[提交记录](https://github.com/C27ech/codeatlas/commit/5c321ed55653c306582ff4f8e37ec536c6c5ac0b) 待推送后可用；本提交为 `0f3a582` 的投影基线压缩后继）
 **本轮范围** 只完成第 28 章第 1–5 步（R1 补验）及 576 行证明依赖图的真实内核接入；**未进入 CA62-08 及之后**，不把本轮写成完整 v0.6.2/25/26/31/32 或 B5–B8 放行。
 
 ## 1. 总览（全部来自本轮实际运行）
@@ -121,7 +121,7 @@
 - CA62-08 尚未正式开工：guards 729 行蕴含矩阵适配器未接（旧 compat 参考另计，见上）；不声称条件/蕴含规则或布尔前端已修复。
 - `core59` 仍 `not_run`（M2–M5 各自语义适配器未接通）；其余六张数学表（guards/aliases/temporal/machine/bytes/graph）仅完整性校验通过，语义适配器 `not_run`；M6b 关系定稿、M7 搜索/查询完整化、M8 发布恢复、M9/M10b 后续批次未运行。
 - 未调用真实模型/在线模型，未做外部大样本、真人效率或自动修改；B5–B8、R2 完整放行未做。
-- 真实浏览器/WebKit 回归在最终证据提交后执行并另记；本报告不把未跑的浏览器结果写成通过。
+- 真实浏览器/WebKit 回归已在代码提交 `5c321ed` 执行：`web_check.py 5c321ed` **8/8 通过**（`webkit-after-r1.json`）。本批只回归既有页面，不宣称本轮新增了前端编辑/上传能力。
 - 最小真实链只覆盖声明的 Python 直接调用+算术返回范围；未迁移函数/语言保留原状，不被本批自动提升或重写。旧库只读隔离不等于已按新规则重建。
 
 ## 8. 兼容性迁移、历史材料与复跑
@@ -132,6 +132,7 @@
   2. `test_v062_first_batch.LegacyIsolationTests`：旧断言“旧快照里自报独立当前 claim 可保留 proved”按 D-self-mark 改为**拒绝自报**，并新增当前快照必须匹配 `proof_binding`、未来/仅改版本/缺失版本失败关闭、投影幂等断言；旧 raw 保持不变。
   3. `test_v062_first_batch.ProofContractTests` 过期规则拒绝理由由旧 `["expired_rule"]` 升级为带规则 ID 的 `["expired_rule:rule:B06"]`，仍为明确拒绝且更可诊断。
 - **旧审计接口冲突映射**：`audit-full/evidence/random_check.py`（未改）预期 `save_snapshot(partial)` 把 partial 设为 current；现由 `Store.save_snapshot` 拒绝该行为，改由 `tests/test_v062_first_batch.py`、`validator.py D-checkpoint`、`acceptance` 的 checkpoint 行为作等强/更强验证；旧脚本错误原样存 `legacy-random-check-failure.txt`，不当作成功或新判据。
+- **最终复跑**：代码 `5c321ed` 上 434/434（`tests-434.log`）、114 项（20+71+23）全过、576 项 match、参考 441、identity 49/59、WebKit 8/8；历史专项全部退出 0（随机旧脚本例外见上）。
 - **独立回归**：context 56/56、accessors 72/72、validator 18/18、HTTP 4/4；preprocess 64/64、validator 21/21；alias/byte-origin/storage/temporal/vg-1/ownership 全部退出 0。`reference 441` 与上批相同（algebra/bytes 全对，guards/machine 未修）。
 - **复跑命令**：
   ```sh
@@ -143,4 +144,4 @@
   python3 -B scripts/r1_proof_evidence.py --out docs/v062/r1             # K0–K4 + 六步回放
   for f in algebra review validator; do python3 -B docs/review/first-a6aaf44/$f.py --check; done  # 20/20,71/71,23/23
   ```
-- **证据索引**（均在 `docs/v062/r1/`）：`acceptance-r1.json`、`r1-summary.json`、`逐项复审-修复后.csv`、`576项数学验算观测.csv`、`proof-graph-observed.jsonl`、`proof-graph-grade.json`、`r1-algebra.json`、`r1-review.json`、`r1-validator.json`、`real-chain-evidence.json`、`revocation-playback.json`、`reference-after-r1.json`、`identity-after-r1-observation.json`、`legacy-random-check-failure.txt`、`legacy-gate-after-r1.json`（unavailable 说明）、`workload-after-r1.json`。
+- **证据索引**（均在 `docs/v062/r1/`）：`acceptance-r1.json`、`r1-summary.json`、`逐项复审-修复后.csv`、`576项数学验算观测.csv`、`proof-graph-observed.jsonl`、`proof-graph-grade.json`、`r1-algebra.json`、`r1-review.json`、`r1-validator.json`、`real-chain-evidence.json`、`revocation-playback.json`、`reference-after-r1.json`、`identity-after-r1-observation.json`、`legacy-random-check-failure.txt`、`legacy-gate-after-r1.json`（unavailable 说明）、`workload-after-r1.json`、`tests-434.log`、`webkit-after-r1.json`、`commit-metadata.json`。

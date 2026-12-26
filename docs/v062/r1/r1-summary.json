@@ -2,7 +2,7 @@
   "schema": "r1-first-repair-summary-1",
   "analysis_version": "ca-2026.12.14",
   "rules_version": "rules-v0.3",
-  "code_commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+  "code_commit": "5c321ed55653c306582ff4f8e37ec536c6c5ac0b",
   "start_commit": "a6aaf44",
   "previous_code_commit": "0b7dd24",
   "review_114": {
@@ -111,7 +111,7 @@
   },
   "acceptance_r1": {
     "status": "pass",
-    "commit": "0f3a58214bba57a86888c7d80a5682842f63c364",
+    "commit": "5c321ed55653c306582ff4f8e37ec536c6c5ac0b",
     "dependency_graph": {
       "status": "pass",
       "rows": 576,
@@ -139,7 +139,7 @@
   },
   "real_chain": {
     "K0": {
-      "graph_digest": "0385e4c9e06a36c017c6feaec307161fd89e97e11ea92a213d594f54db72777e",
+      "graph_digest": "f9b7a99186077d9e6fbd5e62b4e40eb49a39864970a972dff4ba6356b4a4e24d",
       "search_double": [
         [
           "scale",
@@ -159,14 +159,14 @@
       }
     },
     "K1": {
-      "graph_digest": "bbb2f801fc6fc8f770f1038e7509af5bc07d32bb62d8719edd8356e9e9263ea5",
+      "graph_digest": "f548a49c607fae59462fe703330bd7f862ce351014138ae7f4a90bda0aca0abb",
       "search_double": [],
       "settlement_counts": {
         "proved": 8
       }
     },
     "K2": {
-      "graph_digest": "4f36991b4b91740bb65e40f6e8a77a9c0dc1176f955a72047e9cc9cd0ed68f7a",
+      "graph_digest": "2a111bd00e4784e92b4c943576893c833ec6d5ae70ec09e65c4eac674c428845",
       "search_double": [
         [
           "scale",
@@ -178,12 +178,12 @@
         ]
       ],
       "settlement_counts": {
-        "proved": 7,
-        "refuted": 1
+        "refuted": 1,
+        "proved": 7
       }
     },
     "K3": {
-      "graph_digest": "7fa046ec0b7f178efe198d56114f3f6871259ecb7835d4dc1d8d32f399588026",
+      "graph_digest": "c4a438b30fc6851439d3b96c913bd8b631768c65b6decda69293463115425d91",
       "search_double": [
         [
           "scale",
@@ -199,7 +199,7 @@
       }
     },
     "K4": {
-      "graph_digest": "8b9236afcf6f3da08bab2c4e821367503cc0b4134bf34fc8ee207f62cf59f4d8",
+      "graph_digest": "bd0309be919fa63a2aaac5f5d535e14778eb67e159f048c5877ffc9c0001683d",
       "search_double": [
         [
           "scale",
@@ -312,10 +312,29 @@
     ],
     "real_models": false,
     "external_large_samples": false,
-    "browser_webkit_recheck": "pending after docs commit"
+    "browser_webkit_recheck": "passed 8/8 at 5c321ed (webkit-after-r1.json)"
   },
   "compatibility_mapping": {
     "old_partial_checkpoint_expectation": "audit-full/evidence/random_check.py expects saving partial preprocess as current; replaced by fail-closed Store.save_snapshot plus validator D-checkpoint and tests/test_v062_first_batch.py; old audit not modified",
     "old_default_registry_call": "validate_assertion now requires explicit registry; test_v062_first_batch migrated to pass default_reference_registry explicitly and A-no-explicit-registry proves omission fails"
+  },
+  "previous_code_commits": [
+    "0f3a58214bba57a86888c7d80a5682842f63c364",
+    "72fe037d29c47a220101b1693656a3c63cc2fba5",
+    "a6aaf44"
+  ],
+  "webkit_recheck": {
+    "commit": "5c321ed55653c306582ff4f8e37ec536c6c5ac0b",
+    "checks": {
+      "expand_both": true,
+      "select_sync": true,
+      "collapse_only_login": true,
+      "reload_collapsed": true,
+      "reload_expanded": true,
+      "rename_keep_keys": true,
+      "remove_login": true,
+      "restore_without_stale_state": true
+    },
+    "all_pass": true
   }
 }

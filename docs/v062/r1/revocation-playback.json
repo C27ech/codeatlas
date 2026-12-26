@@ -168,7 +168,7 @@
     {
       "step": 3,
       "action": "revoke shared scale definition root: P/Q/J lose support, C keeps its own call evidence",
-      "snapshot_id": "K0:rev:454a2ddf",
+      "snapshot_id": "K0:rev:699551df",
       "decisions": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
         "as:fn:calc.py:preview:normal_return:math_int": "unknown",
@@ -238,7 +238,7 @@
     {
       "step": 4,
       "action": "additionally revoke preview call-scan root: C becomes unknown as well",
-      "snapshot_id": "K0:rev:454a2ddf:rev:c124a7c0",
+      "snapshot_id": "K0:rev:699551df:rev:07efeffc",
       "decisions": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "unknown",
         "as:fn:calc.py:preview:normal_return:math_int": "unknown",
@@ -308,7 +308,7 @@
     {
       "step": 5,
       "action": "re-settle from immutable projection base with empty revocation set: all proved again",
-      "snapshot_id": "K0:rev:466a7c9e",
+      "snapshot_id": "K0:rev:ac357f2d",
       "decisions": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
         "as:fn:calc.py:preview:normal_return:math_int": "proved",
@@ -385,7 +385,7 @@
     {
       "step": 6,
       "action": "add a concrete counterexample group for preview factor: Q conflicts, preview claim/tags/family quarantined; P/J/C remain",
-      "snapshot_id": "K0:ev:7e0ec672",
+      "snapshot_id": "K0:ev:1e0c931e",
       "decisions": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
         "as:fn:calc.py:preview:normal_return:math_int": "unknown",

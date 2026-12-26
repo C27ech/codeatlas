@@ -28,9 +28,9 @@
   },
   "fn_usage": 1238,
   "functions": 1238,
-  "input_digest": "88889bb86e1d5350a8a824fb1deed084f3d3650965d030dcb017e051df3ece3f",
+  "input_digest": "a792fb1602315162b85cec79bbf66dd5792b3c84454f0da4ec6e2425ef9df7ed",
   "manifest_state": "published",
-  "operations": 25927,
+  "operations": 25952,
   "packet_count": 1691,
   "paths": 39,
   "relations": {

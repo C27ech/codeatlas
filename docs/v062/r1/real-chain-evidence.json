@@ -18,7 +18,7 @@
       "source_sha256": "6db6dab4e27893fc94b2eddf965a19b99ae6ac69dafdd418d4ae54f11f929352",
       "analysis_version": "ca-2026.12.14",
       "legacy_state": "current_version_and_proof_binding",
-      "proof_graph_digest": "0385e4c9e06a36c017c6feaec307161fd89e97e11ea92a213d594f54db72777e",
+      "proof_graph_digest": "f9b7a99186077d9e6fbd5e62b4e40eb49a39864970a972dff4ba6356b4a4e24d",
       "reverse_index_errors": [],
       "settlement": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
@@ -332,7 +332,7 @@
       "source_sha256": "b841d5f50b9428e11d93eabee53bc2dffc393839fb4b1288455da14999861ac9",
       "analysis_version": "ca-2026.12.14",
       "legacy_state": "current_version_and_proof_binding",
-      "proof_graph_digest": "bbb2f801fc6fc8f770f1038e7509af5bc07d32bb62d8719edd8356e9e9263ea5",
+      "proof_graph_digest": "f548a49c607fae59462fe703330bd7f862ce351014138ae7f4a90bda0aca0abb",
       "reverse_index_errors": [],
       "settlement": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
@@ -590,7 +590,7 @@
       "source_sha256": "e99f6c160252c242be9c13f5c470c12fca5c1af87f7364c426bdd811804da62a",
       "analysis_version": "ca-2026.12.14",
       "legacy_state": "current_version_and_proof_binding",
-      "proof_graph_digest": "4f36991b4b91740bb65e40f6e8a77a9c0dc1176f955a72047e9cc9cd0ed68f7a",
+      "proof_graph_digest": "2a111bd00e4784e92b4c943576893c833ec6d5ae70ec09e65c4eac674c428845",
       "reverse_index_errors": [],
       "settlement": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "refuted",
@@ -842,7 +842,7 @@
       "source_sha256": "a1edb5c37c90d1744d528833adbe9fc69735a4a3e2ba1b02248840c8d849df84",
       "analysis_version": "ca-2026.12.14",
       "legacy_state": "current_version_and_proof_binding",
-      "proof_graph_digest": "7fa046ec0b7f178efe198d56114f3f6871259ecb7835d4dc1d8d32f399588026",
+      "proof_graph_digest": "c4a438b30fc6851439d3b96c913bd8b631768c65b6decda69293463115425d91",
       "reverse_index_errors": [],
       "settlement": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
@@ -1142,7 +1142,7 @@
       "source_sha256": "7d0f52acf7a89f14686ddbc312fe4aabc19f477c3607b2eda0a7df9da09bf168",
       "analysis_version": "ca-2026.12.14",
       "legacy_state": "current_version_and_proof_binding",
-      "proof_graph_digest": "8b9236afcf6f3da08bab2c4e821367503cc0b4134bf34fc8ee207f62cf59f4d8",
+      "proof_graph_digest": "bd0309be919fa63a2aaac5f5d535e14778eb67e159f048c5877ffc9c0001683d",
       "reverse_index_errors": [],
       "settlement": {
         "as:fn:calc.py:preview:call_count:fn:calc.py:scale:1": "proved",
