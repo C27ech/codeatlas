@@ -57,7 +57,7 @@ def _is_plain_number(value: Any) -> bool:
 
 def _extract_branches(snapshot: Dict[str, Any], fn_name: str, path: str,
                       result: Dict[str, Any], guard: str,
-                      multi: bool) -> Dict[str, List[Dict[str, Any]]]:
+                      multi: bool, ops=None) -> Dict[str, List[Dict[str, Any]]]:
     """Return field_id -> branches for one analysis entry run.
 
     All reads in the entry's inlined trace belong to this analysis context,
@@ -66,9 +66,10 @@ def _extract_branches(snapshot: Dict[str, Any], fn_name: str, path: str,
     a state definition."""
     trace = result.get("field_trace") or []
     reads_meta = list(result.get("reads") or [])
-    ops = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
     if not trace:
         return {}
+    if ops is None:
+        ops = {str(o.get('id')): o for o in snapshot.get('operations') or [] if isinstance(o, dict)}
     reads = [(i, e) for i, e in enumerate(trace) if e.get("kind") == "read"]
     if not reads:
         return {}
@@ -296,6 +297,7 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
     branch evidence.  Entry identity, conditions and real write events are kept
     distinct; helper call traces remain attached to the analysis entry."""
     alias_assumptions = alias_assumptions or {}
+    op_index = {str(o.get('id')): o for o in snapshot.get('operations') or [] if isinstance(o, dict)}
     entries: List[Dict[str, Any]] = []
     by_entry: Dict[str, List[int]] = {}
     by_field: Dict[str, List[int]] = {}
@@ -377,7 +379,7 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
             branch_results.append({"guard": guard, "result": res.get("result"),
                                    "status": res.get("status"),
                                    "assumptions": list(res.get("assumptions") or [])})
-            grouped = _extract_branches(snapshot, name, path, res, guard, bool(pair))
+            grouped = _extract_branches(snapshot, name, path, res, guard, bool(pair), op_index)
             for fid, bs in grouped.items():
                 field_branches.setdefault(fid, []).extend(bs)
         entry_unmodeled = any(b.get("unmodeled") for bs in field_branches.values() for b in bs)

@@ -180,23 +180,16 @@ class AppState:
         decorated["stats"]["model_requests"] = self.store.count_llm_invocations(raw["id"])
         return raw, decorated, effective, all_views
 
-    def _save_cache_delta(self, cache: Dict[str, Any], before_keys: set) -> None:
-        new_keys = [k for k in cache.keys() if k not in before_keys]
-        if new_keys:
-            self.store.save_analysis_cache(cache, new_keys)
-
     def rebuild_snapshot(self, mode: str = "incremental", label: Optional[str] = None,
                          initial: bool = False) -> Dict[str, Any]:
         mode = "full" if str(mode).lower() == "full" else "incremental"
         if initial:
             mode = "full"
-        with self.lock:
+        with self.lock, self.store.get_analysis_cache() as cache:
             seq = self.store.next_seq()
             current = self.store.current_snapshot_id()
             sid = f"snap_{seq:06d}_{uuid.uuid4().hex[:8]}"
             created = now_iso()
-            cache = self.store.get_analysis_cache()
-            before = set(cache.keys())
             try:
                 snapshot = pipeline.build_snapshot(
                     self.root, mode=mode, analysis_cache=cache, snapshot_id=sid, seq=seq,
@@ -209,7 +202,7 @@ class AppState:
                                         f"{type(error).__name__}: {error}", current)
                 raise ApiError(500, "rebuild_failed", f"重建失败，当前版本未被替换：{error}")
             self.store.save_snapshot(snapshot, set_current=True)
-            self._save_cache_delta(cache, before)
+            self.store.save_analysis_cache(cache, cache.entries)
             self.store.add_activity(
                 "snapshot_published",
                 ("发布初始静态快照" if initial else ("发布增量快照" if mode == "incremental" else "发布全量快照")),
@@ -1228,6 +1221,35 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, app.acceptance_view(sid))
         elif path == "/api/activity":
             self._json(200, {"activity": app.store.list_activity(_as_int(query.get("limit"), 30, 1, 200))})
+        elif path == "/api/index/status":
+            from . import index_browse
+            self._json(200, index_browse.browse_status(app.store, sid))
+        elif path == "/api/index/files":
+            from . import index_browse
+            self._json(200, index_browse.browse_files(
+                app.store,
+                sid,
+                q=query.get("q") or "",
+                limit=_as_int(query.get("limit"), 200, 1, 500),
+                offset=_as_int(query.get("offset"), 0, 0, 10000000),
+            ))
+        elif path == "/api/index/entities":
+            from . import index_browse
+            self._json(200, index_browse.browse_entities(
+                app.store,
+                sid,
+                path=query.get("path") or None,
+                kind=query.get("kind") or None,
+                limit=_as_int(query.get("limit"), 120, 1, 300),
+                offset=_as_int(query.get("offset"), 0, 0, 10000000),
+            ))
+        elif path == "/api/index/source":
+            from . import index_browse
+            file_path = query.get("path") or ""
+            src = index_browse.browse_source(app.store, file_path, sid)
+            if src is None:
+                raise ApiError(404, "source_not_found", f"在索引中找不到源码文件：{file_path}")
+            self._json(200, src)
         else:
             raise ApiError(404, "not_found", f"未知 API：GET {path}")
 
@@ -1236,10 +1258,23 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if path == "/api/rebuild":
             mode = body.get("mode", "incremental")
-            if mode not in ("incremental", "full"):
-                raise ApiError(422, "invalid_mode", "mode 只能是 incremental 或 full")
+            if mode not in ("incremental", "full", "stream"):
+                raise ApiError(422, "invalid_mode", "mode 只能是 incremental、full 或 stream")
             label = body.get("label")
-            result = app.rebuild_snapshot(mode, label.strip() if isinstance(label, str) and label.strip() else None)
+            clean_label = label.strip() if isinstance(label, str) and label.strip() else None
+            if mode == "stream":
+                try:
+                    res = app.store.publish_workspace(label=clean_label or "流式语法快照", config_path=app.config_path)
+                except Exception as error:
+                    raise ApiError(422, "stream_rebuild_failed", f"流式构建失败：{error}")
+                self._json(200, {
+                    "snapshot_id": res["snapshot_id"],
+                    "current_snapshot_id": app.store.current_snapshot_id(),
+                    "stats": res.get("stats", {}),
+                    "rebuild": res.get("rebuild", {}),
+                })
+                return
+            result = app.rebuild_snapshot(mode, clean_label)
             self._json(200, result)
         elif path == "/api/annotations":
             self._json(200, app.create_annotation(body))
@@ -1268,12 +1303,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "coverage": {"indexed": False, "closed": False},
                                  "page": {"complete": False, "cursor": None}})
                 return
-            raw = app.store.get_snapshot_raw(sid)
-            if raw is None:
-                self._json(200, {"snapshot": sid, "status": "error", "error": "unresolved_id",
-                                 "message": "找不到指定快照", "executed": False, "rows": []})
-                return
-            self._json(200, query_api.execute_query(raw, req, envelope))
+            self._json(200, app.store.query_request(req, envelope))
         else:
             parts = [p for p in path.split("/") if p]
             # /api/annotations/{id}/revoke|confirm

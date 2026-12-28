@@ -24,6 +24,8 @@ from collections import OrderedDict
 from . import valuegraph as _valuegraph
 from . import ownership as _ownership
 from .ca62_guards import analyze_pair
+from .source_pool import SourceRecord
+from .languages import source_language
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 __all__ = ["search_snapshot", "parse_query"]
@@ -327,7 +329,7 @@ def _norm_lang(value: Any) -> Optional[str]:
     mapping = {"py": "python", "python": "python", "python3": "python", "c": "c", "h": "c",
                "asm": "assembly", "assembly": "assembly", "s": "assembly", "ir": "ir",
                "json": "ir", "text": "text"}
-    return mapping.get(raw, raw)
+    return mapping.get(raw, source_language(raw))
 
 
 # ---------------------------------------------------------------------------
@@ -1023,7 +1025,10 @@ class _Index:
 
         self.op_by_id: Dict[str, Dict[str, Any]] = {}
         self.ops_by_entity: Dict[str, List[Dict[str, Any]]] = {}
+        self.syntax_callees: Set[str] = set()
         for op in self.operations:
+            if op.get("syntactic_call") and op.get("callee_expr"):
+                self.syntax_callees.add(_s(op["callee_expr"]).casefold())
             oid = _s(op.get("id"))
             if oid and oid not in self.op_by_id:
                 self.op_by_id[oid] = op
@@ -1191,19 +1196,13 @@ class _Index:
             path = _s(f.get("path"))
             if not path:
                 continue
-            content = f.get("content")
-            lines: List[str] = []
-            has_content = isinstance(content, str)
-            if has_content:
-                lines = _normalize_newlines(content).split("\n")
-                if lines and lines[-1] == "":
-                    lines = lines[:-1]
+            # Do not inflate every deferred source when building a symbol index.
+            has_content = isinstance(f, SourceRecord) or isinstance(f.get("content"), str)
             bid_list = [_s(x) for x in _as_list(f.get("build_ids")) if _s(x)]
             bid_list += [_s(x) for x in _as_list(f.get("builds")) if _s(x)]
             doc = {
                 "path": path,
                 "language": _norm_lang(f.get("language")),
-                "lines": lines,
                 "has_content": has_content,
                 "file_id": _s(f.get("id") or ("file:" + path)),
                 "build_ids": _dedup_keep([b for b in bid_list if b in self.build_by_id or b]),
@@ -1211,6 +1210,13 @@ class _Index:
             }
             self.docs.append(doc)
             self.doc_by_path[path] = doc
+
+    @staticmethod
+    def _doc_lines(doc):
+        lines = _normalize_newlines(doc['file'].get('content') or '').split('\n')
+        if lines and lines[-1] == '':
+            lines.pop()
+        return lines
 
     def _build_file_index(self) -> None:
         self.file_build_ids: Dict[str, Set[str]] = {}
@@ -1603,7 +1609,7 @@ class _Index:
             ent = self.entity_by_id[callee_eid]
             _add_edge({"entity_id": callee_eid, "name": _s(ent.get("name")), "condition": [],
                        "certainty": "proved", "source": "callee_entity"}, [], None)
-        elif not edges and callee_name and callee_name not in ("?",):
+        elif not edges and callee_name and callee_name not in ("?",) and not op.get("syntactic"):
             resolved = self.resolve_function(callee_name, build_id=bid, path=path, language=lang)
             if resolved:
                 _add_edge({"entity_id": _s(resolved.get("id")), "name": _s(resolved.get("name")),
@@ -2325,7 +2331,7 @@ class _Index:
             if not doc["has_content"]:
                 continue
             docs_with_content.add(doc["path"])
-            for lineno, line in enumerate(doc["lines"], 1):
+            for lineno, line in enumerate(self._doc_lines(doc), 1):
                 matched: List[Dict[str, Any]] = []
                 ok = True
                 for term in clean_terms:
@@ -2629,7 +2635,7 @@ def _parse_path(cleaned: str) -> Optional[Dict[str, str]]:
 def _parse_callers(index: "_Index", cleaned: str) -> Optional[Dict[str, str]]:
     low = cleaned.casefold()
     known = set(index.functions_named_in_text(cleaned, include_asm=True))
-    name = r"`?([A-Za-z][A-Za-z0-9_]*)`?"
+    name = r"`?([A-Za-z_$][A-Za-z0-9_$]*(?:[.][A-Za-z_$][A-Za-z0-9_$]*)*)`?"
     # callers of X / 调用点 X
     m = re.search(r"(?:callers?\s+(?:of|for)|call\s+sites?\s+(?:of|for)|调用点)\s*(?:为|是|[:：])?\s*" + name, cleaned, re.I)
     if m:
@@ -2637,7 +2643,7 @@ def _parse_callers(index: "_Index", cleaned: str) -> Optional[Dict[str, str]]:
         if target.casefold() not in CALLERS_GENERIC_TARGETS or target in known:
             return {"target": target}
     # X 被谁/哪些 (函数) 调用
-    m = re.search(r"`?([A-Za-z_][A-Za-z0-9_]*)`?\s*(?:是|由)?\s*被\s*(?:谁|哪些|什么|哪个)?\s*(?:函数|方法)?\s*调用", cleaned)
+    m = re.search(name + r"\s*(?:是|由)?\s*被\s*(?:谁|哪些|什么|哪个)?\s*(?:函数|方法)?\s*调用", cleaned)
     if m:
         return {"target": m.group(1)}
     # call / calls / called / calling + target
@@ -2648,7 +2654,8 @@ def _parse_callers(index: "_Index", cleaned: str) -> Optional[Dict[str, str]]:
     if m:
         target = m.group(1)
         explicit_cue = any(k in low for k in ("谁", "who", "where", "callers", "调用点", "call site", "call sites", "被谁", "被哪些"))
-        if target in known:
+        if (target in known or target.casefold() in index.syntax_callees or
+                ("." in target and _target_entity_ids(index, target))):
             if target.casefold() in CALLERS_GENERIC_TARGETS and not explicit_cue:
                 return None
             return {"target": target}
@@ -4213,7 +4220,8 @@ def _run_location(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tup
     file_rec = all_paths.get(chosen) or {}
     total_lines: Optional[int] = None
     if doc is not None and doc.get("has_content"):
-        total_lines = len(doc.get("lines") or [])
+        lines = index._doc_lines(doc)
+        total_lines = len(lines)
     elif isinstance(file_rec.get("lines"), int):
         total_lines = file_rec.get("lines")
     if line < 1 or (total_lines is not None and line > total_lines):
@@ -4225,7 +4233,6 @@ def _run_location(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tup
         end_line_clamped = line
     snippet = ""
     if doc is not None and doc.get("has_content"):
-        lines = doc.get("lines") or []
         chunk = lines[line - 1:min(len(lines), end_line_clamped)]
         snippet = " ".join(x.strip() for x in chunk if x.strip())[:240]
     # 定义 / 操作 / 所在函数
@@ -4619,6 +4626,8 @@ def _add_write_result(index: "_Index", resp: _Response, op: Dict[str, Any], fiel
             suffix_bits.append("下界扣减")
         parts.append("同时关联结论：" + "；".join(suffix_bits) + "（与写入本身的强度分开计）")
     behavior = "；".join(parts) + "。"
+    if op.get("syntactic"):
+        behavior = f"写入候选 · {op.get('source') or op['display']}。运行时对象及结果待确认。"
     # gaps
     gaps: List[str] = []
     if unknown_business:
@@ -4920,6 +4929,8 @@ def _add_read_result(index: "_Index", resp: _Response, op: Dict[str, Any], field
     behavior = "%s读取%s%s；读取点不等于写入点，后续使用需沿关系与数据流核实。" % (
         ("当 %s 时" % _cond_text(conds)) if conds else "无条件", target,
         ("；仅为候选名，非原文事实" if (candidate_name and not unknown_business) else ""))
+    if op.get("syntactic"):
+        behavior = f"读取候选 · {op['display']}。运行时对象待确认。"
     gaps: List[str] = []
     if label is not None and not unknown_business:
         gaps.extend(_candidate_gaps(label, orig))
@@ -4965,6 +4976,38 @@ def _add_read_result(index: "_Index", resp: _Response, op: Dict[str, Any], field
              complete=1.0, path_len=1.0, meta=meta)
 
 
+def _add_unbound_members(index: "_Index", resp: _Response, objects: Sequence[str], kind: str) -> int:
+    """Match a literal property spelling without inventing a field declaration."""
+    added = 0
+    terms = {t.casefold() for t in objects}
+    for op in index.operations:
+        name = op.get("member_name")
+        if not name or op.get("field_entity") or op["kind"] != kind or not op.get("syntactic"):
+            continue
+        if terms and not terms.intersection((name.casefold(), op["display"].casefold())):
+            continue
+        oid, entry = op["id"], op["function"]
+        loc = index.op_location(op)
+        action = "读取" if kind == "read" else "写入"
+        conditions = index.op_conditions(op)
+        result = _make_result(
+            rid="res:operation:" + oid, kind="operation", entity_id=op["entity_id"],
+            operation_id=oid, claim_id=None, title=entry, original_name=name, display_name=None,
+            location=loc, behavior=f"{entry} 中有{action} {op['display']} 的写法。对象类型待确认。",
+            strength="candidate", strength_label=STRENGTH_LABELS["candidate"],
+            evidence=_op_evidence(index, op), gaps=["无法确认成员声明，同名访问可能属于不同对象"],
+            tags=[kind, "unbound_member"], matched_by=["member_name"], reason="按源码成员名匹配",
+            highlight={"location": loc["label"]}, field_id=None, field_name=name, entry=entry,
+            condition=conditions, conditions=conditions)
+        meta = dict(entries=[entry, op["entity_id"]], languages=[op["language"]], paths=[op["path"]],
+                    builds=[], conditions=conditions, condition_groups=[conditions],
+                    entity_kind="operation", entity_kinds=["operation", kind])
+        resp.add("res:operation:" + oid, result, tier="candidate", directness=2.0, binding=0.0,
+                 complete=0.5, path_len=1.0, meta=meta)
+        added += 1
+    return added
+
+
 def _run_field_query(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tuple[str, str]:
     intent = plan["intent"]
     params = plan["params"]
@@ -4972,6 +5015,12 @@ def _run_field_query(index: "_Index", plan: Dict[str, Any], resp: _Response) -> 
     resolved, conflicts, unmatched = _resolve_fields(index, objects) if objects else ([], [], [])
     explain_parts: List[str] = []
     note_parts: List[str] = []
+    if intent in ("field_reads", "field_writes"):
+        count = _add_unbound_members(index, resp, objects, "read" if intent == "field_reads" else "write")
+        if count:
+            note_parts.append(f"{count} 个访问点按成员名匹配，对象类型待确认。")
+            if not resolved and (objects or not index.field_entities):
+                return "按源码中的成员名返回候选位置。", " ".join(note_parts)
     if conflict_txt := conflicts:
         note_parts.append("候选名称冲突：" + "；".join(conflicts))
     if objects:
@@ -5090,7 +5139,14 @@ def _op_sort_key(index: "_Index", op: Dict[str, Any]) -> Tuple[Any, ...]:
 
 def _target_entity_ids(index: "_Index", target: str) -> Set[str]:
     tl = _s(target).casefold()
-    return {_s(e.get("id")) for e in index.func_entities if _s(e.get("name")).casefold() == tl}
+    ids = {_s(e.get("id")) for e in index.func_entities if _s(e.get("name")).casefold() == tl}
+    if "." in tl:
+        for ent in index.func_entities:
+            if ent.get("syntactic"):
+                key = _s(ent.get("qualified_name")).split("::")[-1].split("@")[0].casefold()
+                if key == tl or key.endswith("." + tl):
+                    ids.add(ent["id"])
+    return ids
 
 
 def _edge_hits(index: "_Index", edge: Dict[str, Any], target: str, target_ids: Set[str]) -> bool:
@@ -5710,7 +5766,9 @@ def _run_callers(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tupl
         if not index._is_call_op(op):
             continue
         ei = index.call_edges(op)
-        matched = [e for e in ei["targets"] if _edge_hits(index, e, target, target_ids)]
+        # A spelling such as afterHit may be an alias for a different export.
+        by_spelling = op.get("syntactic_call") and _s(op.get("callee_expr")).casefold() == target.casefold()
+        matched = [e for e in ei["targets"] if by_spelling or _edge_hits(index, e, target, target_ids)]
         if not matched:
             continue
         entries: List[str] = []
@@ -5757,7 +5815,7 @@ def _run_callers(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tupl
             resolved_binding = any(e.get("entity_id") for e in e_here)
             others = _dedup_keep([
                 _s(e.get("name")) for e in ei["targets"]
-                if not _edge_hits(index, e, target, target_ids) and e.get("name")
+                if e not in matched and e.get("name")
             ])
             gaps: List[str] = []
             if not resolved_binding:
@@ -5777,7 +5835,11 @@ def _run_callers(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tupl
             # 证据
             ev: List[Dict[str, Any]] = []
             ev.extend(_op_evidence(index, op))
-            for tent in target_ents:
+            definitions = target_ents
+            if op.get("syntactic"):
+                definitions = [index.entity_by_id[eid] for eid in dict.fromkeys(e.get("entity_id") for e in e_here)
+                               if eid in index.entity_by_id]
+            for tent in definitions:
                 ev.extend(_entity_evidence(index, tent, "%s 定义" % (_s(tent.get("name")) or target)))
             ev = _merge_unique([], ev, key=_evidence_key)
             build_id = index.op_scope(op).get("build_id")
@@ -5787,6 +5849,11 @@ def _run_callers(index: "_Index", plan: Dict[str, Any], resp: _Response) -> Tupl
                 owner_name, loc["label"], target, call_kind, entry_name, _cond_text(conds), scope_txt,
                 ("该调用点是未绑定到具体函数的回调/间接调用，目标只以候选或未知记录。" if not resolved_binding else
                  ("实际调用点与绑定边来自快照；调用发生在此入口/构建，不与其他入口或构建混拼。")))
+            if op.get("syntactic"):
+                where = f"（分支 {_cond_text(conds)}）" if conds else ""
+                names = "、".join(_s(ent.get("qualified_name") or ent.get("name")) for ent in definitions)
+                binding = f"候选目标为 {names}" if names else "调用目标待确认"
+                behavior = f"{entry_name} 在 {loc['label']} 调用 {op.get('callee_expr') or target}{where}。{binding}，未验证运行时绑定。"
             rid = "res:operation:" + oid
             if len(entries) > 1:
                 rid += "@entry:" + entry_name

@@ -344,6 +344,13 @@ class SnapshotBuilder:
         return found
 
     def _analysis_key(self, program: Any, entry: str) -> str:
+        if program.domain == "syntax":
+            # Linked target IDs are inputs too: deleting an export must invalidate
+            # the caller even when its own source did not change.
+            data = [ANALYSIS_VERSION, RULES_VERSION, self.assertions_enabled,
+                    program.path, program.language, program.source_hash, entry,
+                    program.extra["syntax"][entry]]
+            return "fn:" + hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         closure = {entry}
         stack = [entry]
         while stack:
@@ -374,7 +381,7 @@ class SnapshotBuilder:
             self.source_programs[path] = program
             results: Dict[str, Dict[str, Any]] = {}
             for name in program.functions:
-                key = self._analysis_key(program, name)
+                key = self._analysis_key(program, name) if self.cache is not None else None
                 cached = self.cache.get(key) if self.use_cache else None
                 if cached is not None:
                     result = json.loads(json.dumps(cached, ensure_ascii=False))
@@ -382,7 +389,8 @@ class SnapshotBuilder:
                     self.cache_hits += 1
                 else:
                     result = analyze_entry(program, name, assertions_enabled=self.assertions_enabled)
-                    self.cache[key] = json.loads(json.dumps(result, ensure_ascii=False))
+                    if self.cache is not None:
+                        self.cache[key] = json.loads(json.dumps(result, ensure_ascii=False))
                     self.analyzed_functions += 1
                 for rec in result.get("structured_assumptions") or []:
                     rid = rec.get("id") if isinstance(rec, dict) else None
@@ -417,6 +425,8 @@ class SnapshotBuilder:
                     "summary": f"对象类型 {tname}，声明字段 {len(typ.fields)} 个",
                     "fields": field_ids, "behavior_tags": [], "structure_tags": [],
                 }
+                if program.domain == "syntax":
+                    tent["summary"] = f"类型 {tname}，已索引 {len(typ.fields)} 个成员"
                 self.add_entity(tent)
                 self.add_relation("DECLARES", file_id, tid, label=f"声明类型 {tname}",
                                   certainty="proved", span=typ.span, scope={})
@@ -431,9 +441,15 @@ class SnapshotBuilder:
                         "summary": f"{tname} 的字段 {f.name}（{f.type_name or f.kind}）；字段身份按属主与布局限定",
                         "behavior_tags": [], "structure_tags": [],
                     }
+                    inferred = f"{tname}.{f.name}" in program.extra.get("inferred_fields", ())
+                    if program.domain == "syntax":
+                        fent["summary"] = (f"从 this 的写入推测成员 {tname}.{f.name}" if inferred
+                                           else f"成员声明 {tname}.{f.name}")
+                        fent["syntactic"] = True
+                        fent["inferred"] = inferred
                     self.add_entity(fent)
-                    self.add_relation("DECLARES", tid, fid, label=f"声明字段 {f.name}",
-                                      certainty="proved", span=f.span, scope={},
+                    self.add_relation("DECLARES", tid, fid, label=("推测成员 " if inferred else "声明字段 ") + f.name,
+                                      certainty="candidate" if inferred else "proved", span=f.span, scope={},
                                       qualifiers={"owner_type": tname})
             # functions
             for name, fn in program.functions.items():
@@ -460,13 +476,16 @@ class SnapshotBuilder:
                     "entry_address": None, "entry_hex": None,
                     "claim_ids": [],
                 }
+                if res.get("syntactic"):
+                    entity.update(name=res["short_name"], syntactic=True, is_entry_candidate=False)
+                    entity["structure_tags"].append("syntax_only")
                 self.add_entity(entity)
                 self.function_summaries[fid] = res
                 self.add_relation("DECLARES", file_id, fid, label=f"声明函数 {name}",
                                   certainty="proved", span=res["span"], scope={},
                                   qualifiers={"language": program.language})
             for name, fn in program.functions.items():
-                if name in results and results[name]["status"] == "unknown" and results[name].get("reason"):
+                if name in results and not results[name].get("syntactic") and results[name]["status"] == "unknown" and results[name].get("reason"):
                     self.diagnostics.append({
                         "severity": "warning", "code": "analysis-unknown",
                         "path": path, "line": _line_of(fn.span),
@@ -1159,6 +1178,10 @@ class SnapshotBuilder:
             results = self.source_results.get(path, {})
             if not results:
                 continue
+            if program.domain == "syntax":
+                from .syntax_index import publish_syntax
+                publish_syntax(self, program, results, file_id)
+                continue
             # accumulate all call records across entries
             call_groups: Dict[str, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)
             for entry, res in results.items():
@@ -1327,6 +1350,7 @@ class SnapshotBuilder:
             "condition": list(first.get("guards", [])), "strength": "conditional" if (first.get("guards") or has_open) else "proved",
             "evidence_ids": [],
             "callee_name": first.get("callee_name") or callee_expr, "callee_entity": callee_entity,
+            "callee_expr": callee_expr,
             "targets": targets, "target_closure": closure, "call_kind": primary_kind,
             "result": result_text, "effect": effect, "args": list(args),
             "arg_origins": list(primary[1].get("arg_origins", []) or []),
@@ -1484,10 +1508,12 @@ class SnapshotBuilder:
                         "condition_model": _deep(rf["condition_model"]),
                         "prewrite_provider": _deep(rf.get("prewrite_provider")),
                     }
-                    pkey = json.dumps(item, ensure_ascii=False, sort_keys=True)
-                    if pkey not in seen_paths:
-                        seen_paths.add(pkey)
-                        path_models.append(item)
+                    for path_override in rf.get('callee_paths') or [{}]:
+                        model = {**item, **_deep(path_override)}
+                        pkey = json.dumps(model, ensure_ascii=False, sort_keys=True)
+                        if pkey not in seen_paths:
+                            seen_paths.add(pkey)
+                            path_models.append(model)
                 f02 = _deep(f02)
                 f02["path_models"] = path_models
         if kind == "read":
@@ -2091,7 +2117,7 @@ class SnapshotBuilder:
             "fields": len(fields), "relations": len(self.relations), "claims": len(self.claims),
             "operations": len(self.operations), "unknowns": len(unknown_ops),
             "assembly_builds": len(self.builds),
-            "languages": [lang for lang in ("python", "c", "ir", "assembly")
+            "languages": [lang for lang in ("python", "c", "csharp", "javascript", "ir", "assembly")
                           if any(f["language"] == lang for f in files_out)],
             "model_requests": 0, "candidate_names": 0,
         }
@@ -2117,6 +2143,12 @@ class SnapshotBuilder:
                            "赋值、if/else、return、三元选择", "简单 struct 字段声明"],
              "limitations": ["预处理指令、指针运算、数组、位运算、循环与副作用建模受限",
                              "pycparser 负责语法；不调用编译器或执行程序"]},
+            {"id": "csharp", "title": "C# 源码前端", "level": "语法索引",
+             "supported": ["类型、方法与构造函数", "字段和属性读写", "分支与调用候选"],
+             "limitations": ["未验证重载、虚方法分派或数值结果"]},
+            {"id": "javascript", "title": "JavaScript 源码前端", "level": "语法索引",
+             "supported": ["函数、箭头函数与类方法", "成员读写", "分支与调用候选"],
+             "limitations": ["未验证动态属性、运行时绑定或数值结果"]},
             {"id": "ir", "title": "JSON IR v1", "level": "表达式子集 · 可重放",
              "supported": ["int / u32 数值域", "+ − *、if、let、call、unknown"],
              "limitations": ["一个模块同一数值域；不含可变状态，未识别字段显式拒绝"]},

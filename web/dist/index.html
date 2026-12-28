@@ -1,16 +1,111 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#F5F2EA" />
-    <meta name="description" content="CodeAtlas — 把静态语义分析中的证据、条件、候选命名与缺口，变成可核对的阅读视图。" />
-    <title>CodeAtlas · 代码观察站</title>
-    <script type="module" crossorigin src="/assets/index-BnPFC0kO.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-pMtpy9S-.css">
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CodeAtlas</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/assets/workbench.css" />
+</head>
+<body>
+  <div id="app" class="wb">
+    <header class="wb-topbar">
+      <div class="wb-brand">
+        <span class="wb-title">CodeAtlas</span>
+        <span id="ws-root" class="wb-root mono" title="当前项目目录">—</span>
+        <select id="snapshot-select" class="wb-select mono" title="切换已发布快照"></select>
+        <span id="ws-stats" class="wb-stats">—</span>
+      </div>
+
+      <form id="query-form" class="wb-query" autocomplete="off">
+        <select id="query-op" class="wb-select" title="查询动作">
+          <option value="locate">locate · 定位符号</option>
+          <option value="trace">trace · 追踪读写/调用</option>
+          <option value="compare">compare · 结构聚类/函数对比</option>
+        </select>
+        <input
+          id="query-target"
+          class="wb-input mono"
+          type="text"
+          placeholder="输入函数、字段或词元（如 hp、hurt、twice、clamp_sub）…"
+        />
+        <select id="query-kind" class="wb-select" title="按操作类型过滤">
+          <option value="">全部操作</option>
+          <option value="write">write · 写入</option>
+          <option value="read">read · 读取</option>
+          <option value="call">call · 调用</option>
+          <option value="branch">branch · 分支</option>
+        </select>
+        <input
+          id="query-peer"
+          class="wb-input wb-input--peer mono hidden"
+          type="text"
+          placeholder="对比函数（可选，填了即双函数对比）"
+        />
+        <button type="submit" class="wb-btn wb-btn--primary">查询</button>
+      </form>
+
+      <div class="wb-actions">
+        <button id="btn-rebuild-inc" type="button" class="wb-btn" title="增量更新当前工作区索引">增量重建</button>
+        <button id="btn-rebuild-full" type="button" class="wb-btn" title="全量重新分析当前工作区">全量重建</button>
+      </div>
+    </header>
+
+    <div id="status-bar" class="wb-banner hidden" role="status"></div>
+
+    <main class="wb-main">
+      <!-- 左栏：文件与符号导航 -->
+      <aside class="wb-pane wb-left">
+        <div class="wb-pane-head">
+          <div class="wb-tabs">
+            <button type="button" class="wb-tab is-active" data-left-tab="files">文件 <span id="count-files" class="wb-badge">0</span></button>
+            <button type="button" class="wb-tab" data-left-tab="symbols">符号 / 定位 <span id="count-symbols" class="wb-badge">0</span></button>
+          </div>
+          <div class="wb-filter-row">
+            <input id="left-filter" class="wb-input wb-input--sm mono" type="text" placeholder="过滤路径或输入符号名回车定位…" />
+          </div>
+        </div>
+        <div id="left-list" class="wb-pane-body"></div>
+      </aside>
+
+      <!-- 中栏：源码查看器 -->
+      <section class="wb-pane wb-center">
+        <div class="wb-pane-head wb-source-head">
+          <div class="wb-source-meta">
+            <span id="src-path" class="mono wb-source-path">未选择文件</span>
+            <span id="src-info" class="wb-muted"></span>
+          </div>
+          <div class="wb-source-tools">
+            <select id="src-outline" class="wb-select wb-select--sm mono" title="跳转到本文件内的定义">
+              <option value="">文件内符号跳转…</option>
+            </select>
+          </div>
+        </div>
+        <div id="source-body" class="wb-pane-body wb-code-scroll">
+          <div class="wb-empty">从左侧选择文件，或在顶部搜索符号定位到源码。</div>
+        </div>
+      </section>
+
+      <!-- 右栏：关系、追踪与结构对比检查器 -->
+      <aside class="wb-pane wb-right">
+        <div class="wb-pane-head">
+          <div id="insp-header" class="wb-insp-title">
+            <span class="wb-muted">未选择符号</span>
+          </div>
+          <div class="wb-tabs">
+            <button type="button" class="wb-tab is-active" data-right-tab="inspect">关系概览</button>
+            <button type="button" class="wb-tab" data-right-tab="trace">追踪明细</button>
+            <button type="button" class="wb-tab" data-right-tab="compare">结构聚类 / 对比</button>
+            <button type="button" class="wb-tab" data-right-tab="graph">局部关系图</button>
+          </div>
+        </div>
+        <div id="right-body" class="wb-pane-body">
+          <div class="wb-empty">点击源码中的函数/操作，或搜索任意符号，即可在此查看读写、调用链与结构对比。</div>
+        </div>
+        <div id="ownership-slot" class="wb-ownership hidden"></div>
+      </aside>
+    </main>
+  </div>
+  <script type="module" src="/assets/workbench.js"></script>
+</body>
 </html>

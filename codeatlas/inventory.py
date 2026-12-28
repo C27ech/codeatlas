@@ -7,14 +7,25 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .languages import ROLE_BY_SUFFIX, SOURCE_SUFFIXES, looks_like_ir
+
 DEFAULT_EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist",
                          "data", "web", "codeatlas", "tests", "scripts", "docs", "工程框架",
                          "fixtures"}
-SOURCE_SUFFIXES = {".py": "python", ".c": "c", ".json": "ir"}
-ROLE_BY_SUFFIX = {".py": "source", ".c": "source", ".json": "ir",
-                  ".s": "assembly", ".asm": "assembly", ".lst": "listing",
-                  ".md": "document", ".txt": "document"}
 SELECTED_ROLES = {"source", "ir", "assembly"}
+
+
+def fingerprint(path: Path):
+    """Hash all bytes, including non-source assets, without reading a whole asset at once."""
+    state = hashlib.sha256()
+    with path.open("rb") as stream:
+        prefix = stream.read(400)
+        state.update(prefix)
+        size = len(prefix)
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            state.update(block)
+            size += len(block)
+    return state.hexdigest(), size, prefix
 
 
 def _walk(root: Path, excluded_dirs: Optional[Iterable[str]] = None) -> List[str]:
@@ -94,9 +105,7 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
     for rel in paths:
         full = rootp / rel
         try:
-            data = full.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            length = len(data)
+            digest, length, data = fingerprint(full)
             readable = True
         except OSError:
             data = b""
@@ -106,7 +115,7 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
         suffix = Path(rel).suffix.lower()
         role = ROLE_BY_SUFFIX.get(suffix, "other")
         if suffix == ".json":
-            role = "ir" if b'"version"' in data[:400] else "document"
+            role = "ir" if looks_like_ir(full.name, data[:400]) else "document"
         supported = role in SELECTED_ROLES and readable
         if selected_scope is not None:
             selected = rel in selected_scope and supported

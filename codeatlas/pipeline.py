@@ -12,19 +12,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .languages import ROLE_BY_SUFFIX, SOURCE_SUFFIXES, looks_like_ir, source_language
 from . import ANALYSIS_VERSION, RULES_VERSION
 from .builder import SnapshotBuilder
 from .frontends import parse_source, UnsupportedLanguage
-from .inventory import build_inventory
+from .inventory import DEFAULT_EXCLUDED_DIRS as DEFAULT_EXCLUDES, _walk, build_inventory, fingerprint
+from .source_pool import SourcePool
 from .storage_frontend import build_storage_evidence
 from .preprocess import run_preprocess, validate_preprocess
-
-DEFAULT_EXCLUDES = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist",
-                    "data", "web", "codeatlas", "tests", "scripts", "docs", "工程框架",
-                    "fixtures"}
-SOURCE_SUFFIXES = {".py": "python", ".c": "c", ".json": "ir"}
-ROLE_BY_SUFFIX = {".py": "source", ".c": "source", ".json": "ir",
-                  ".s": "assembly", ".asm": "assembly", ".lst": "listing"}
 
 
 @dataclass
@@ -94,22 +89,20 @@ def _auto_discover(root: Path, excludes: set) -> Tuple[List[Dict[str, Any]], Lis
     """
     sources: List[Dict[str, Any]] = []
     assemblies: List[str] = []
-    for p in sorted(root.rglob("*")):
+    for rel in _walk(root, excludes):
+        p = root / rel
         if not p.is_file():
             continue
-        rel_parts = p.relative_to(root).parts
-        if any(part in excludes or part.startswith(".") for part in rel_parts[:-1]):
-            continue
         suffix = p.suffix.lower()
-        rel = p.relative_to(root).as_posix()
         if suffix in (".s", ".asm"):
             assemblies.append(rel)
             continue
         if suffix in SOURCE_SUFFIXES:
             if suffix == ".json":
                 try:
-                    if '"version"' not in p.read_text(encoding="utf-8", errors="ignore")[:200]:
-                        continue
+                    with p.open("rb") as stream:
+                        if not looks_like_ir(p.name, stream.read(400)):
+                            continue
                 except OSError:
                     continue
             sources.append({"path": rel, "role": ROLE_BY_SUFFIX.get(suffix, "source")})
@@ -220,7 +213,7 @@ def _attach_imported_functions(programs_by_path: Dict[str, Any]) -> None:
 def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
                         analysis_cache: Optional[Dict[str, Any]] = None,
                         use_cache: bool = False,
-                        include: Optional[List[str]] = None) -> ProjectInputs:
+                        include: Optional[List[str]] = None, _snapshot_build: bool = False) -> ProjectInputs:
     root = Path(root).resolve()
     cfg_file = _detect_config(root, config_path)
     config: Dict[str, Any] = {}
@@ -263,6 +256,7 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
             else:
                 filtered_sources.append(item)
         sources = filtered_sources
+    pool = SourcePool()
     seen_sources = set()
     programs_by_path: Dict[str, Any] = {}
     for item in sources or []:
@@ -279,19 +273,23 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
                                        "message": "配置引用的输入文件不存在；未把缺失输入视为空分析"})
             continue
         suffix = full.suffix.lower()
-        language = item.get("language") or {"py": "python", "c": "c", "json": "ir"}.get(suffix.lstrip("."), "")
+        language = source_language(item.get("language") or suffix)
         try:
             record = _file_record(root, rel, language, item.get("role") or ROLE_BY_SUFFIX.get(suffix, "source"))
         except OSError as error:
             inputs.diagnostics.append({"severity": "error", "code": "input-unreadable",
                                        "path": rel, "line": 1, "message": f"无法读取输入：{error}"})
             continue
-        inputs.file_records[record["path"]] = record
+        inputs.file_records[record["path"]] = pool.retain(record)
         try:
-            program = parse_source(record["content"], path=record["path"], language=language)
+            if _snapshot_build and language in ("javascript", "csharp"):
+                from .frontends.syntax_cache import for_snapshot
+                program = for_snapshot(record, analysis_cache, use_cache)
+            else:
+                program = parse_source(record["content"], path=record["path"], language=language)
         except (UnsupportedLanguage, ValueError, SyntaxError) as error:
             inputs.diagnostics.append({"severity": "error", "code": "frontend-error",
-                                       "path": record["path"], "line": 1,
+                                       "path": record["path"], "line": getattr(error, "lineno", None) or 1,
                                        "message": f"前端无法解析此输入：{error}"})
             continue
         for diag in program.diagnostics:
@@ -301,6 +299,8 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
         programs_by_path[record["path"]] = program
 
     _attach_imported_functions(programs_by_path)
+    from .syntax_index import link_syntax
+    link_syntax(programs_by_path)
 
     # Optional logical-ownership manifests (multi-upper DAG / path contexts).
     # These are declarations, never executable inputs; malformed files are
@@ -555,20 +555,21 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     elif include is not None:
         analysis_include = include
     inputs = load_project_inputs(root, config_path=config_path, analysis_cache=analysis_cache,
-                                 use_cache=use_cache, include=analysis_include)
+                                 use_cache=use_cache, include=analysis_include, _snapshot_build=True)
     # Read-before/after stability: reject a build whose selected input changed while loading.
-    inv_by_path = {e["path"]: e for e in inventory["entries"]}
+    batch_set = set(batch_paths)
     for entry in inventory["entries"]:
         if not entry.get("selected"):
             continue
-        if batch_limit is not None and entry["path"] not in set(batch_paths):
+        if batch_limit is not None and entry["path"] not in batch_set:
             continue
         full = rootp / entry["path"]
         try:
-            now_hash = hashlib.sha256(full.read_bytes()).hexdigest()
+            now_hash = fingerprint(full)[0]
         except OSError:
             raise RuntimeError("输入在构建期间不可读：%s" % entry["path"])
-        if now_hash != entry["hash"]:
+        loaded = inputs.file_records.get(entry["path"])
+        if now_hash != entry["hash"] or (loaded and loaded["hash"] != now_hash):
             raise RuntimeError("输入在读取前后发生变化，拒绝混合内容发布：%s" % entry["path"])
     inputs.inventory = inventory
     sid = snapshot_id or f"snap_local_{seq:04d}"
@@ -578,7 +579,10 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
         created_at=created_at, published_at=created_at, mode=mode,
         started_at=created_at, duration_ms=0, assertions_enabled=assertions_enabled,
     )
+    if analysis_cache is None:
+        builder.cache = None
     snapshot = builder.build()
+    del builder
     # Real Python storage evidence (alias branches + actual write providers).
     snapshot["storage_evidence"] = build_storage_evidence(
         snapshot, inputs.source_programs, alias_assumptions=alias_assumptions)
@@ -587,7 +591,8 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
     # assembles indexes/checks from already settled results (never reverse
     # infers its own evidence from generated packets).
     from .proof_finalize import finalize_proof, proof_graph_digest
-    snapshot = finalize_proof(snapshot)
+    del inputs
+    snapshot = finalize_proof(snapshot, _owned=True)
     # P11a-d: indexes, automatic fixed checks, usage packets and validation.
     preprocess = run_preprocess(snapshot, batch_limit=prep_batch_limit, cursor=prep_cursor,
                                 requirements=check_requirements)
@@ -605,7 +610,12 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
         snapshot["preprocess"]["manifest"]["publish_state"] = "partial"
         snapshot["preprocess"]["manifest"]["input_batch_incomplete"] = True
         snapshot["preprocess"]["manifest"].setdefault("gaps", []).append("input_batch_scope")
-        snapshot["preprocess"]["frontiers"].append({"kind": "input_batch_resume",
+        frontiers = snapshot["preprocess"]["frontiers"]
+        from .effect_views import Frontiers
+        if isinstance(frontiers, Frontiers):
+            frontiers.actions = list(frontiers.actions)
+            frontiers = frontiers.actions
+        frontiers.append({"kind": "input_batch_resume",
                                                     "next_offset": inventory["batch"].get("next_offset")})
     snapshot["inventory"] = inventory
     snapshot["preprocess"]["manifest"]["inventory_digest"] = inventory.get("digest")

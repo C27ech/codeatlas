@@ -24,3 +24,10 @@ web/.vite/
 .vscode/
 .env
 .env.local
+
+# Local review bundles, zip snapshots & private testbed research (never push to public repo)
+CodeAtlas-*.zip
+CodeAtlas-数学审计*.md
+audit-*/
+docs/review/
+research/

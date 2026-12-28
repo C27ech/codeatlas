@@ -10,9 +10,10 @@ import json
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ANALYSIS_VERSION, RULES_VERSION
-from .checklist import derive_checks, field_source_digest
+from .checklist import derive_checks
+from .effect_views import Effects, Frontiers
 from .query_index import build_index
-from .usage import collect_usage
+from .usage import UsageContext, collect_usage, upstream_chains
 
 PREPROCESS_SCHEMA = "prep-1"
 TEMPLATE_VERSION = "checks-v0.6-1"
@@ -24,9 +25,7 @@ def _checksum(obj: Any) -> str:
 
 
 def _packet_for_field(snapshot: Dict[str, Any], fid: str, usage: Dict[str, Any],
-                      checks: List[Dict[str, Any]]) -> Dict[str, Any]:
-    ent = next((e for e in snapshot.get("entities") or [] if e.get("id") == fid), {})
-    related = [c for c in checks if c.get("subject_id") == fid]
+                      related: List[Dict[str, Any]], ent: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "subject_id": fid, "kind": "field", "path": ent.get("path"),
         "name": ent.get("name"), "original_name": ent.get("qualified_name") or ent.get("name"),
@@ -48,9 +47,7 @@ def _packet_for_field(snapshot: Dict[str, Any], fid: str, usage: Dict[str, Any],
 
 
 def _packet_for_subject(snapshot: Dict[str, Any], subject_id: str, usage: Dict[str, Any],
-                        checks: List[Dict[str, Any]]) -> Dict[str, Any]:
-    ent = next((e for e in snapshot.get("entities") or [] if e.get("id") == subject_id), {})
-    related = [c for c in checks if c.get("subject_id") == subject_id]
+                        related: List[Dict[str, Any]], ent: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "subject_id": subject_id, "kind": ent.get("kind"), "path": ent.get("path"),
         "name": ent.get("name"), "original_name": ent.get("qualified_name") or ent.get("name"),
@@ -89,7 +86,8 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
                    cursor: int = 0,
                    requirements: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     index = build_index(snapshot)
-    entities = {str(e.get("id")): e for e in snapshot.get("entities") or [] if isinstance(e, dict)}
+    ctx = UsageContext(snapshot)
+    entities = ctx.entities
     field_ids = sorted(fid for fid, e in entities.items() if e.get("kind") == "field")
     fn_ids = sorted(fid for fid, e in entities.items() if e.get("kind") == "function")
     other_ids = sorted(fid for fid, e in entities.items()
@@ -137,7 +135,7 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
             # self-describing state records and never re-derive completed tasks.
             while next_subject_index < len(subject_order) and len(derived_checks) < legacy:
                 sid = subject_order[next_subject_index]
-                u = collect_usage(index, snapshot, sid)
+                u = collect_usage(index, snapshot, sid, context=ctx)
                 usage_by_subject[sid] = u
                 part = derive_checks(snapshot, index, {sid: u}, subjects=[sid], requirements=requirements)
                 derived_checks.extend(part.get("checks") or [])
@@ -145,7 +143,7 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
         target = published_count + limit
         while next_subject_index < len(subject_order) and len(derived_checks) < target:
             sid = subject_order[next_subject_index]
-            u = collect_usage(index, snapshot, sid)
+            u = collect_usage(index, snapshot, sid, context=ctx)
             usage_by_subject[sid] = u
             part = derive_checks(snapshot, index, {sid: u}, subjects=[sid], requirements=requirements)
             derived_checks.extend(part.get("checks") or [])
@@ -153,7 +151,7 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
         processed_subjects = list(subject_order[:next_subject_index])
         for sid in processed_subjects:
             if sid not in usage_by_subject:
-                usage_by_subject[sid] = collect_usage(index, snapshot, sid)
+                usage_by_subject[sid] = collect_usage(index, snapshot, sid, context=ctx)
         all_checks = list(derived_checks)
         included_checks = all_checks[:min(target, len(all_checks))]
         complete = (next_subject_index >= len(subject_order)
@@ -180,7 +178,7 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
                           "complete": False}
     else:
         for sid in subject_order:
-            u = collect_usage(index, snapshot, sid)
+            u = collect_usage(index, snapshot, sid, context=ctx)
             usage_by_subject[sid] = u
             processed_subjects.append(sid)
         # Full build derives all applicable checks in one pass (batch mode
@@ -209,18 +207,9 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
         related = checks_by_subject.get(sid, [])
         ent = entities.get(sid) or {}
         if ent.get("kind") == "field":
-            pk = _packet_for_field(snapshot, sid, u, included_checks)
-            # Ensure partial slices never advertise unpublished check IDs.
-            pk["checks"] = [c.get("check_id") for c in related]
-            pk["findings"] = [{"check_id": c.get("check_id"), "finding": c.get("finding"),
-                               "coverage": c.get("coverage")} for c in related]
-            pk["support_refs"] = sorted({s for c in related for s in c.get("supports") or []})
-            pk["gaps"] = sorted({m for c in related for m in c.get("missing") or []})
-            pk["next_actions"] = [a for c in related for a in c.get("next_actions") or []]
-            pk["storage_evidence"] = u.get("storage_evidence") or []
-            packets[sid] = pk
+            packets[sid] = _packet_for_field(snapshot, sid, u, related, ent)
         else:
-            packets[sid] = _packet_for_subject(snapshot, sid, u, related)
+            packets[sid] = _packet_for_subject(snapshot, sid, u, related, ent)
     # Impact base (all functions): reverse callers, write anchors, open frontier.
     impact_base: Dict[str, Any] = {}
     rel_by_type = index.get("relations_by_type") or {}
@@ -287,16 +276,22 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
                      "unsupported": ["arbitrary_pointers", "device_memory", "lifecycle_events"],
                      "gaps": ["real_lifecycle_events"] if asm_exec else []},
     }
+    for lang in ("csharp", "javascript"):
+        if lang in langs:
+            executed = any(e.get("language") == lang and e.get("kind") in ("type", "function")
+                           for e in entities.values())
+            caps[lang] = {"available": True, "executed": executed, "coverage": "partial",
+                          "supported": ["functions", "call_sites", "member_access", "branches", "syntax_ir"],
+                          "unsupported": ["runtime_dispatch", "numeric_proofs", "alias_analysis"],
+                          "gaps": ["syntactic_bindings_only"]}
     for lang in sorted(langs):
         if lang and lang not in caps:
             caps[lang] = {"available": False, "executed": False, "coverage": "not_recorded",
                           "supported": [], "unsupported": ["frontend_not_available"],
                           "gaps": ["no_frontend_for_role"]}
-    frontiers: List[Dict[str, Any]] = []
-    for sid in processed_subjects:
-        for fr in (all_usage.get(sid) or {}).get("frontiers") or []:
-            frontiers.append(dict(fr, subject=sid))
-    frontiers.extend(a for c in included_checks for a in c.get("next_actions") or [])
+    actions = [a for c in included_checks for a in c.get("next_actions") or []]
+    frontier_view = Frontiers(all_usage, actions)
+    frontiers = frontier_view if ctx.shared else list(frontier_view)
     template_ids = sorted({c.get("template_id") for c in included_checks})
     manifest = {
         "schema": PREPROCESS_SCHEMA, "snapshot_id": snapshot.get("id"),
@@ -324,7 +319,8 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
                            "WRITES": sorted((rel_by_type.get("WRITES") or {})
                                             .get("target", {}).get(fid, []))}
                      for fid in field_ids},
-        "source_set_digest": {fid: field_source_digest(snapshot, fid) for fid in field_ids},
+        "source_set_digest": {fid: hashlib.sha256("|".join(index["field_reads"][fid]).encode()).hexdigest()
+                              for fid in field_ids},
         "function_dependencies": {fn: {"callers": impact_base.get(fn, {}).get("reverse_callers") or [],
                                        "callees": impact_base.get(fn, {}).get("callees") or [],
                                        "open_calls": impact_base.get(fn, {}).get("unknown_frontier") or [],
@@ -341,7 +337,7 @@ def run_preprocess(snapshot: Dict[str, Any], *, batch_limit: Optional[int] = Non
         "checks": included_checks,
         "check_summary": _summary_for(included_checks),
         "template_ids": template_ids,
-        "next_actions": [a for c in included_checks for a in c.get("next_actions") or []],
+        "next_actions": actions,
         "impact_base": impact_base,
         "packets": packets,
         "dependencies": dependencies,
@@ -441,7 +437,15 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
     if prep.get("schema") != PREPROCESS_SCHEMA:
         errors.append("preprocess schema mismatch")
 
+    checked_tables = set()
+
     def check_refs(where: str, refs: Any) -> None:
+        if isinstance(refs, Effects) and refs.column == "ids":
+            # A projection can only remove IDs. Validate its underlying IDs once.
+            if id(refs.table) in checked_tables:
+                return
+            checked_tables.add(id(refs.table))
+            refs = (row[2] for row in refs.table)
         for ref in refs or []:
             if str(ref) not in valid:
                 errors.append("%s references missing evidence endpoint %s" % (where, ref))
@@ -590,12 +594,15 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
         for cl in snapshot.get("claims") or []:
             if isinstance(cl, dict) and cl.get("subject"):
                 claims_by_fn.setdefault(str(cl.get("subject")), []).append(str(cl.get("id")))
+        call_in = {}
         call_out: Dict[str, List[str]] = {}
         write_ops_by_fn: Dict[str, List[str]] = {}
         for oid, op in ops_by_id.items():
             fn = str(op.get("entity_id") or "")
             if op.get("kind") == "call":
                 call_out.setdefault(fn, []).append(oid)
+                for target in op.get("targets") or []:
+                    call_in.setdefault(target.get("entity_id"), set()).add(oid)
             elif op.get("kind") == "write":
                 write_ops_by_fn.setdefault(fn, []).append(oid)
         fn_ids = [fid for fid, e in ents.items() if e.get("kind") == "function"]
@@ -603,9 +610,7 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
             item = impact.get(fn_id)
             if not isinstance(item, dict):
                 errors.append("impact_base missing function %s" % fn_id); continue
-            incoming = sorted({oid for oid, op in ops_by_id.items()
-                               if op.get("kind") == "call"
-                               and any(str(t.get("entity_id") or "") == fn_id for t in (op.get("targets") or []))})
+            incoming = sorted(call_in.get(fn_id, ()))
             outgoing = sorted(call_out.get(fn_id, []))
             writes = sorted(write_ops_by_fn.get(fn_id, []))
             opens: List[str] = []
@@ -649,8 +654,26 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
     # Usage events/chains must be derivable from real traces and call graph.
     usage = prep.get("usage") if isinstance(prep.get("usage"), dict) else {}
     if isinstance(prep.get("usage"), dict):
-        traces = snapshot.get("field_traces") or {}
-        ops_by_id = {str(o.get("id")): o for o in snapshot.get("operations") or [] if isinstance(o, dict)}
+        # Recompute from source facts, independently of the published indexes.
+        ops_by_id = ops
+        field_access, rev, by_field_events = {}, {}, {}
+        name_of = {eid: str(ent.get("name") or eid) for eid, ent in ents.items()}
+        for oid, op in ops.items():
+            kind, owner = op.get("kind"), op.get("entity_id")
+            if kind in ("read", "write"):
+                field_access.setdefault((op.get("field_entity"), kind), []).append(oid)
+            if kind == "call" and owner:
+                for target in op.get("targets") or []:
+                    if target.get("entity_id"):
+                        rev.setdefault(target["entity_id"], set()).add(owner)
+        for fn_id, trace in (snapshot.get("field_traces") or {}).items():
+            for ev in trace or []:
+                source = ev.get("source_op")
+                op = ops.get(source, {})
+                if ev.get("kind") == "read" and op.get("kind") == "read":
+                    by_field_events.setdefault(op.get("field_entity"), []).append({
+                        "entry_id": fn_id, "event_seq": ev.get("seq"), "source_op": source,
+                        "line": ev.get("line"), "col": ev.get("col"), "location": ev.get("location")})
         for fid, ent in ents.items():
             if ent.get("kind") != "field":
                 continue
@@ -661,60 +684,25 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
                 continue
             if not isinstance(u, dict):
                 errors.append("usage[%s] not object" % fid); continue
-            read_ops = sorted(oid for oid, op in ops_by_id.items()
-                              if op.get("kind") == "read" and op.get("field_entity") == fid)
-            write_ops = sorted(oid for oid, op in ops_by_id.items()
-                               if op.get("kind") == "write" and op.get("field_entity") == fid)
+            read_ops = sorted(field_access.get((fid, "read"), ()))
+            write_ops = sorted(field_access.get((fid, "write"), ()))
             if sorted(u.get("read_sites") or []) != read_ops:
                 errors.append("usage[%s].read_sites diverges from operations" % fid)
             if sorted(u.get("write_sites") or []) != write_ops:
                 errors.append("usage[%s].write_sites diverges from operations" % fid)
-            expected_events: List[Dict[str, Any]] = []
-            for fn_id, trace in traces.items():
-                for ev in trace or []:
-                    if ev.get("kind") == "read" and ev.get("source_op") in read_ops:
-                        expected_events.append({"entry_id": fn_id, "event_seq": ev.get("seq"),
-                                                "source_op": ev.get("source_op"),
-                                                "line": ev.get("line"), "col": ev.get("col"),
-                                                "location": ev.get("location")})
+            expected_events = by_field_events.get(fid, [])
             if u.get("event_refs") != expected_events:
                 errors.append("usage[%s].event_refs diverge from field traces" % fid)
-            reader_ids: List[str] = []
-            for oid in read_ops:
-                op = ops_by_id.get(oid) or {}
-                eid = str(op.get("entity_id") or "")
-                if eid and eid not in reader_ids:
-                    reader_ids.append(eid)
+            reader_ids = list(dict.fromkeys(ops_by_id[oid]["entity_id"] for oid in read_ops
+                                            if ops_by_id[oid].get("entity_id")))
             if list(u.get("direct_reader_ids") or []) != reader_ids:
                 errors.append("usage[%s].direct_reader_ids diverge from read operations" % fid)
-            rev: Dict[str, List[str]] = {}
-            for oid, op in ops_by_id.items():
-                if op.get("kind") != "call":
-                    continue
-                owner = str(op.get("entity_id") or "")
-                for t in op.get("targets") or []:
-                    tid = str(t.get("entity_id") or "")
-                    if owner and tid and owner not in rev.setdefault(tid, []):
-                        rev[tid].append(owner)
             expected_callers = sorted({c for rid in reader_ids for c in rev.get(rid, [])})
             if sorted(u.get("direct_reader_caller_ids") or []) != expected_callers:
                 errors.append("usage[%s].direct_reader_caller_ids diverge from call graph" % fid)
-            def _chains(fn: str, seen: tuple = (), cap: int = 128) -> List[List[str]]:
-                if fn in seen:
-                    return [[fn]]
-                callers = [c for c in sorted(rev.get(fn, [])) if c not in seen]
-                if not callers:
-                    return [[fn]]
-                out: List[List[str]] = []
-                for c in callers:
-                    for up in _chains(c, seen + (fn,), cap):
-                        out.append(up + [fn])
-                        if len(out) >= cap:
-                            return out
-                return out
             known: List[List[str]] = []
             for rid in reader_ids:
-                for ch in _chains(rid, ()):
+                for ch in upstream_chains(rid, rev):
                     if len(ch) > 1 and ch not in known:
                         known.append(ch)
                     if len(known) >= 512:
@@ -724,7 +712,6 @@ def validate_preprocess(snapshot: Dict[str, Any]) -> List[str]:
             known.sort(key=lambda ch: (-len(ch), ch))
             if list(u.get("known_chain_ids") or []) != known:
                 errors.append("usage[%s].known_chains diverge from call graph" % fid)
-            name_of = {eid: str((ents.get(eid) or {}).get("name") or eid) for eid in ents}
             expected_names = [[name_of.get(x, x) for x in ch] for ch in known]
             if list(u.get("known_chains") or []) != expected_names:
                 errors.append("usage[%s].known_chain names diverge from call graph" % fid)
@@ -755,7 +742,9 @@ def diff_preprocess(old: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]
     # unrelated new function leaves the field material untouched.
     old_usage = old.get("usage") if isinstance(old.get("usage"), dict) else {}
     new_usage = new.get("usage") if isinstance(new.get("usage"), dict) else {}
-    def _usage_fp(u: Any) -> str:
+    shared_pairs = {}
+
+    def _usage_fp(u: Any, skip_effects: bool) -> str:
         if not isinstance(u, dict):
             return ""
         picked = {k: u.get(k) for k in (
@@ -764,13 +753,25 @@ def diff_preprocess(old: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]
             "direct_reader_callers", "direct_reader_caller_ids",
             "known_chains", "proved_call_site_ids", "candidate_call_site_ids",
             "open_effects", "storage_evidence")}
+        if skip_effects:
+            picked.pop('open_effects')
         return hashlib.sha256(json.dumps(picked, sort_keys=True, ensure_ascii=False,
                                          default=str).encode("utf-8")).hexdigest()
     dependency_changes = []
+    already = set(invalidated)
     for sid in sorted(set(old_usage) | set(new_usage)):
-        if _usage_fp(old_usage.get(sid)) != _usage_fp(new_usage.get(sid)):
+        left, right = old_usage.get(sid), new_usage.get(sid)
+        a = left.get('open_effects') if isinstance(left, dict) else None
+        b = right.get('open_effects') if isinstance(right, dict) else None
+        skip = False
+        if isinstance(a, Effects) and isinstance(b, Effects) and a.excluded == b.excluded:
+            key = id(a.table), id(b.table)
+            if key not in shared_pairs:
+                shared_pairs[key] = a.table == b.table
+            skip = shared_pairs[key]
+        if _usage_fp(left, skip) != _usage_fp(right, skip):
             dependency_changes.append(sid)
-            if sid not in invalidated:
+            if sid not in already:
                 invalidated.append(sid)
     invalidated.sort()
     old_checks = {c.get("check_id"): c for c in old.get("checks") or []}

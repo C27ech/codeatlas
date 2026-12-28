@@ -6,6 +6,7 @@ the declared numeric domain.
 """
 from __future__ import annotations
 
+from bisect import bisect_right, insort
 import json
 import re
 from collections import defaultdict
@@ -288,19 +289,33 @@ class _Structure:
         eligible = [e for e in self.functions
                     if "structural_only" not in (e.get("behavior_tags") or [])]
         feats = {e["id"]: self._feature_groups(e) for e in eligible}
-        candidates = []
-        n = len(eligible)
-        for i in range(n):
-            a = eligible[i]
-            for j in range(i + 1, n):
-                b = eligible[j]
-                fa, fb = feats[a["id"]], feats[b["id"]]
+        # All members of a class have identical score inputs. Preserve the
+        # original source/target orientation (input order), including ties.
+        classes = defaultdict(list)
+        for pos, ent in enumerate(eligible):
+            features = feats[ent['id']]
+            key = (tuple(frozenset(v) for v in features.values()), ent.get('domain'),
+                   json.dumps(ent.get('poly_signature'), sort_keys=True), ent.get('build_id') is not None)
+            classes[key].append(pos)
+        blocks = list(classes.values())
+        by_id = [sorted(block, key=lambda pos: eligible[pos]['id']) for block in blocks]
+        caps = {'source': 12, 'mixed': 6, 'asm': 6}
+        winners = {group: [] for group in caps}
+        weights = {'operations': 0.38, 'adjacency': 0.27, 'control': 0.17, 'effects': 0.18}
+        for ix, left in enumerate(blocks):
+            a = eligible[left[0]]
+            fa = feats[a['id']]
+            for jx in range(ix, len(blocks)):
+                right = blocks[jx]
+                if ix == jx and len(left) == 1:
+                    continue
+                b = eligible[right[0]]
+                fb = feats[b['id']]
                 dims = {k: round(_jaccard(fa[k], fb[k]), 3) for k in ("operations", "adjacency", "control", "effects")}
                 same_poly = (a.get("domain") == b.get("domain") and bool(a.get("poly_signature"))
                              and a.get("poly_signature") == b.get("poly_signature"))
                 # Require real comparable evidence, not two empty feature sets. Shared
                 # generic tags (e.g. "pure_candidate") alone are not a structural match.
-                weights = {"operations": 0.38, "adjacency": 0.27, "control": 0.17, "effects": 0.18}
                 comparable = [k for k in weights if (fa[k] or fb[k])]
                 if len(comparable) < 2:
                     continue
@@ -321,6 +336,32 @@ class _Structure:
                     group = "mixed"
                 else:
                     group = "source"
+                best, cap = winners[group], caps[group]
+                if len(best) == cap and score < -best[-1][0]:
+                    continue
+                # In each direction visit sources in tie-break order. Targets
+                # stay in input order so bisect can enforce source < target.
+                directions = [(by_id[ix], right)]
+                if ix != jx:
+                    directions.append((by_id[jx], left))
+                for sources, targets in directions:
+                    for src in sources:
+                        sid = eligible[src]['id']
+                        if len(best) == cap and (-score, sid) > best[-1][:2]:
+                            break
+                        for pos in range(bisect_right(targets, src), len(targets)):
+                            dst = targets[pos]
+                            rank = (-score, sid, eligible[dst]['id'])
+                            if len(best) < cap or rank < best[-1][:3]:
+                                insort(best, (*rank, src, dst, dims))
+                                if len(best) > cap:
+                                    best.pop()
+
+        selected = []
+        for group, best in winners.items():
+            for negative, sid, tid, src, dst, dims in best:
+                a, b = eligible[src], eligible[dst]
+                fa, fb = feats[sid], feats[tid]
                 shared_tokens = set().union(*[fa[k] & fb[k] for k in fa])
                 diff_tokens = set().union(*[fa[k] ^ fb[k] for k in fa])
 
@@ -348,27 +389,9 @@ class _Structure:
                 differences = sorted({token_label(t) for t in diff_tokens})
                 if _source_label(a) != _source_label(b):
                     differences.append("来源不同：" + _source_label(a) + " / " + _source_label(b))
-                candidates.append({
-                    "source": a["id"], "target": b["id"], "group": group,
-                    "score": score, "dimensions": dims,
-                    "shared": shared[:8], "differences": differences[:8],
-                })
-        candidates.sort(key=lambda p: (-p["score"], p["source"], p["target"]))
-        # Keep a balanced set: source pairs first, then assembly/mixed.
-        selected: List[Dict[str, Any]] = []
-        seen = set()
-        for group, cap in (("source", 12), ("mixed", 6), ("asm", 6)):
-            count = 0
-            for p in candidates:
-                key = tuple(sorted((p["source"], p["target"])))
-                if p["group"] != group or key in seen:
-                    continue
-                selected.append(p)
-                seen.add(key)
-                count += 1
-                if count >= cap:
-                    break
-        selected.sort(key=lambda p: (-p["score"], p["source"], p["target"]))
+                selected.append(dict(source=sid, target=tid, group=group, score=-negative,
+                                     dimensions=dims.copy(), shared=shared[:8], differences=differences[:8]))
+        selected.sort(key=lambda p: (-p['score'], p['source'], p['target']))
         return selected
 
     # ---------------- hubs ----------------

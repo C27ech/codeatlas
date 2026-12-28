@@ -263,10 +263,9 @@ def _callee_parts(func: ast.AST) -> Tuple[str, str, bool, Optional[str]]:
     if isinstance(func, ast.Name):
         return func.id, func.id, False, None
     if isinstance(func, ast.Attribute):
-        dotted = _dotted(func)
-        if dotted is not None:
-            base = _dotted(func.value)
-            return dotted, func.attr, True, base
+        base = _dotted(func.value)
+        if base is not None:
+            return base + '.' + func.attr, func.attr, True, base
         base = _unparse(func.value) or ""
         spelling = (base + "." + func.attr) if base else func.attr
         return spelling, func.attr, True, base or None
@@ -348,18 +347,44 @@ class _Analyzer:
     def _walk(self, node: Optional[ast.AST]) -> None:
         if node is None:
             return
-        if isinstance(node, _FUNCTION_NODES):
+        # These cannot contain definitions, imports or nested calls. Attribute
+        # chains may still start with a call, so continue at their base.
+        while type(node) is ast.Attribute:
+            node = node.value
+        kind = type(node)
+        if kind is ast.Name or kind is ast.Constant or not node._fields:
+            return
+        if kind is ast.Call:
+            self._record_call(node)
+            # Visit the three Call fields directly, in AST order. Keyword
+            # names are strings, but their values may contain nested calls.
+            walk = self._walk
+            if type(node.func) is not ast.Name:
+                walk(node.func)
+            for arg in node.args:
+                walk(arg)
+            for keyword in node.keywords:
+                walk(keyword.value)
+            return
+        if kind in _FUNCTION_NODES:
             self._visit_function(node)
             return
-        if isinstance(node, ast.ClassDef):
+        if kind is ast.ClassDef:
             self._visit_class(node)
             return
-        if isinstance(node, ast.Call):
-            self._record_call(node)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        if kind is ast.Import or kind is ast.ImportFrom:
             self._record_import(node)
-        for child in ast.iter_child_nodes(node):
-            self._walk(child)
+            return
+        # Avoid two nested iterator generators per syntax node on large files.
+        walk = self._walk
+        for field in node._fields:
+            item = getattr(node, field, None)
+            if isinstance(item, list):
+                for child in item:
+                    if isinstance(child, ast.AST):
+                        walk(child)
+            elif isinstance(item, ast.AST):
+                walk(item)
 
     def _push_scope(self, name: str, kind: str) -> None:
         self._scope_path.append(name)

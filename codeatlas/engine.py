@@ -207,11 +207,25 @@ class State:
     field_events: List[Dict[str, Any]] = field(default_factory=list)
     # Active parent chain of framework call events for this execution path.
     call_event_stack: List[str] = field(default_factory=list)
+    # Concrete path prefixes at the last call join. Later events and assumptions
+    # are common suffixes, appended lazily when the paths are needed.
+    return_paths: Optional[List[Tuple[list, list, list]]] = None
+    join_offsets: Tuple[int, int, int] = (0, 0, 0)
+
+    def evidence_paths(self):
+        if self.return_paths is None:
+            yield self.field_events, self.assumptions, self.guards
+            return
+        e, a, g = self.join_offsets
+        for events, assumptions, guards in self.return_paths:
+            yield (events + self.field_events[e:], assumptions + self.assumptions[a:],
+                   guards + self.guards[g:])
 
     def copy(self) -> "State":
         return State(dict(self.env), dict(self.env_types), dict(self.heap), list(self.guards),
                      set(self.stale_locs), int(self.unknown_epoch), dict(self.field_contents),
-                     list(self.assumptions), list(self.field_events), list(self.call_event_stack))
+                     list(self.assumptions), list(self.field_events), list(self.call_event_stack),
+                     self.return_paths, self.join_offsets)
 
 
 @dataclass
@@ -337,6 +351,24 @@ class _Analyzer:
         self._call_occurrences: Dict[Tuple[str, str], int] = {}
         self._call_event_counter: Dict[str, int] = {}
         self._field_event_counter = 0
+        self._python_locals: Dict[str, set] = {}
+
+    def _check_unbound_local(self, fn_name: str, name: str, span: Span) -> None:
+        # Called only for names missing from the current path's environment.
+        # Python binds assignment targets throughout the lexical function.
+        if fn_name not in self._python_locals:
+            fn, _ = self._function(fn_name)
+            pending = list(fn.body) if fn and fn.language == 'python' else []
+            names = set()
+            while pending:
+                stmt = pending.pop()
+                if stmt.target and stmt.target.kind == 'name':
+                    names.add(stmt.target.name)
+                pending.extend(stmt.body)
+                pending.extend(stmt.orelse)
+            self._python_locals[fn_name] = names
+        if name in self._python_locals[fn_name]:
+            raise EvalError(f"未绑定的名称 {name}（局部赋值前读取）", span, "unbound_name")
 
     # ---------- assumptions ----------
     def add_assumption(self, text: str) -> None:
@@ -915,6 +947,7 @@ class _Analyzer:
             name = expr.name or ""
             if name in state.env:
                 return state.env[name]
+            self._check_unbound_local(current_fn, name, expr.span)
             resolved_fn, _resolved_path = self._function(name)
             if resolved_fn is not None:
                 return Val(RULE, "fn", name)
@@ -1189,6 +1222,7 @@ class _Analyzer:
         # the builtin. Only genuinely unbound builtins take the pure numeric path.
         resolved_before = None
         if func_expr.tag == "name" and func_expr.name not in state.env:
+            self._check_unbound_local(current_fn, func_expr.name or "", func_expr.span)
             resolved_before, _rp = self._function(func_expr.name or "")
         # Built-in pure numeric helpers are modelled, not treated as external calls.
         if (func_expr.tag == "name" and func_expr.name in BUILTINS and func_expr.name not in state.env
@@ -1481,7 +1515,8 @@ class _Analyzer:
         callee_state = State(local_env, local_types, state.heap, list(state.guards),
                              set(state.stale_locs), int(state.unknown_epoch), state.field_contents,
                              list(state.assumptions) + list(contract_records), list(state.field_events),
-                             list(state.call_event_stack) + ([call_event["id"]] if call_event else []))
+                             list(state.call_event_stack) + ([call_event["id"]] if call_event else []),
+                             state.return_paths, state.join_offsets)
         local_returns: List[Dict[str, Any]] = []
         new_stack = list(stack) + [name]
         old_stack = getattr(self, "_stack_now", None)
@@ -1493,19 +1528,30 @@ class _Analyzer:
         if rest:
             if fn.return_kind == VOID:
                 for st in rest:
-                    local_returns.append({"value": Val(VOID, "literal", None), "guards": tuple(st.guards), "span": fn.span})
+                    local_returns.append({"value": Val(VOID, "literal", None), "guards": tuple(st.guards), "span": fn.span, "state": st})
             else:
                 raise EvalError(f"{name} 存在未返回值就结束的正常路径", fn.span, "missing_return")
         if not local_returns:
             raise EvalError(f"{name} 没有正常返回路径（仅异常或不可达）", fn.span, "no_normal_return")
         # The caller still has one state. Keep all possible callee writes
         # as barriers until a path-sensitive return summary is available.
-        state.field_events.extend(self.session.field_events[first_callee_event:])
+        callee_events = self.session.field_events[first_callee_event:]
+        # A possible write is a barrier, not necessarily a provider. Never
+        # select the last traversed sibling as the caller's definite value.
+        ret_states = [r.get("state") for r in local_returns if isinstance(r.get("state"), State)]
+        if caller_fn is not None and any(e['kind'] == 'write' for e in callee_events):
+            definite = {e['event_id'] for e in callee_events if e['kind'] == 'write'}
+            if len(ret_states) != len(local_returns):
+                definite.clear()
+            for st in ret_states:
+                definite.intersection_update(e['event_id'] for e in st.field_events
+                                             if not e.get('possible_only'))
+            callee_events = [dict(e, possible_only=True)
+                             if e['kind'] == 'write' and e['event_id'] not in definite else e
+                             for e in callee_events]
+        state.field_events.extend(callee_events)
         # Propagate merged effect state (stale locations + unknown-call epoch) back
         # into the caller. Heap is shared; local env bindings are not leaked.
-        ret_states = [r.get("state") for r in local_returns if isinstance(r.get("state"), State)]
-        if not ret_states and rest:
-            ret_states = list(rest)
         if ret_states:
             union_stale: set = set()
             max_epoch = int(state.unknown_epoch)
@@ -1516,6 +1562,20 @@ class _Analyzer:
             state.unknown_epoch = max_epoch
         for rec in contract_records:
             self._record_structured_assumption(state, rec)
+        if caller_fn is not None:
+            paths = []
+            for exit_state in ret_states:
+                for events, assumptions, guards in exit_state.evidence_paths():
+                    if len(paths) >= MAX_PATHS:
+                        raise EvalError('跨调用路径合并超过预算', fn.span, 'analysis_budget')
+                    paths.append((list(events), list(assumptions), list(guards)))
+            if len(paths) == 1:
+                # Even a straight-line helper may have its own nested obligations.
+                for rec in paths[0][1]:
+                    self._record_structured_assumption(state, rec)
+            if len(paths) > 1 or (paths and paths[0][0] != state.field_events):
+                state.return_paths = paths
+                state.join_offsets = len(state.field_events), len(state.assumptions), len(state.guards)
         return self.merge_returns(local_returns)
 
     def merge_returns(self, returns: List[Dict[str, Any]]) -> Val:
@@ -1591,6 +1651,8 @@ class _Analyzer:
         state.guards.append((test, expected))
         fn_name = current_fn or self.entry
         cond = self._condition_from_val(test, fn_name, state)
+        if cond is None:
+            cond = _cond.annotate({'node': 'opaque', 'text': str(test)})
         if cond is not None:
             if not expected:
                 cond = _cond.cond_not(cond)
@@ -2039,8 +2101,12 @@ class _Analyzer:
                 unresolved_reason = "unknown_call_before_read_may_change_field"
             elif kind == "write":
                 if ev.get("loc_key") == loc and ev.get("object_id") == obj:
-                    provider_write = ev
-                    unresolved_reason = None
+                    if ev.get('possible_only'):
+                        provider_write = None
+                        unresolved_reason = 'callee_write_path_not_resolved'
+                    else:
+                        provider_write = ev
+                        unresolved_reason = None
                 elif (ev.get("owner_type") == owner and ev.get("field") == field
                       and ev.get("object_id") not in (None, obj)):
                     provider_write = None
@@ -2169,6 +2235,18 @@ class _Analyzer:
             "prewrite_provider": provider,
             "path_assumptions": _import_copy(bundle["path_assumptions"]),
         }
+        if state.return_paths is not None:
+            alternatives = []
+            for events, assumptions, guards in state.evidence_paths():
+                path = state.copy()
+                path.field_events, path.assumptions, path.guards = events, assumptions, guards
+                path.return_paths = None
+                alternatives.append({
+                    'guards': _guard_strings(guards),
+                    'path_assumptions': _import_copy(assumptions),
+                    'prewrite_provider': self._prewrite_provider(old_val, terms['old_ir'], path, current_fn),
+                })
+            f02['callee_paths'] = alternatives
         if blocked:
             f02["coverage"] = "partial"
             unknowns: List[str] = []
@@ -2604,6 +2682,13 @@ def analyze_entry(program: ProgramModel, entry: str, bindings: Optional[Dict[str
                   alias_constraints: Optional[Dict[Any, str]] = None,
                   assertions_enabled: bool = True) -> Dict[str, Any]:
     """Analyze one entry and return a JSON-friendly summary with claims inputs."""
+    if program.domain == "syntax":
+        from .syntax_index import syntax_report
+        if entry not in program.functions:
+            raise AnalysisInputError(f"未找到入口 {entry}")
+        if bindings or alias_constraints:
+            raise AnalysisInputError("语法索引不支持绑定或别名假设")
+        return syntax_report(program, entry, assertions_enabled)
     return _Analyzer(program, entry, bindings, alias_constraints,
                      assertions_enabled=assertions_enabled).run()
 

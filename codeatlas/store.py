@@ -15,7 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import ANALYSIS_VERSION
+from . import ANALYSIS_VERSION, snapshot_pages, relational
+from .build_cache import BuildCache
 
 
 def now_iso() -> str:
@@ -24,15 +25,24 @@ def now_iso() -> str:
 
 class Store:
     def __init__(self, path: str | Path, root: str | Path, project_id: str = "default",
-                 project_name: Optional[str] = None):
+                 project_name: Optional[str] = None, *, read_only: bool = False):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
         self.root = Path(root).resolve()
         self.project_id = project_id
         self.lock = threading.RLock()
-        self._init_db(project_name)
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._init_db(project_name)
+        elif not self.path.is_file():
+            raise FileNotFoundError(self.path)
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            conn = sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro', uri=True,
+                                   timeout=15.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            return conn
         conn = sqlite3.connect(str(self.path), timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -76,6 +86,13 @@ class Store:
                         source_hash TEXT, raw_json TEXT NOT NULL,
                         UNIQUE(project_id, seq)
                     );
+                    CREATE TABLE IF NOT EXISTS snapshot_pages (
+                        digest TEXT PRIMARY KEY, payload BLOB NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS snapshot_headers (
+                        snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id) ON DELETE CASCADE,
+                        summary_json TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS project_state (
                         project_id TEXT PRIMARY KEY, current_snapshot_id TEXT, updated_at TEXT
                     );
@@ -118,6 +135,7 @@ class Store:
                     );
                     """
                 )
+                relational.initialize(conn)
                 now = now_iso()
                 conn.execute(
                     "INSERT OR IGNORE INTO projects(id, name, root_path, created_at, updated_at) VALUES (?,?,?,?,?)",
@@ -201,12 +219,52 @@ class Store:
                 "INSERT INTO snapshots(id,project_id,seq,label,status,parent_id,created_at,published_at,source_hash,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (raw["id"], self.project_id, raw["seq"], raw.get("label"), raw.get("status", "published"),
                  raw.get("parent_id"), raw.get("created_at"), raw.get("published_at"), raw.get("source_hash"),
-                 json.dumps(raw, ensure_ascii=False)),
+                 snapshot_pages.encode(conn, raw)),
             )
+            relational.publish(conn, raw)
+            summary = {key: raw.get(key) for key in ("stats", "rebuild")}
+            conn.execute("INSERT INTO snapshot_headers(snapshot_id,summary_json) VALUES(?,?)",
+                         (raw["id"], json.dumps(summary, ensure_ascii=False)))
             if set_current:
                 conn.execute("UPDATE project_state SET current_snapshot_id=?, updated_at=? WHERE project_id=?",
                              (raw["id"], now_iso(), self.project_id))
             conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (now_iso(), self.project_id))
+
+    def publish_workspace(self, **options):
+        from .stream_build import stream
+        return stream(self, **options)
+
+    def query_indexed(self, op, target, *, snapshot_id=None, **options):
+        with self.read() as db:
+            db.execute('PRAGMA query_only=ON')
+            db.execute('BEGIN')
+            if snapshot_id is None:
+                snapshot_id = db.execute('SELECT current_snapshot_id FROM project_state WHERE project_id=?',
+                                         (self.project_id,)).fetchone()[0]
+            return relational.query(db, self.project_id, snapshot_id, op, target, **options)
+
+    def query_request(self, req, envelope=None):
+        """Route indexed operations before any legacy snapshot access."""
+        from . import query_api
+        sid,op=req.get('snapshot'),req.get('op')
+        if not isinstance(sid,str) or not sid:
+            return query_api._err(None,'invalid_query','需要明确的快照版本',req)
+        if req.get('v')==relational.VERSION:
+            args=req.get('args')
+            if (envelope or set(req)-{'v','op','snapshot','args'} or not isinstance(args,dict)
+                    or 'target' not in args or set(args)-{'target','anchor_entity','anchor_path',
+                         'expected_type','kind','module','limit','offset','detail_offset','shape','peer_target'}):
+                return query_api._err(None,'invalid_query','不支持的范围、权限或参数',req)
+            try:
+                return self.query_indexed(op,snapshot_id=sid,**args)
+            except ValueError as error:
+                return query_api._err(None,'invalid_query',str(error),req)
+        if op=='inspect':
+            with self.read() as db:
+                return relational.inspect_v1(db,self.project_id,req,envelope)
+        if op in ('locate','trace','compare'):
+            return query_api._err(None,'invalid_query','请使用 ca-index-1',req)
+        return query_api.execute_query(self.get_snapshot_raw(sid),req,envelope)
 
     def activate_snapshot(self, snapshot_id: str) -> bool:
         """Validate the target inside the activation transaction, then switch.
@@ -222,7 +280,7 @@ class Store:
             if row is None:
                 return False
             try:
-                raw = json.loads(row["raw_json"])
+                raw = snapshot_pages.decode(conn, row["raw_json"], snapshot_id)
             except Exception as exc:
                 raise ValueError("stored snapshot JSON unreadable: %s" % type(exc).__name__)
             proof_errors = proof_snapshot_validation_errors(raw, deep=True)
@@ -251,7 +309,7 @@ class Store:
                                (snapshot_id, self.project_id)).fetchone()
             if row is None:
                 return None
-            raw = json.loads(row["raw_json"])
+            raw = snapshot_pages.decode(conn, row["raw_json"], snapshot_id)
             if isinstance(raw, dict) and str(raw.get("analysis_version") or "") == ANALYSIS_VERSION:
                 from .proof_finalize import proof_snapshot_validation_errors
                 try:
@@ -263,48 +321,35 @@ class Store:
                     raw["proof_validation_errors"] = qerrs[:12]
             return raw
 
-    def get_snapshot_row(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+    def _summaries(self, snapshot_id=None):
+        # Legacy rows have no header. Read at most one such document at a time.
+        sql = """SELECT s.id,s.seq,s.label,s.status,s.parent_id,s.created_at,
+                        s.published_at,s.source_hash,COALESCE(h.summary_json,s.raw_json) AS summary
+                 FROM snapshots s LEFT JOIN snapshot_headers h ON s.id=h.snapshot_id
+                 WHERE s.project_id=?"""
+        args = [self.project_id]
+        if snapshot_id is not None:
+            sql += " AND s.id=?"
+            args.append(snapshot_id)
         with self.read() as conn:
-            row = conn.execute(
-                "SELECT id,seq,label,status,parent_id,created_at,published_at,source_hash,raw_json FROM snapshots WHERE id=? AND project_id=?",
-                (snapshot_id, self.project_id)).fetchone()
-            if row is None:
-                return None
-            out = dict(row)
-            raw = json.loads(out.pop("raw_json"))
-            out["stats"] = raw.get("stats")
-            out["rebuild"] = raw.get("rebuild")
-            return out
+            for row in conn.execute(sql + " ORDER BY s.seq DESC", args):
+                item = dict(row)
+                raw = json.loads(item.pop("summary"))
+                if raw.get("storage") == snapshot_pages.FORMAT:
+                    raise ValueError("missing snapshot summary")
+                item.update(stats=raw.get("stats"), rebuild=raw.get("rebuild"))
+                yield item
+
+    def get_snapshot_row(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        return next(self._summaries(snapshot_id), None)
 
     def list_snapshot_summaries(self) -> List[Dict[str, Any]]:
         current = self.current_snapshot_id()
-        with self.read() as conn:
-            rows = conn.execute(
-                "SELECT id,seq,label,status,parent_id,created_at,published_at,source_hash,raw_json FROM snapshots WHERE project_id=? ORDER BY seq DESC",
-                (self.project_id,)).fetchall()
-        out = []
-        for row in rows:
-            raw = json.loads(row["raw_json"])
-            out.append({
-                "id": row["id"], "seq": row["seq"], "label": row["label"],
-                "status": row["status"], "parent_id": row["parent_id"],
-                "created_at": row["created_at"], "published_at": row["published_at"],
-                "source_hash": row["source_hash"], "is_current": row["id"] == current,
-                "stats": raw.get("stats"), "rebuild": raw.get("rebuild"),
-            })
-        return out
+        return [dict(item, is_current=item["id"] == current) for item in self._summaries()]
 
     # ---------------- analysis cache ----------------
-    def get_analysis_cache(self) -> Dict[str, Any]:
-        with self.read() as conn:
-            rows = conn.execute("SELECT cache_key, result_json FROM analysis_cache").fetchall()
-        out: Dict[str, Any] = {}
-        for row in rows:
-            try:
-                out[row["cache_key"]] = json.loads(row["result_json"])
-            except ValueError:
-                continue
-        return out
+    def get_analysis_cache(self) -> BuildCache:
+        return BuildCache(self.path)
 
     def save_analysis_cache(self, cache: Dict[str, Any], keys: Optional[Iterable[str]] = None) -> None:
         keys = list(cache.keys()) if keys is None else list(keys)
@@ -317,7 +362,8 @@ class Store:
                 conn.execute(
                     "INSERT INTO analysis_cache(cache_key,analysis_version,result_json,created_at) VALUES (?,?,?,?) "
                     "ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json, created_at=excluded.created_at",
-                    (key, ANALYSIS_VERSION, json.dumps(cache[key], ensure_ascii=False), now),
+                    (key, ANALYSIS_VERSION, cache.encoded(key) if isinstance(cache, BuildCache)
+                     else json.dumps(cache[key], ensure_ascii=False), now),
                 )
 
     # ---------------- annotations ----------------

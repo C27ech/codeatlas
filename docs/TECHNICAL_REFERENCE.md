@@ -1,6 +1,12 @@
 # CodeAtlas 技术参考
 
-> **当前状态提示（2026-12-27，分析版本 `ca-2026.12.16`、规则 `rules-v0.4`）**：本页历史“首批交付记录/已知边界”中的 441/729、49/59 等冻结基线保留不改写。继 CA62-08/09（`c0df37d`、`878bfe7`、`85bae76`）后，已合并复审本地七文件 `31f3938` 并推进 CA62-10（`00ed7e3`）：干净/本地 **518/518**；独立 `bounds.py` 12544/0、`review.py` 退出 0（分支 8/8、18/18 精确、validator 10/10、调用事件不重复）；A 调用实例 ID、B 逐路径写前 typed provider、C 链式比较均通过；`preflight10.py` gap 由 unknown 升为 proved `(abs(x)-x)`，norm 保留 bool_as_int，恒零搜索仅 zero；oracle09 仍 520/1040 match；CA62-08/R1/参考 153/identity 49 保持。完整 CA62-10/M3、CA62-11+、machine 153、core59、真实模型/外部大样本未完成，**不构成完整放行**。详见 [CA62-10 交付报告](v062/CA62_10_DELIVERY.md) 与 [CA62-08/09 报告](v062/CA62_09_DELIVERY.md)。
+> **当前版本 `ca-2026.12.19`（v1.0.0）更新摘要**：
+> 1. **SQLite 分区关系索引与两遍流式构建**（[SQL_INDEX_V1.md](SQL_INDEX_V1.md)）：新增全局字符串字典、内容+绑定分区复用与按需读取索引（`locate / inspect / trace / compare`），20,001 文件基准库体积 `72.86 MiB`、流式写峰值 `<200 MiB`、独立读进程峰值 `<17 MiB`、P95 查询 `<1 ms`（零整包快照反序列化）。
+> 2. **参数化结构骨架与双函数结构对比**：`skeleton.py` 与 `peer_diff.py` 支持保留运算符/重复槽位/`new`/`await` 的结构聚类（少见异类优先）及双函数 `shared / left_only / right_only` 对照。
+> 3. **C# 与 JavaScript 语法扩充**（[CSHARP_JAVASCRIPT.md](CSHARP_JAVASCRIPT.md)）：补齐 C# 泛型调用、空条件 `?.`、属性访问器、按参数个数过滤重载，以及 JS 解构成员读取、可选链、`export ... from` 重导出链、CommonJS 解构别名与回调调用点。
+> 4. **CLI 与 Web 彻底解耦及极简三栏 Web 界面**：无状态 CLI（`codeatlas.cli`）不依赖 `server.py`、不自动塞演示数据；独立 Web 启动入口（`codeatlas.web_cli` / `codeatlas-web`）采用纯原生 ES 模块单屏三栏实用布局（无需 Node 编译），直连 `/api/index/*` 与 `/api/query` 按需读取 SQLite。全量自动化测试 **574/574 通过**。
+
+> **历史交付记录（2026-12-27，分析版本 `ca-2026.12.16`、规则 `rules-v0.4`）**：本页历史“首批交付记录/已知边界”中的 441/729、49/59 等冻结基线保留不改写。继 CA62-08/09（`c0df37d`、`878bfe7`、`85bae76`）后，已合并复审本地七文件 `31f3938` 并推进 CA62-10（`00ed7e3`）：干净/本地 **518/518**；独立 `bounds.py` 12544/0、`review.py` 退出 0（分支 8/8、18/18 精确、validator 10/10、调用事件不重复）；A 调用实例 ID、B 逐路径写前 typed provider、C 链式比较均通过；`preflight10.py` gap 由 unknown 升为 proved `(abs(x)-x)`，norm 保留 bool_as_int，恒零搜索仅 zero；oracle09 仍 520/1040 match；CA62-08/R1/参考 153/identity 49 保持。完整 CA62-10/M3、CA62-11+、machine 153、core59、真实模型/外部大样本未完成，**不构成完整放行**。详见 [CA62-10 交付报告](v062/CA62_10_DELIVERY.md) 与 [CA62-08/09 报告](v062/CA62_09_DELIVERY.md)。
 
 [返回首页](../README.md) · [运行示例](../README.md#运行示例) · [界面一览](#界面一览) · [配置与可选模型](#7-配置与可选模型) · [已知限制](#9-已知边界与诚实声明)
 
@@ -12,48 +18,35 @@
 
 ![CodeAtlas 总览](screenshots/home.png)
 
-**离线可用** · Python 3.9+ / 标准库 + `pycparser` · 前端构建产物已提交 · 26 项实时验收 **26 通过 / 0 部分 / 0 未通过** · v0.3 扩展 T27/T28/T30/T32 通过，T29/T31 部分通过（T33–T40 未运行） · T01 多归属补充 **5 通过 / 0 部分 / 0 失败** · 默认模型请求数 **0**
+**离线可用** · Python 3.9+ / 标准库 + `pycparser` + Tree-sitter · 前端构建产物已提交 · 26 项实时验收 **26 通过 / 0 部分 / 0 未通过** · v0.3 扩展 T27/T28/T30/T32 通过，T29/T31 部分通过（T33–T40 未运行） · T01 多归属补充 **5 通过 / 0 部分 / 0 失败** · 默认模型请求数 **0**
 
 ---
 
 ## 1. 一分钟上手
 
-```bash
-# 在仓库根目录；仅 C 前端需要 pycparser
-python3 -m pip install -r requirements.txt   # 或使用已有环境
+CodeAtlas 的命令行工具（`codeatlas`）与本地网页查看器（`codeatlas-web`）完全独立，共用同一份 SQLite 索引库（默认 `<root>/data/codeatlas.sqlite3`），均只需 **Python 3.9+**，无需 Node.js，默认不调用任何大模型 API：
 
-# 启动工作台：首次启动会自动导入示例工作区并发布 S1 静态快照
-python3 -m codeatlas serve
+```bash
+# 安装依赖（pycparser + Tree-sitter C#/JS 语法包）
+python3 -m pip install -r requirements.txt
+
+# 一、纯命令行构建与无状态 SQLite 查询（不导入 Web 服务、不注入演示数据）
+python3 -m codeatlas build .                          # 全量构建（大型 C#/JS 工程可加 --mode stream）
+python3 -m codeatlas locate clamp_sub                 # 精确名 / 驼峰与下划线拆词 / 前缀定位
+python3 -m codeatlas inspect clamp_sub                # 定义位置、模块×操作分布与直接关联边
+python3 -m codeatlas trace field_18 --kind write      # 追踪读写/调用位置（可按 --module / --shape 下钻）
+python3 -m codeatlas compare update_health update_shield  # 双函数结构对比（不传第二参数则为少见优先聚类）
+
+# 单文件直接分析（不写数据库）与完整快照行为搜索
+python3 -m codeatlas analyze examples/dispatch.py --entry keep_effect
+python3 -m codeatlas search "哪里会降低生命值？"
+
+# 二、按需启动极简单屏三栏 Web 界面（文件/符号定位 · 行级标记源码 · 关系/追踪/结构对比/局部图）
+python3 -m codeatlas.web_cli --root . --dist web/dist
 #   → http://127.0.0.1:8765
 ```
 
-要求 **Python 3.9+**。`web/dist` 已随仓库提供，启动不需要 Node。默认使用 `data/codeatlas.sqlite3` 持久化，模型 provider 为 `disabled`；开始使用时模型请求数为 0。可选参数：`--port 8765`、`--root <工作区>`、`--db <sqlite>`、`--config <json>`、`--no-seed`。
-
-**只有修改前端源码时才需要 Node**（本仓库验证环境 Node 24 + pnpm 11）：
-
-```bash
-cd web
-pnpm install
-pnpm build      # 生成 / 更新 web/dist
-cd ..
-python3 -m codeatlas serve
-```
-
-不启动页面也可以直接用 CLI：
-
-```bash
-# 对单个文件做入口级静态分析（不写库、不执行目标程序）
-python3 -m codeatlas analyze examples/dispatch.py --entry keep_effect
-python3 -m codeatlas analyze dispatch.c --entry same_result --json
-python3 -m codeatlas analyze examples/dispatch.py --entry external --assume rule=twice
-
-# 构建、查询、验收
-python3 -m codeatlas build --mode full
-python3 -m codeatlas search "哪里会降低生命值？"
-python3 -m codeatlas acceptance --verbose
-```
-
-> `analyze` 使用 `--entry` 指定入口（与 `sources...` 位置参数区分）。示例：`python3 -m codeatlas analyze examples/dispatch.py --entry keep_effect`。
+> `web/dist` 直接采用可读的原生 ES 模块（`workbench.js` / `workbench.css`），修改前端代码直接刷新即可生效，无需安装 Node / Vite 编译工具链。下方 §3 中的多标签页与截图保留为 `v0.6` 阶段历史归档参考，对应后端 API（`/api/search`、`/api/proof`、`/api/ownership` 等）仍保持向后兼容。
 
 ---
 
@@ -121,6 +114,7 @@ python3 -m codeatlas acceptance --verbose
 - **Python 结构级索引（与语义建模独立降级）**：`python_structure.py` 只做 AST 语法提取；登记全部顶层、类方法、嵌套与异步函数（语义未建模者标 `structural_only`、status 仍为 unknown），收集全部调用点、`from … import …`/`import` 声明与保守候选目标。语义求解不支持的函数、方法和嵌套体仍保留真实的调用位置和候选边，不让“未建模”变成“没有调用关系”。
 - **跨文件显式导入**：同一工作区内 `from X import fee` / 相对导入的顶层函数会被解析为独立模块模型并参与内联；分析缓存键包含导入模型，依赖变化会使导入方失效重算。属性调用、星号导入、重导出与动态分派不属于这条精确路径；`import a; a.fee()` 只给语法候选，不冒充已解析。
 - **C 前端**：`pycparser` 受限子集；无预处理器；32 位 `unsigned` 按 2³² 取模；`_Bool`、回调 typedef、赋值、条件、返回、三元、简单结构体声明。未建模语法/类型错误局部化，不拖累其他函数。
+- [**C# 和 JavaScript**](CSHARP_JAVASCRIPT.md) 使用 Tree-sitter，提取类型、方法、函数、调用点、分支和成员访问。目标绑定为候选。数值证明与动态分派未覆盖。
 - **JSON IR v1**：严格校验（版本、字段、类型、重复键、域），`int`/`u32`、`+ − *`、`if`、`let`、`call`、`unknown`；旧样例与接口兼容。
 - **汇编前端**：静态解析并符号执行 Apple Clang 生成的 ARM64 与 x86-64 汇编子集；`otool -tvV` 清单真实地址与 `.s` 序列对齐；处理符号重定位（避免 ARM64 O0 `bl` 自环）、栈槽、位段/零扩展、条件选择/移动、直接调用、间接回调、尾转移、被调函数内联；未知指令/未闭合目标/递归/预算超限只影响对应函数/路径并保留诊断与已解析地址，不执行目标程序。
 - **值/状态版本（vg-1，第二扩展）**：`asm_frontend` 在入口函数自身的符号路径上追踪寄存器与私有定长栈槽：每次写入/装入产生独立 `value_version`（含入口、定义、读取结果、调用结果、部分写入）与 `state_version`（按位置版本化）；`assembly_adapter` 发布 `storage_location` 实体及 `DEFINES / USES / FLOWS_TO / READS / WRITES / VERSION_OF / CONTENT / STATE_IN / STATE_OUT` 关系。位段来源区分保留高位、清零高位（W 写/X86 32 位写）与未知位（未初始化高位不被当作 0）；`movk` 保留其它位，`mov w` 清零高位。扩展是可选字段 `snapshot.value_versions`（schema `vg-1`）：旧快照缺失时报告“未记录”，不解释为零访问；仅覆盖入口函数自身路径，内联被调函数由各自入口记录。
@@ -285,7 +279,9 @@ python3 -m codeatlas serve
 
 ```text
 codeatlas/
-  frontends/             Python / C / JSON IR 前端
+  frontends/             Python / C / C# / JavaScript / JSON IR 前端
+  languages.py           源码扩展名和语言别名
+  syntax_index.py        C# 和 JavaScript 的跨文件候选、语法摘要及快照操作
   asm_frontend.py        ARM64 / x86-64 汇编静态语义前端
   engine.py              路径敏感符号求值、调用绑定、F02、证明缺口
   builder.py             快照构建：实体/关系/操作/结论/证据

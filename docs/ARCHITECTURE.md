@@ -1,6 +1,6 @@
 # CodeAtlas 架构与实现说明
 
-> 本文对应实现时采用的设计基线 v0.2。后续[设计目标 v0.3](../工程框架/README.md) 中的[统一逻辑层](../工程框架/10-统一逻辑层与内存抽象.md)与[新增验收场景](../工程框架/11-评审回归与交付顺序.md)单独跟踪。
+> 本文对应实现基线 v0.2–v0.6，并在 `ca-2026.12.19`（v1.0.0）补充了**面向大型工程的 SQLite 分区关系索引（`partitions.py` / `stream_build.py` / `index_reader.py`）**、**参数化结构骨架与双函数对比（`skeleton.py` / `peer_diff.py`）**、**C#/JavaScript Tree-sitter 跨文件语法前端（`frontends/tree_frontend.py` / `syntax_index.py`）**，以及**无状态 CLI（`cli.py`）与独立极简三栏 Web 界面（`web_cli.py` / `index_browse.py` / `web/dist`）的彻底解耦**（协议详见 [SQL_INDEX_V1.md](SQL_INDEX_V1.md)）。
 > 本文说明目标设计如何落到可运行代码、哪些保证是程序化可复核的、哪些边界被有意保留为缺口。
 
 ## 1. 一句话定位

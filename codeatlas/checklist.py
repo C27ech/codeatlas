@@ -77,7 +77,7 @@ def derive_checks(snapshot: Dict[str, Any], index: Dict[str, Any],
         reader_ids = list(usage.get("read_entry_ids") or [])
         proved_calls = list(usage.get("proved_call_site_ids") or [])
         cand_calls = list(usage.get("candidate_call_site_ids") or [])
-        open_effects = list(usage.get("open_effects") or [])
+        open_effects = usage.get("open_effects") or []
         call_closed = bool(usage.get("call_coverage_closed"))
         decl = _relation_ids(index, "DECLARES", target=fid)
         access_rels = _relation_ids(index, "READS", target=fid) + _relation_ids(index, "WRITES", target=fid)
@@ -159,7 +159,8 @@ def derive_checks(snapshot: Dict[str, Any], index: Dict[str, Any],
         # C05 behavior/difference.
         behavior_support = []
         for fn in reader_ids + readers:
-            for cid, c in claims.items():
+            for cid in index.get("claims_by_subject", {}).get(fn, []):
+                c = claims.get(cid, {})
                 if c.get("subject") == fn and c.get("predicate") in ("normal_return", "returns_zero",
                                                                     "returns_input", "returns_double"):
                     behavior_support.append(cid)
@@ -210,7 +211,7 @@ def derive_checks(snapshot: Dict[str, Any], index: Dict[str, Any],
             rel = rels.get(rid) or {}
             if str(rel.get("certainty") or "") not in ("proved", "verified"):
                 incoming_candidates.append(rid)
-        claim_ids = sorted(cid for cid, c in claims.items() if c.get("subject") == fn)
+        claim_ids = sorted(index.get("claims_by_subject", {}).get(fn, []))
         write_ops = sorted(oid for oid in (index.get("ops_by_entity") or {}).get(fn, [])
                            if (operations.get(oid) or {}).get("kind") == "write")
         checks.append(_base("C01", fn, "%s:identity" % fn, scope, "identity_and_scope",

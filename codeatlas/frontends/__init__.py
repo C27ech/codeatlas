@@ -8,15 +8,16 @@ from pathlib import Path
 from typing import Optional
 
 from ..ir import ProgramModel
+from ..languages import source_language
 from . import c_frontend, ir_frontend, python_frontend
 
 
 def parse_source(text: str, path: str, language: Optional[str] = None) -> ProgramModel:
     """Parse source or IR text, choosing a frontend from ``language``/extension."""
-    lang = (language or Path(path).suffix.lstrip(".") or "").lower()
-    aliases = {"py": "python", "python": "python", "c": "c", "h": "c",
-               "json": "ir", "ir": "ir"}
-    lang = aliases.get(lang, lang)
+    lang = source_language(language or Path(path).suffix)
+    if lang in ("javascript", "csharp"):
+        from .tree_frontend import parse
+        return parse(text, path, lang)
     if lang == "python":
         return python_frontend.parse(text, path=path)
     if lang == "c":

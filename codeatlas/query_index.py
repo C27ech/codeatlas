@@ -33,12 +33,16 @@ def build_index(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     field_reads: Dict[str, List[str]] = {}
     field_writes: Dict[str, List[str]] = {}
     for fid, ent in entities.items():
-        if ent.get("kind") != "field":
-            continue
-        rs = [oid for oid, op in operations.items() if op.get("kind") == "read" and op.get("field_entity") == fid]
-        ws = [oid for oid, op in operations.items() if op.get("kind") == "write" and op.get("field_entity") == fid]
-        field_reads[fid] = sorted(set(rs))
-        field_writes[fid] = sorted(set(ws))
+        if ent.get("kind") == "field":
+            field_reads[fid] = []
+            field_writes[fid] = []
+    for oid, op in sorted(operations.items()):
+        fid = op.get("field_entity")
+        if fid in field_reads:
+            if op.get("kind") == "read":
+                field_reads[fid].append(oid)
+            elif op.get("kind") == "write":
+                field_writes[fid].append(oid)
     events_by_op: Dict[str, List[Dict[str, Any]]] = {}
     for fn_id, trace in (snapshot.get("field_traces") or {}).items():
         for ev in trace or []:

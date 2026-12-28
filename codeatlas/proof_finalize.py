@@ -97,16 +97,20 @@ def proof_material_digest(snapshot: Any) -> str:
     """
     if not isinstance(snapshot, dict):
         return ""
+    from .source_pool import SourceRecord
     files = []
     for f in snapshot.get("files") or []:
         if not isinstance(f, dict):
             continue
-        content = f.get("content")
+        if isinstance(f, SourceRecord):
+            digest_text = f.content_digest()
+        else:
+            content = f.get('content')
+            digest_text = hashlib.sha256(content.encode()).hexdigest() if isinstance(content, str) else None
         files.append({
             "id": f.get("id"), "path": f.get("path"), "language": f.get("language"),
             "hash": f.get("hash"), "size": f.get("size"),
-            "content_sha256": hashlib.sha256(str(content).encode("utf-8")).hexdigest()
-            if isinstance(content, str) else None,
+            "content_sha256": digest_text,
         })
     entity_keys = ("id", "kind", "name", "path", "language", "domain", "result",
                    "normal_return", "status", "params", "span", "summary",
@@ -117,18 +121,37 @@ def proof_material_digest(snapshot: Any) -> str:
                    "proof_dependency_reasons", "legacy_original_result", "legacy_rule_unverified")
     entities = [{k: e.get(k) for k in entity_keys if k in e}
                 for e in snapshot.get("entities") or [] if isinstance(e, dict)]
-    claims = [copy.deepcopy(c) for c in snapshot.get("claims") or [] if isinstance(c, dict)]
-    operations = [copy.deepcopy(o) for o in snapshot.get("operations") or [] if isinstance(o, dict)]
-    equif = [copy.deepcopy(r) for r in snapshot.get("relations") or []
+    claims = [c for c in snapshot.get("claims") or [] if isinstance(c, dict)]
+    operations = [o for o in snapshot.get("operations") or [] if isinstance(o, dict)]
+    equif = [r for r in snapshot.get("relations") or []
              if isinstance(r, dict) and r.get("type") == "EQUIV_FOR"]
-    families = copy.deepcopy((snapshot.get("structure") or {}).get("families") or [])
+    families = (snapshot.get("structure") or {}).get("families") or []
     payload = {"files": files, "entities": entities, "operations": operations,
                "claims": claims, "equif_relations": equif, "families": families,
                "call_target_specs": _normalize_call_target_specs(snapshot),
-               "condition_assumptions": copy.deepcopy(snapshot.get("condition_assumptions") or []),
-               "call_events": copy.deepcopy(snapshot.get("call_events") or []),
+               "condition_assumptions": snapshot.get("condition_assumptions") or [],
+               "call_events": snapshot.get("call_events") or [],
                "assertions_enabled": snapshot.get("assertions_enabled", True)}
-    return _sha_json(payload)
+    # Hash exactly the legacy canonical JSON bytes, with bounded list buffers.
+    digest = hashlib.sha256()
+    def emit(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    digest.update(b"{")
+    for pos, (key, value) in enumerate(sorted(payload.items())):
+        if pos:
+            digest.update(b",")
+        digest.update(emit(key) + b":")
+        if not isinstance(value, list):
+            digest.update(emit(value))
+            continue
+        digest.update(b"[")
+        for start in range(0, len(value), 128):
+            if start:
+                digest.update(b",")
+            digest.update(emit(value[start:start + 128])[1:-1])
+        digest.update(b"]")
+    digest.update(b"}")
+    return digest.hexdigest()
 
 
 def _domain(ent: Dict[str, Any]) -> str:
@@ -1346,6 +1369,8 @@ def _build_and_settle(snapshot: Dict[str, Any], revoked_roots: Iterable[str] = (
         file_rec = files_by_path.get(path)
         if file_rec is None:
             continue
+        if ent.get("domain") == "syntax":
+            continue
         source = str(file_rec.get("content") or "")
         if not source:
             continue
@@ -2191,9 +2216,9 @@ def project_snapshot_from_graph(snapshot: Dict[str, Any], graph: Dict[str, Any])
 
 
 def finalize_proof(snapshot: Dict[str, Any], *, revoked_roots: Iterable[str] = (),
-                   revoked_groups: Iterable[str] = ()) -> Dict[str, Any]:
-    """Build, settle, verify and project one real snapshot's proof graph."""
-    out = copy.deepcopy(snapshot)
+                   revoked_groups: Iterable[str] = (), _owned: bool = False) -> Dict[str, Any]:
+    """A fresh unpublished pipeline snapshot needs no defensive deepcopy."""
+    out = snapshot if _owned else copy.deepcopy(snapshot)
     # Preserve original base before any projection (called before preprocess).
     graph, meta = _build_and_settle(out, revoked_roots=revoked_roots, revoked_groups=revoked_groups)
     base = graph.setdefault("projection_base", {})
@@ -2871,6 +2896,8 @@ def _replay_context_from_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
             ops_by_line.setdefault((owner, line), []).append(o)
     source_info: Dict[str, Dict[str, Any]] = {}
     for sid, ent in functions.items():
+        if ent.get("domain") == "syntax":
+            continue
         f = files.get(str(ent.get("path") or ""))
         source = str(f.get("content") or "") if isinstance(f, dict) else ""
         if not source:
