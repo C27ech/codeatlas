@@ -19,7 +19,8 @@ from .syntax_index import declarations, link_syntax
 FORMAT='ca-stream-1'
 
 
-def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
+def stream(store, snapshot_id=None, label=None, include=None, config_path=None, allow_partial: bool = False):
+    from .ir import ProgramModel
     from .relational import VERSION
     root=store.root.resolve()
     inv=build_inventory(root,include=include,config_path=config_path)
@@ -38,6 +39,7 @@ def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
     languages=set()
     digest=hashlib.sha256()
     size=0
+    parse_errors=0
     with tempfile.TemporaryFile() as spool:
         for e in entries:
             path=e['path']
@@ -50,7 +52,13 @@ def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
             digest.update(f"{path}:{rec['hash']}\n".encode())
             size+=rec['size']
             languages.add(lang)
-            p=for_snapshot(rec,None,False)
+            try:
+                p=for_snapshot(rec,None,False)
+            except (SyntaxError, ValueError):
+                if not allow_partial:
+                    raise
+                parse_errors+=1
+                p=ProgramModel(path,lang,'syntax',source_hash=rec['hash'],extra={'syntax':{}},imports=[])
             if p.domain!='syntax':
                 raise ValueError(f'{path} 不属于 syntax 域，请使用完整构建')
             for dest,src in zip(symbols,declarations({path:p})):
@@ -109,8 +117,8 @@ def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
             for e in entries:
                 if fingerprint(root/e['path'])[0]!=e['hash']:
                     raise ValueError('source changed before commit: '+e['path'])
-            summary=dict(stats=dict(stats,languages=sorted(languages)),
-                         rebuild=dict(mode='stream',source_bytes=size,reused_partitions=writer.reused))
+            summary=dict(stats=dict(stats,languages=sorted(languages),parse_errors=parse_errors),
+                         rebuild=dict(mode='stream',source_bytes=size,reused_partitions=writer.reused,parse_errors=parse_errors))
             db.execute('INSERT INTO snapshot_headers VALUES(?,?)',(sid,json.dumps(summary)))
             db.execute('UPDATE project_state SET current_snapshot_id=?,updated_at=? WHERE project_id=?',(sid,now,store.project_id))
             return dict(snapshot_id=sid,**summary)

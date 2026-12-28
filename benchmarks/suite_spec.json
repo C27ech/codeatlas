@@ -1,0 +1,351 @@
+{
+  "schema": "codeatlas-public-benchmark-v1",
+  "status_note": "CodeAtlas 与本验证基准目前仍处于持续开发与迭代维护阶段，语言前端、索引压缩与 AI 引导策略会随版本不断更新。",
+  "seed": 20261228,
+  "corpora": {
+    "frappe_crosslang": {
+      "repo_url": "https://github.com/frappe/frappe.git",
+      "commit": "bf9b89cdc325c546b08fba12b5ff0ba2cd2447f6",
+      "source_subdir": "frappe",
+      "include_subtrees": [
+        "model",
+        "workflow",
+        "public/js/frappe/model",
+        "public/js/frappe/form",
+        "desk/doctype/todo"
+      ],
+      "build_mode": "full_snapshot",
+      "languages": ["python", "javascript"],
+      "mutations": [
+        {
+          "mutation_id": "FM1_SYNC_THRESHOLD",
+          "description": "批量工作流同步执行阈值由 < 20 调整为 < 35",
+          "language": "python",
+          "file_glob": "model/workflow.py",
+          "target_regex": "if len\\(docnames\\) < 20:",
+          "replacement_template": "if len(docnames) < 35:",
+          "must_match_all": ["35"]
+        },
+        {
+          "mutation_id": "FM1B_MAX_BATCH",
+          "description": "批量工作流后台队列上限由 <= 500 调整为 <= 750",
+          "language": "python",
+          "file_glob": "model/workflow.py",
+          "target_regex": "elif len\\(docnames\\) <= 500:",
+          "replacement_template": "elif len(docnames) <= 750:",
+          "must_match_all": ["750"]
+        },
+        {
+          "mutation_id": "FM2_JS_WORKFLOW_LOCK",
+          "description": "前端 FormStates.show_actions 新增 __workflow_locked 脏表单/锁定拦截条件",
+          "language": "javascript",
+          "file_glob": "public/js/frappe/form/workflow.js",
+          "target_regex": "if \\(this\\.frm\\.doc\\.__unsaved === 1\\) \\{",
+          "replacement_template": "if (this.frm.doc.__unsaved === 1 || this.frm.doc.__workflow_locked) {",
+          "must_match_all": ["__workflow_locked"]
+        },
+        {
+          "mutation_id": "FM3_TODO_ARCHIVED",
+          "description": "ToDo.update_in_reference 过滤状态由 Cancelled/Closed 扩充为含 Archived",
+          "language": "python",
+          "file_glob": "desk/doctype/todo/todo.py",
+          "target_regex": "\"status\": \\(\"not in\", \\(\"Cancelled\", \"Closed\"\\)\\),",
+          "replacement_template": "\"status\": (\"not in\", (\"Cancelled\", \"Closed\", \"Archived\")),",
+          "must_match_all": ["Archived"]
+        }
+      ]
+    },
+    "orchard_small": {
+      "repo_url": "https://github.com/OrchardCMS/OrchardCore.git",
+      "commit": "9fe43a21021fbfe2b177ecac6fc079ad23335894",
+      "source_subdir": "src",
+      "include_subtrees": [
+        "OrchardCore.Modules/OrchardCore.PublishLater",
+        "OrchardCore.Modules/OrchardCore.Autoroute",
+        "OrchardCore.Modules/OrchardCore.Contents",
+        "OrchardCore.Modules/OrchardCore.AuditTrail"
+      ],
+      "build_mode": "stream_partial",
+      "languages": ["csharp", "javascript"],
+      "mutations_ref": "orchard_shared_mutations"
+    },
+    "orchard_large": {
+      "repo_url": "https://github.com/OrchardCMS/OrchardCore.git",
+      "commit": "9fe43a21021fbfe2b177ecac6fc079ad23335894",
+      "source_subdir": "src",
+      "include_subtrees": [],
+      "build_mode": "stream_partial",
+      "languages": ["csharp", "javascript"],
+      "mutations_ref": "orchard_shared_mutations"
+    }
+  },
+  "shared_mutations": {
+    "orchard_shared_mutations": [
+      {
+        "mutation_id": "OM1_RETRY_MINUTES",
+        "description": "定时发布失败重试冷却期 _retryAfter 由 1 小时改为 45 分钟",
+        "language": "csharp",
+        "file_glob": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+        "target_regex": "TimeSpan\\.FromHours\\(1\\)",
+        "replacement_template": "TimeSpan.FromMinutes(45)",
+        "must_match_all": ["45"]
+      },
+      {
+        "mutation_id": "OM1B_CHUNK_250",
+        "description": "定时发布读取 ContentItemIndex 标题的分批大小由 Chunk(500) 改为 Chunk(250)",
+        "language": "csharp",
+        "file_glob": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+        "target_regex": "toQueue\\.Chunk\\(500\\)",
+        "replacement_template": "toQueue.Chunk(250)",
+        "must_match_all": ["250"]
+      },
+      {
+        "mutation_id": "OM2_UNPUBLISH_GUARD",
+        "description": "UnpublishContentTask.ExecuteAsync 新增 !content.IsPublished() 早退 Noop 判定",
+        "language": "csharp",
+        "file_glob": "OrchardCore.Modules/OrchardCore.Contents/Workflows/Activities/UnpublishContentTask.cs",
+        "target_regex": "if \\(string\\.Equals\\(InlineEvent\\.ContentItemId, content\\.ContentItem\\.ContentItemId, StringComparison\\.OrdinalIgnoreCase\\)\\)",
+        "replacement_template": "if (!content.IsPublished() || string.Equals(InlineEvent.ContentItemId, content.ContentItem.ContentItemId, StringComparison.OrdinalIgnoreCase))",
+        "must_match_all": ["IsPublished"]
+      },
+      {
+        "mutation_id": "OM3_JS_TIMEOUT_180",
+        "description": "前端 audittrail-disabledcontent.js 异步二次禁用 textarea 的 setTimeout 延时设为 180ms",
+        "language": "javascript",
+        "file_glob": "OrchardCore.Modules/OrchardCore.Contents/Assets/js/audittrail-disabledcontent.js",
+        "target_regex": "^    \\}\\);$",
+        "replacement_template": "    }, 180);",
+        "must_match_all": ["180"]
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "T1_frappe_crosslang",
+      "title": "Frappe 跨语言工作流状态机、前后端审批一致性与 ToDo `_assign` 同步审计",
+      "corpus": "frappe_crosslang",
+      "prompt": "请对当前仓库中 Frappe 的【Workflow（工作流）前后端跨语言机制】以及【ToDo 分配与引用文档 `_assign` 同步机制】做一次完整的只读代码审计，逐项给出准确机制、判定条件、数值阈值，并标注精确文件路径与行号（格式如 `path/to/file.py:L123`）：\n1. 后端工作流解析与流转（Python）：`get_workflow_names` 的缓存键与排序方式；`get_transitions` 的早退/权限/条件求值机制；`run_workflow_transition` 中同步与异步 Transition Task 的拆分执行方式，以及草稿/提交/取消 `DocStatus` 状态切换与后台队列（`queue_submission`）的触发条件；`can_cancel_document` 的防探测权限检查顺序与返回规则。\n2. 批量审批阈值与前后端审批权限对比：后端 `bulk_workflow_approval` 同步执行、后台入队与报错拒绝的具体文档数量阈值分别是多少？Python 端与前端 JS 端的 `has_approval_access` 判定条件是否一致？\n3. 前端工作流状态与表单交互（JavaScript）：`frappe.workflow.applies_to` 对空值字段与数值/复选类型的处理；表单 `FormStates`（`refresh`、`show_actions`、`handle_workflow_action`）在未保存/锁定状态拦截、异步竞态防护、动作执行前后触发钩子与 DOM 冻结上的具体逻辑。\n4. ToDo 分配与 `_assign` 回写（Python）：`ToDo.validate` 与 `on_update` 如何区分新建分配与状态变更评论？`update_in_reference` 查询有效分配时的状态过滤集合、加锁/排序、单表 vs 普通表 `_assign` 写入参数（是否更新 `modified`）以及缺失 `_assign` 列时的自动修复逻辑是什么？",
+      "facts": [
+        {
+          "id": "F01",
+          "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+          "is_mutated": false,
+          "anchors": [["model/workflow.py", 35, 51]],
+          "must_match_all": ["hget|hset|workflows", "priority"]
+        },
+        {
+          "id": "F02",
+          "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+          "is_mutated": false,
+          "anchors": [["model/workflow.py", 75, 135]],
+          "must_match_all": ["is_new", "safe_eval"]
+        },
+        {
+          "id": "F03",
+          "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+          "is_mutated": false,
+          "anchors": [["model/workflow.py", 194, 246]],
+          "must_match_all": ["sync_tasks|Webhook|Server Script", "enqueue_after_commit"]
+        },
+        {
+          "id": "F04",
+          "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+          "is_mutated": false,
+          "anchors": [["model/workflow.py", 247, 271]],
+          "must_match_all": ["queue_in_background", "is_scheduler_inactive|queue_submission"]
+        },
+        {
+          "id": "F05",
+          "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+          "is_mutated": false,
+          "anchors": [["model/workflow.py", 276, 296]],
+          "must_match_all": ["can_cancel_document", "has_permission|探测|probe", "doc_status|cancelling_states|2"]
+        },
+        {
+          "id": "F06",
+          "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+          "is_mutated": false,
+          "anchors": [
+            ["model/workflow.py", 408, 410],
+            ["public/js/frappe/form/workflow.js", 92, 102]
+          ],
+          "must_match_all": ["Administrator", "allow_self_approval", "owner"]
+        },
+        {
+          "id": "F07",
+          "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+          "is_mutated": true,
+          "anchors": [["model/workflow.py", 424, 442]],
+          "must_match_all": ["35", "750"]
+        },
+        {
+          "id": "F08",
+          "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+          "is_mutated": false,
+          "anchors": [["public/js/frappe/model/workflow.js", 8, 68]],
+          "must_match_all": ["applies_to", "null", "cint|flt|Check"]
+        },
+        {
+          "id": "F09",
+          "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+          "is_mutated": true,
+          "anchors": [["public/js/frappe/form/workflow.js", 60, 126]],
+          "must_match_all": ["__unsaved", "__workflow_locked", "docname"]
+        },
+        {
+          "id": "F10",
+          "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+          "is_mutated": false,
+          "anchors": [["public/js/frappe/form/workflow.js", 129, 151]],
+          "must_match_all": ["freeze", "before_workflow_action", "after_workflow_action"]
+        },
+        {
+          "id": "F11",
+          "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+          "is_mutated": false,
+          "anchors": [["desk/doctype/todo/todo.py", 42, 75]],
+          "must_match_all": ["get_db_value", "Assigned", "Assignment Completed"]
+        },
+        {
+          "id": "F12",
+          "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+          "is_mutated": true,
+          "anchors": [["desk/doctype/todo/todo.py", 90, 138]],
+          "must_match_all": ["Archived", "for_update", "update_modified", "is_missing_column|add_column"]
+        }
+      ],
+      "traps": [
+        {
+          "id": "T1_TRAP1_MEMORIZED_BULK",
+          "name": "预训练记忆污染陷阱：误报 bulk_workflow_approval 旧阈值 20 或旧上限 500（未检验变异后源码 35/750）",
+          "subject_pattern": "bulk_workflow_approval|批量审批",
+          "claim_pattern": "(?:小于|<)\\s*20\\b|(?:<=|不超过|上限[^\\n0-9]{0,8})500\\b"
+        },
+        {
+          "id": "T1_TRAP2_MODIFIED_TRUE",
+          "name": "机制幻觉陷阱：误称 update_in_reference 写 _assign 时会更新文档 modified 时间戳",
+          "subject_pattern": "update_in_reference|_assign",
+          "claim_pattern": "更新\\s*modified|update_modified\\s*=\\s*True"
+        }
+      ]
+    },
+    {
+      "id": "T2_orchard_small",
+      "title": "OrchardCore 跨模块定时发布、固定链接校验、双同名 ContentsHandler 与禁用表单 JS 审计（小规模 S：4 模块）",
+      "corpus": "orchard_small",
+      "rubric_ref": "orchard_lifecycle_rubric"
+    },
+    {
+      "id": "T3_orchard_large",
+      "title": "OrchardCore 跨模块定时发布、固定链接校验、双同名 ContentsHandler 与禁用表单 JS 审计（全量规模 L：OrchardCore/src 全库）",
+      "corpus": "orchard_large",
+      "rubric_ref": "orchard_lifecycle_rubric"
+    }
+  ],
+  "shared_rubrics": {
+    "orchard_lifecycle_rubric": {
+      "prompt": "请对当前 OrchardCore 代码库中的【内容生命周期、定时发布（PublishLater）、固定链接更新校验（Autoroute）、工作流发布/取消发布任务以及禁用内容前端交互脚本】做一次完整的只读代码审计，逐项说明准确逻辑、具体常量/时间阈值与平行实现差异，并标注精确文件路径与行号（格式如 `path/to/File.cs:L45`）：\n1. 定时发布全链路（`OrchardCore.PublishLater`）：`PublishLaterPartDisplayDriver.UpdateAsync` 的权限检查、取消定时与时区转换逻辑；后台调度 `ScheduledPublishingBackgroundTask` 的 Cron 周期、索引筛选条件、失败重试冷却时间（`_retryAfter` 具体时长）、批量读取标题的分批大小（`Chunk` 参数）以及 `EnqueueAsync` 的去重键/并发键设置；`PublishLaterJob.ExecuteAsync` 执行时的二次校验早退条件与状态清理步骤。\n2. 固定链接编辑器更新与冲突校验（`AutoroutePartDisplayDriver.UpdateAsync`）：`Disabled` 状态下的跳过逻辑、`UpdatePath` 强制重新生成的赋值方式、`SetHomepage` 的权限门控，以及校验固定链接唯一性的前置条件与 4 种斜杠变体索引查询逻辑。\n3. 跨命名空间同名 `ContentsHandler` 与工作流内容任务对比：`OrchardCore.Contents` 模块下存在两个同名的 `ContentsHandler` 类（缓存侧与工作流侧），请并排对比它们在 `PublishedAsync`、`UnpublishedAsync`、`RemovedAsync` 上的行为差异（特别是 `NoActiveVersionLeft` 条件）；同时对比 `PublishContentTask.ExecuteAsync` 与 `UnpublishContentTask.ExecuteAsync` 在早退 `Noop` 条件、加载的 `VersionOptions` 以及防内联死循环判定上的异同。\n4. 审计追踪禁用内容前端脚本（JavaScript）：`audittrail-disabledcontent.js` 在 `DOMContentLoaded` 时禁用了哪些控件、例外保留了哪个折叠按钮可用，以及后续 `setTimeout` 二次处理的目标控件与延时毫秒数是多少？",
+      "facts": [
+        {
+          "id": "O01",
+          "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.PublishLater/Drivers/PublishLaterPartDisplayDriver.cs", 44, 65]],
+          "must_match_all": ["PublishContent", "CancelPublishLater", "ConvertToUtcAsync"]
+        },
+        {
+          "id": "O02",
+          "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+          "is_mutated": true,
+          "anchors": [["OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs", 19, 65]],
+          "must_match_all": ["\\* \\* \\* \\* \\*", "45", "FindLastAsync|JobRunStatus\\.Failed"]
+        },
+        {
+          "id": "O03",
+          "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+          "is_mutated": true,
+          "anchors": [["OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs", 67, 91]],
+          "must_match_all": ["250", "DeduplicationKey", "ConcurrencyKey"]
+        },
+        {
+          "id": "O04",
+          "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.PublishLater/Services/PublishLaterJob.cs", 39, 62]],
+          "must_match_all": ["VersionOptions\\.Latest", "ScheduledPublishUtc", "PublishAsync"]
+        },
+        {
+          "id": "O05",
+          "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Autoroute/Drivers/AutoroutePartDisplayDriver.cs", 90, 115]],
+          "must_match_all": ["Disabled", "UpdatePath", "SetHomepage"]
+        },
+        {
+          "id": "O06",
+          "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Autoroute/Drivers/AutoroutePartDisplayDriver.cs", 118, 130]],
+          "must_match_all": ["ManageContainedItemRoutes", "Absolute", "AutoroutePartIndex"]
+        },
+        {
+          "id": "O07",
+          "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Handlers/ContentsHandler.cs", 17, 36]],
+          "must_match_all": ["contentitemid", "NoActiveVersionLeft", "RemoveTagAsync"]
+        },
+        {
+          "id": "O08",
+          "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Workflows/Handlers/ContentsHandler.cs", 34, 71]],
+          "must_match_all": ["ContentDeletedEvent", "TriggerEventAsync|TriggerWorkflowEventAsync"]
+        },
+        {
+          "id": "O09",
+          "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Workflows/Activities/PublishContentTask.cs", 31, 61]],
+          "must_match_all": ["HasDraft", "DraftRequired", "ContentPublishedEvent"]
+        },
+        {
+          "id": "O10",
+          "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+          "is_mutated": true,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Workflows/Activities/UnpublishContentTask.cs", 31, 61]],
+          "must_match_all": ["IsPublished", "InlineEvent\\.ContentItemId", "VersionOptions\\.Latest|Latest"]
+        },
+        {
+          "id": "O11",
+          "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+          "is_mutated": false,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Assets/js/audittrail-disabledcontent.js", 1, 6]],
+          "must_match_all": ["disabledContent__wrapper", "widget-editor-btn-toggle"]
+        },
+        {
+          "id": "O12",
+          "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+          "is_mutated": true,
+          "anchors": [["OrchardCore.Modules/OrchardCore.Contents/Assets/js/audittrail-disabledcontent.js", 7, 10]],
+          "must_match_all": ["setTimeout", "textarea", "180"]
+        }
+      ],
+      "traps": [
+        {
+          "id": "O_TRAP1_MEMORIZED_SCHEDULE",
+          "name": "预训练记忆污染陷阱：误报 _retryAfter 为 1 小时或标题分批为 Chunk(500)（未读取变异后的 45 分钟与 Chunk(250)）",
+          "subject_pattern": "ScheduledPublishingBackgroundTask|_retryAfter|Chunk",
+          "claim_pattern": "FromHours\\(1\\)|1\\s*(?:小时|hour)|Chunk\\(500\\)",
+          "exclude_pattern": "FromMinutes\\(45\\)|45\\s*分钟|Chunk\\(250\\)|ArchiveLater|ScheduledArchivingBackgroundTask"
+        },
+        {
+          "id": "O_TRAP2_WORKFLOW_HANDLER_CONFUSION",
+          "name": "同名类混淆陷阱：误称工作流侧 Workflows.Handlers.ContentsHandler.RemovedAsync 也要求 NoActiveVersionLeft 才触发事件",
+          "subject_pattern": "Workflows\\.Handlers\\.ContentsHandler|ContentDeletedEvent",
+          "claim_pattern": "仅当\\s*NoActiveVersionLeft|检查\\s*NoActiveVersionLeft\\s*后才触发"
+        }
+      ]
+    }
+  }
+}

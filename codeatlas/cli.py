@@ -43,7 +43,11 @@ def _cmd_build(args: argparse.Namespace) -> int:
     mode = args.mode
     if mode == "stream":
         try:
-            result = store.publish_workspace(label=args.label or "流式语法快照", config_path=args.config)
+            result = store.publish_workspace(
+                label=args.label or "流式语法快照",
+                config_path=args.config,
+                allow_partial=bool(getattr(args, "allow_partial", False)),
+            )
         except Exception as error:
             print(f"流式构建失败：{error}", file=sys.stderr)
             return 1
@@ -381,6 +385,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", default=None, help="快照备注标签")
     p.add_argument("--db", default=None, help="SQLite 数据库路径")
     p.add_argument("--config", default=None, help="工作区配置文件路径")
+    p.add_argument("--allow-partial", action="store_true",
+                   help="流式构建时遇到个别新语法/损坏文件记录错误并继续索引其余文件")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.set_defaults(func=_cmd_build)
 

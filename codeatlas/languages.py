@@ -17,7 +17,17 @@ def source_language(value: str) -> str:
     return _ALIASES.get(key, key)
 
 
+_NON_IR_JSON_NAMES = {
+    "package.json", "package-lock.json", "npm-shrinkwrap.json",
+    "project.assets.json", "packages.lock.json", "global.json",
+    "launch.json", "tsconfig.json", "jsconfig.json", "manifest.json",
+    "bower.json", "composer.json", "vendored_libraries.json",
+}
+
+
 def looks_like_ir(name: str, prefix: bytes) -> bool:
-    # Common package manifests also declare "version".
-    return name.lower() not in {"package.json", "package-lock.json", "npm-shrinkwrap.json",
-                                "project.assets.json", "packages.lock.json", "global.json"} and b'"version"' in prefix
+    # Common package, IDE, and CMS recipe manifests also declare "version".
+    low = name.lower()
+    if low in _NON_IR_JSON_NAMES or low.endswith((".recipe.json", ".schema.json", ".config.json")):
+        return False
+    return b'"version"' in prefix

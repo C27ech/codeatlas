@@ -81,72 +81,74 @@ def browse_files(
         sid_key = lookup(db, sid)
         dir_key = lookup(db, "directory")
         file_key = lookup(db, "file")
+        empty_blob = zlib.compress(b"", 3)
         rows = db.execute(
             """
-            SELECT p.id AS part, s.value AS path, length(p.source) AS compressed_len
+            SELECT p.id AS part, s.value AS path, (p.source = ?) AS is_empty_source
             FROM ca_files f
             JOIN ca_partition p ON p.id = f.part
             JOIN ca_string s ON s.id = p.path
             WHERE f.sid = ?
             ORDER BY s.value
             """,
-            (sid_key,),
+            (empty_blob, sid_key),
         ).fetchall()
+
+        from .languages import SOURCE_SUFFIXES
 
         matched: List[Dict[str, Any]] = []
         for r in rows:
             path = r["path"] or ""
             if not path:
                 continue
-            part = r["part"]
-            # Skip directory-only synthetic partitions (empty source and only directory entity).
-            if dir_key is not None:
-                non_dir = db.execute(
-                    "SELECT 1 FROM ca_node WHERE part=? AND kind!=? LIMIT 1",
-                    (part, dir_key),
-                ).fetchone()
-                if not non_dir:
-                    continue
             if q_norm and q_norm not in path.casefold():
                 continue
+            part = r["part"]
+            if r["is_empty_source"]:
+                fid = lookup(db, "file:" + path)
+                if fid is None or not db.execute(
+                    "SELECT 1 FROM ca_node WHERE id=? AND part=? LIMIT 1",
+                    (fid, part),
+                ).fetchone():
+                    continue
             matched.append({"part": part, "path": path})
 
         total = len(matched)
         slice_rows = matched[offset : offset + limit]
         files: List[Dict[str, Any]] = []
-        for item in slice_rows:
-            part = item["part"]
-            lang = None
-            if file_key is not None:
-                fnode = db.execute(
-                    "SELECT lang FROM ca_node WHERE part=? AND kind=? LIMIT 1",
-                    (part, file_key),
-                ).fetchone()
-                if fnode:
-                    lang = _str(db, fnode[0])
-            if not lang:
-                any_lang = db.execute(
-                    "SELECT lang FROM ca_node WHERE part=? AND lang IS NOT NULL LIMIT 1",
-                    (part,),
-                ).fetchone()
-                if any_lang:
-                    lang = _str(db, any_lang[0])
+        if slice_rows:
+            slice_parts = tuple(item["part"] for item in slice_rows)
+            part_marks = ",".join("?" for _ in slice_parts)
             exclude_kinds = tuple(k for k in (dir_key, file_key) if k is not None)
-            if exclude_kinds:
-                marks = ",".join("?" for _ in exclude_kinds)
-                ent_count = db.execute(
-                    f"SELECT count(*) FROM ca_node WHERE part=? AND kind NOT IN ({marks})",
-                    (part, *exclude_kinds),
-                ).fetchone()[0]
-            else:
-                ent_count = db.execute("SELECT count(*) FROM ca_node WHERE part=?", (part,)).fetchone()[0]
-            op_count = db.execute("SELECT count(*) FROM ca_operation WHERE part=?", (part,)).fetchone()[0]
-            files.append({
-                "path": item["path"],
-                "language": lang or "",
-                "entities": ent_count,
-                "operations": op_count,
-            })
+            lang_by_part: Dict[int, str] = {}
+            ent_by_part: Dict[int, int] = {}
+            for r in db.execute(
+                f"SELECT part, kind, lang FROM ca_node WHERE part IN ({part_marks})",
+                slice_parts,
+            ):
+                p_id = r["part"]
+                k_id = r["kind"]
+                if k_id == file_key and r["lang"]:
+                    lang_by_part[p_id] = _str(db, r["lang"]) or ""
+                elif p_id not in lang_by_part and r["lang"]:
+                    lang_by_part[p_id] = _str(db, r["lang"]) or ""
+                if k_id not in exclude_kinds:
+                    ent_by_part[p_id] = ent_by_part.get(p_id, 0) + 1
+            op_by_part = dict(
+                db.execute(
+                    f"SELECT part, count(*) FROM ca_operation WHERE part IN ({part_marks}) GROUP BY part",
+                    slice_parts,
+                ).fetchall()
+            )
+            for item in slice_rows:
+                part = item["part"]
+                lang = lang_by_part.get(part) or SOURCE_SUFFIXES.get(Path(item["path"]).suffix.lower(), "")
+                files.append({
+                    "path": item["path"],
+                    "language": lang or "",
+                    "entities": ent_by_part.get(part, 0),
+                    "operations": op_by_part.get(part, 0),
+                })
         return {
             "snapshot": sid,
             "indexed": True,

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import APP_NAME, index_browse
+from .partitions import lookup
 from .store import Store
 
 
@@ -144,7 +145,7 @@ def query_with_context(
 
 def extract_parallel_compare_hint(op: str, rows: List[Dict[str, Any]], cli_prefix: str = "codeatlas ") -> Optional[str]:
     """Build a 1-line dynamic signpost when parallel implementations are visible."""
-    if not rows or op not in ("locate", "inspect"):
+    if not rows or op not in ("locate", "inspect", "trace"):
         return None
 
     # 1. Prefer backend-computed `peers` on function rows (from GPT's index_reader upgrade).
@@ -153,8 +154,26 @@ def extract_parallel_compare_hint(op: str, rows: List[Dict[str, Any]], cli_prefi
             continue
         peers = r.get("peers") or []
         if peers:
-            self_ref = r.get("qualified") or r.get("id") or r.get("name")
+            owner_t = r.get("owner_type") or ""
             peer0 = peers[0]
+            peer0_owner = peer0.get("owner_type") or ""
+            # If the matched symbol is a class constructor (method name == short class name),
+            # suggest comparing the enclosing types (`container_pair`) instead of 1-line constructors!
+            if (
+                owner_t
+                and peer0_owner
+                and owner_t != peer0_owner
+                and r.get("name") == owner_t.rsplit(".", 1)[-1]
+                and peer0.get("name") == peer0_owner.rsplit(".", 1)[-1]
+            ):
+                type_names = "、".join(
+                    dict.fromkeys([owner_t] + [p.get("owner_type") or "?" for p in peers[:3]])
+                )
+                return (
+                    f"[提示] 发现平行类型 ({len(peers) + 1} 个): {type_names} — "
+                    f"可直接批量对比类内全部同名方法: `{cli_prefix}compare {owner_t} {peer0_owner}`"
+                )
+            self_ref = r.get("qualified") or r.get("id") or r.get("name")
             peer_ref = peer0.get("qualified") or peer0.get("id") or peer0.get("name")
             names = "、".join(
                 (p.get("qualified") or p.get("name") or p.get("id") or "?")
@@ -189,6 +208,20 @@ def extract_parallel_compare_hint(op: str, rows: List[Dict[str, Any]], cli_prefi
             return (
                 f"[提示] 检测到 {len(distinct)} 个同名平行函数 ({labels}) — "
                 f"可直接对比结构差异: `{cli_prefix}compare {a} {b}`"
+            )
+
+    # 3. On `trace`: when 2+ distinct caller functions operate on the traced symbol, suggest `compare`.
+    if op == "trace":
+        callers: List[str] = []
+        for r in rows:
+            for item in r.get("operations") or []:
+                c = item.get("caller")
+                if c and c not in callers and not c.endswith(":<module>"):
+                    callers.append(c)
+        if len(callers) >= 2:
+            return (
+                f"[提示] 该目标涉及 {len(callers)} 个操作函数 ({'、'.join(callers[:3])}) — "
+                f"可直接并排对比结构差异: `{cli_prefix}compare {callers[0]} {callers[1]}`"
             )
     return None
 
@@ -296,10 +329,30 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
                     if slots or s_item.get("left_only_guards") or s_item.get("right_only_guards"):
                         slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots)
                         out.append(f"    · 共享异槽 [{s_item['kind']}] {s_item['shape']} ({slot_txt or '守卫差异'})")
-                for lo_item in (diff.get("left_only") or [])[:4]:
-                    out.append(f"    · 仅左 L{lo_item.get('line')} [{lo_item.get('kind')}] {(lo_item.get('source_line') or lo_item.get('label') or '').strip()}")
-                for ro_item in (diff.get("right_only") or [])[:4]:
-                    out.append(f"    · 仅右 L{ro_item.get('line')} [{ro_item.get('kind')}] {(ro_item.get('source_line') or ro_item.get('label') or '').strip()}")
+                seen_lo: Set[Tuple[Any, str]] = set()
+                lo_shown = 0
+                for lo_item in diff.get("left_only") or []:
+                    src_l = (lo_item.get("source_line") or lo_item.get("label") or "").strip()
+                    key_l = (lo_item.get("line"), src_l)
+                    if key_l in seen_lo:
+                        continue
+                    seen_lo.add(key_l)
+                    out.append(f"    · 仅左 L{lo_item.get('line')} [{lo_item.get('kind')}] {src_l}")
+                    lo_shown += 1
+                    if lo_shown >= 4:
+                        break
+                seen_ro: Set[Tuple[Any, str]] = set()
+                ro_shown = 0
+                for ro_item in diff.get("right_only") or []:
+                    src_r = (ro_item.get("source_line") or ro_item.get("label") or "").strip()
+                    key_r = (ro_item.get("line"), src_r)
+                    if key_r in seen_ro:
+                        continue
+                    seen_ro.add(key_r)
+                    out.append(f"    · 仅右 L{ro_item.get('line')} [{ro_item.get('kind')}] {src_r}")
+                    ro_shown += 1
+                    if ro_shown >= 4:
+                        break
             for fn in first.get("left_only_functions") or []:
                 out.append(f"  [仅左侧函数] {fn.get('qualified') or fn.get('name')} @ {fn.get('path')}:{fn.get('line')}")
             for fn in first.get("right_only_functions") or []:
@@ -319,14 +372,34 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
                 f"共享骨架={counts.get('shared')} · 仅左侧={counts.get('left_only')} · 仅右侧={counts.get('right_only')} · "
                 f"次序变化={'是' if first.get('shared_order_changed') else '否'}"
             )
+            identical_shared = 0
             for item in first.get("shared") or []:
                 slots = item.get("slot_differences") or []
-                slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots) or "槽位一致"
-                out.append(f"  [共享] #{item['left_position']}↔#{item['right_position']} [{item['kind']}] {item['shape']}  ({slot_txt})")
+                lg = item.get("left_only_guards") or []
+                rg = item.get("right_only_guards") or []
+                if not slots and not lg and not rg:
+                    identical_shared += 1
+                    continue
+                slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots) or "守卫条件差异"
+                out.append(f"  [共享异槽] #{item['left_position']}↔#{item['right_position']} [{item['kind']}] {item['shape']}  ({slot_txt})")
+            if identical_shared:
+                out.append(f"  （另有 {identical_shared} 项共享骨架槽位与守卫完全一致，已折叠）")
+            seen_fn_lo: Set[Tuple[Any, str]] = set()
             for item in first.get("left_only") or []:
-                out.append(f"  [仅左] L{item.get('line')} [{item.get('kind')}] {(item.get('source_line') or item.get('label') or '').strip()}")
+                src_l = (item.get("source_line") or item.get("label") or "").strip()
+                key_l = (item.get("line"), src_l)
+                if key_l in seen_fn_lo:
+                    continue
+                seen_fn_lo.add(key_l)
+                out.append(f"  [仅左] L{item.get('line')} [{item.get('kind')}] {src_l}")
+            seen_fn_ro: Set[Tuple[Any, str]] = set()
             for item in first.get("right_only") or []:
-                out.append(f"  [仅右] L{item.get('line')} [{item.get('kind')}] {(item.get('source_line') or item.get('label') or '').strip()}")
+                src_r = (item.get("source_line") or item.get("label") or "").strip()
+                key_r = (item.get("line"), src_r)
+                if key_r in seen_fn_ro:
+                    continue
+                seen_fn_ro.add(key_r)
+                out.append(f"  [仅右] L{item.get('line')} [{item.get('kind')}] {src_r}")
         else:
             for r in rows:
                 loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
@@ -375,6 +448,7 @@ class CodeAtlasAITool:
         self.default_context = max(0, min(3, int(default_context)))
         self.dedup_reads = bool(dedup_reads)
         self._seen_read_slices: Set[Tuple[str, int, int]] = set()
+        self._source_cache: Optional[List[Tuple[str, str]]] = None
 
     def execute_batch(self, commands: List[str]) -> str:
         outputs = []
@@ -448,6 +522,67 @@ class CodeAtlasAITool:
             i += 1
         return pos, kv
 
+    def _resolve_shorthand_target(self, target: str, *, prefer_type_over_ctor: bool = False) -> str:
+        """Resolve dotted namespace-omitted shorthands (e.g. `PublishContentTask.ExecuteAsync`
+        -> unique `fn:...` ID) and bare C#/JS class names in `compare` (`PublishContentTask`
+        -> unique `type:...` ID instead of its constructor).
+        """
+        if not target or ":" in target or "/" in target:
+            return target
+        with self.store.read() as db:
+            sid = self.snapshot_id or self.store.current_snapshot_id()
+            if not sid:
+                return target
+            sid_key = lookup(db, sid)
+            if sid_key is None:
+                return target
+
+            # 1. Bare class name in `compare ClassA with ClassB`: prefer unique `type` node over constructor!
+            if prefer_type_over_ctor and "." not in target:
+                type_key = lookup(db, "type")
+                if type_key is not None:
+                    t_rows = db.execute(
+                        """
+                        SELECT id_s.value AS eid
+                        FROM ca_files f
+                        JOIN ca_node n ON n.part = f.part
+                        JOIN ca_string q_s ON q_s.id = n.qualified
+                        JOIN ca_string id_s ON id_s.id = n.id
+                        WHERE f.sid = ? AND n.kind = ?
+                          AND (q_s.value = ? OR q_s.value LIKE ?)
+                        LIMIT 3
+                        """,
+                        (sid_key, type_key, target, "%." + target),
+                    ).fetchall()
+                    if len(t_rows) == 1:
+                        return t_rows[0]["eid"]
+
+            # 2. Dotted shorthand (`Owner.Member` without full C#/module namespace prefix)
+            if "." in target:
+                exact_key = lookup(db, target)
+                if exact_key is not None:
+                    has_exact = db.execute(
+                        "SELECT 1 FROM ca_files f JOIN ca_node n ON n.part=f.part WHERE f.sid=? AND (n.qualified=? OR n.name=?) LIMIT 1",
+                        (sid_key, exact_key, exact_key),
+                    ).fetchone()
+                    if has_exact:
+                        return target
+                d_rows = db.execute(
+                    """
+                    SELECT id_s.value AS eid
+                    FROM ca_files f
+                    JOIN ca_node n ON n.part = f.part
+                    JOIN ca_string q_s ON q_s.id = n.qualified
+                    JOIN ca_string id_s ON id_s.id = n.id
+                    WHERE f.sid = ? AND q_s.value LIKE ?
+                    LIMIT 3
+                    """,
+                    (sid_key, "%." + target),
+                ).fetchall()
+                if len(d_rows) == 1:
+                    return d_rows[0]["eid"]
+        return target
+
     def _exec_structural(self, op: str, tokens: List[str]) -> str:
         pos, kv = self._parse_kv_and_pos(tokens)
         if not pos:
@@ -464,6 +599,9 @@ class CodeAtlasAITool:
             )
 
         peer = kv.get("peer") or (pos[1] if op == "compare" and len(pos) >= 2 else None)
+        target = self._resolve_shorthand_target(target, prefer_type_over_ctor=bool(op == "compare" and peer))
+        if peer:
+            peer = self._resolve_shorthand_target(peer, prefer_type_over_ctor=(op == "compare"))
         kwargs: Dict[str, Any] = {"snapshot_id": self.snapshot_id}
         if peer:
             kwargs["peer_target"] = peer
@@ -501,6 +639,47 @@ class CodeAtlasAITool:
                 formatted = formatted + "\n" + slot_supplement
         return formatted
 
+    def _iter_indexed_sources(self, scope_substr: str = ""):
+        """Stream `(path, content)` across ALL indexed partitions without any 500-file cap."""
+        import zlib
+
+        scope_norm = (scope_substr or "").strip().casefold()
+        if self._source_cache is None:
+            loaded: List[Tuple[str, str]] = []
+            with self.store.read() as db:
+                sid = self.snapshot_id or self.store.current_snapshot_id()
+                if sid:
+                    sid_key = lookup(db, sid)
+                    if sid_key is not None:
+                        rows = db.execute(
+                            """
+                            SELECT s.value AS path, p.source AS blob
+                            FROM ca_files f
+                            JOIN ca_partition p ON p.id = f.part
+                            JOIN ca_string s ON s.id = p.path
+                            WHERE f.sid = ? AND p.source IS NOT NULL
+                            ORDER BY s.value
+                            """,
+                            (sid_key,),
+                        ).fetchall()
+                        for r in rows:
+                            path = r["path"] or ""
+                            blob = r["blob"]
+                            if not path or not blob:
+                                continue
+                            try:
+                                content = zlib.decompress(blob).decode("utf-8", errors="replace")
+                            except Exception:
+                                continue
+                            if content:
+                                loaded.append((path, content))
+            self._source_cache = loaded
+
+        for path, content in self._source_cache:
+            if scope_norm and scope_norm not in path.casefold():
+                continue
+            yield path, content
+
     def _string_slot_supplement(
         self,
         target: str,
@@ -526,15 +705,11 @@ class CodeAtlasAITool:
             return ""
 
         rx = re.compile(rf'''(?:&?["']){re.escape(sym)}["']''')
-        file_res = index_browse.browse_files(self.store, self.snapshot_id, q="", limit=500)
         clues: List[Tuple[str, int, str]] = []
-        for f in file_res.get("files") or []:
-            src = index_browse.browse_source(self.store, f["path"], self.snapshot_id)
-            if not src or not src.get("content"):
-                continue
-            for ln, line_txt in enumerate(src["content"].splitlines(), 1):
+        for fpath, content in self._iter_indexed_sources(""):
+            for ln, line_txt in enumerate(content.splitlines(), 1):
                 if rx.search(line_txt):
-                    clues.append((f["path"], ln, line_txt.strip()[:140]))
+                    clues.append((fpath, ln, line_txt.strip()[:140]))
                     if len(clues) >= 10:
                         break
             if len(clues) >= 10:
@@ -575,15 +750,11 @@ class CodeAtlasAITool:
             pl = pattern.casefold()
             matcher = lambda s: pl in s.casefold()
 
-        file_res = index_browse.browse_files(self.store, self.snapshot_id, q=scope, limit=500)
         hits: List[Tuple[str, int, str]] = []
-        for f in file_res.get("files") or []:
-            src = index_browse.browse_source(self.store, f["path"], self.snapshot_id)
-            if not src or not src.get("content"):
-                continue
-            for ln, text in enumerate(src["content"].splitlines(), 1):
+        for fpath, content in self._iter_indexed_sources(scope):
+            for ln, text in enumerate(content.splitlines(), 1):
                 if matcher(text):
-                    hits.append((f["path"], ln, text.strip()[:120]))
+                    hits.append((fpath, ln, text.strip()[:120]))
 
         if not hits:
             return f"grep '{pattern}': 0 命中。"
@@ -630,12 +801,16 @@ class CodeAtlasAITool:
         hi = max(lo, min(hi, lo + self.max_read_lines - 1))
 
         # Resolve exact or unique suffix path from indexed files
-        src = index_browse.browse_source(self.store, raw_path, self.snapshot_id)
-        resolved_path = raw_path
+        norm_raw = raw_path.strip().strip("'\"").lstrip("./")
+        src = index_browse.browse_source(self.store, norm_raw, self.snapshot_id)
+        resolved_path = norm_raw
         if src is None:
-            f_res = index_browse.browse_files(self.store, self.snapshot_id, q=raw_path, limit=5)
+            f_res = index_browse.browse_files(self.store, self.snapshot_id, q=norm_raw, limit=100)
             cands = f_res.get("files") or []
-            exact_suf = [c["path"] for c in cands if c["path"].endswith("/" + raw_path) or c["path"] == raw_path]
+            exact_suf = [c["path"] for c in cands if c["path"].endswith("/" + norm_raw) or c["path"] == norm_raw]
+            if len(exact_suf) > 1:
+                shown_cands = ", ".join(exact_suf[:6])
+                return f"read 路径存在 {len(exact_suf)} 个同名候选，请指定更长后缀路径: {shown_cands}"
             chosen = exact_suf[0] if len(exact_suf) == 1 else (cands[0]["path"] if len(cands) == 1 else None)
             if chosen:
                 resolved_path = chosen

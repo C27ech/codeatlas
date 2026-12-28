@@ -1,5 +1,7 @@
 # CodeAtlas
 
+> **持续维护与迭代中**：CodeAtlas 目前仍处于**积极开发与持续维护更新阶段**。多语言解析前端、低内存流式索引与面向 AI Agent 的结构化查询引导策略都在随真实工程反馈持续打磨，欢迎关注后续版本更新与反馈问题。
+
 **CodeAtlas 是一个在本地运行的代码理解与维护导航工具，帮人和 AI 在陌生、复杂甚至数 GB 的大型项目里，用尽量少的阅读量把一处代码的“来龙去脉和同类差异”摸清楚。**
 
 平时查小项目，直接搜关键词就够了（CodeAtlas 自己也保留了直接搜原文的能力）。但一旦代码量变大、模块变多，普通搜索很容易卡在三件事上：
@@ -98,6 +100,18 @@ CodeAtlas **不会运行你的程序，不会修改你的源码，默认也不�
 
 ---
 
+## 公开可复现验证基准
+
+仓库内置了一套零私有数据的公开跨语言与跨规模验证基准（[`benchmarks/`](benchmarks/)），基于开源项目 [`frappe/frappe`](https://github.com/frappe/frappe)（Python + JS，193 文件）与 [`OrchardCMS/OrchardCore`](https://github.com/OrchardCMS/OrchardCore)（C# + JS，273 文件小规模 S vs. 6,292 文件全量规模 L），结合确定性受控变异与三道门禁（证据曝光、行号引用、语义核验）检验纯源码组与 CodeAtlas 索引组的真实表现：
+
+- **流式索引构建**：OrchardCore 全量 6,292 个源文件在 `--mode stream --allow-partial` 下耗时 **21.58 秒**完成索引（101.11 MiB SQLite）。
+- **跨语言与大规模收益**：在跨语言长链路（Frappe）中，Atlas 组节省 **22%–26.5%** 有效 Token 且避免输出截断；在 6,292 文件全量规模（OrchardCore-L）下，`atlas_guided_unified` 取得 **12/12（100%）** 满核验率，`atlas_raw_dual` 较纯源码组减少 **33% 命令数**与 **10.1% 有效 Token**，全部 12 场 Atlas 会话受控变异存活率 **22/22（100%）**。
+- **诚实记录当前短板**：在 <300 文件的小仓上纯 `grep`/`read` 仍更轻量；且模型拿到结构位置后仍习惯发起较高的二次 `read`（约 70%–75%），这也是后续版本重点优化的方向。
+
+完整数据、复现命令与逐场明细见 **[公开验证基准报告 (`benchmarks/RESULTS.md`)](benchmarks/RESULTS.md)**。
+
+---
+
 ## 延伸文档
 
-[命令行与技术参考](docs/TECHNICAL_REFERENCE.md) · [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md) · [C# 与 JS 接入说明](docs/CSHARP_JAVASCRIPT.md) · [系统架构与实现原理](docs/ARCHITECTURE.md) · [最新交付记录与已知限制](docs/v062/CA62_10_DELIVERY.md) · [MIT 许可](LICENSE)
+[公开验证基准报告](benchmarks/RESULTS.md) · [命令行与技术参考](docs/TECHNICAL_REFERENCE.md) · [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md) · [C# 与 JS 接入说明](docs/CSHARP_JAVASCRIPT.md) · [系统架构与实现原理](docs/ARCHITECTURE.md) · [最新交付记录与已知限制](docs/v062/CA62_10_DELIVERY.md) · [MIT 许可](LICENSE)

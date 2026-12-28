@@ -1,0 +1,3641 @@
+{
+  "schema": "codeatlas-public-benchmark-results-v1",
+  "status_note": "CodeAtlas 与本验证基准目前仍处于持续开发与迭代维护阶段，语言前端、索引压缩与 AI 引导策略会随版本不断更新。",
+  "seed": 20261228,
+  "protocol": {
+    "arms": [
+      "source_clean",
+      "atlas_raw_dual",
+      "atlas_guided_unified"
+    ],
+    "max_query_turns": 10,
+    "max_output_tokens": 16384,
+    "temperature": 0,
+    "scoring_gates": [
+      "exposed_in_tool_output",
+      "line_citation_within_6_lines",
+      "semantic_regex_match"
+    ],
+    "memorization_without_exposure_score": 0
+  },
+  "model": {
+    "id": "deepseek-v4.1-flash",
+    "canonical_id": "deepseek/deepseek-v4.1-flash-1214",
+    "knowledge_cutoff": null
+  },
+  "corpora": {
+    "frappe_crosslang": {
+      "corpus": "frappe_crosslang",
+      "repo_url": "https://github.com/frappe/frappe.git",
+      "pinned_commit": "bf9b89cdc325c546b08fba12b5ff0ba2cd2447f6",
+      "build_mode": "full_snapshot",
+      "languages": [
+        "python",
+        "javascript"
+      ],
+      "snapshot_id": "snap_local_0001",
+      "copied_files": 193,
+      "copy_seconds": 0.05,
+      "index_build_seconds": 8.05,
+      "db_mib": 53.34,
+      "stats": {
+        "files": 193,
+        "entities": 5520,
+        "functions": 4506,
+        "fields": 656,
+        "relations": 11843,
+        "claims": 402,
+        "operations": 35660,
+        "unknowns": 201,
+        "assembly_builds": 0,
+        "languages": [
+          "python",
+          "javascript"
+        ],
+        "model_requests": 0,
+        "candidate_names": 0,
+        "value_versions": 0,
+        "state_versions": 0,
+        "storage_locations": 0,
+        "logical_groups": 0,
+        "ownership_edges": 0,
+        "context_notes": 0
+      },
+      "mutations": [
+        {
+          "mutation_id": "FM1_SYNC_THRESHOLD",
+          "description": "批量工作流同步执行阈值由 < 20 调整为 < 35",
+          "language": "python",
+          "path": "model/workflow.py",
+          "line": 427,
+          "original_line": "if len(docnames) < 20:",
+          "mutated_line": "if len(docnames) < 35:",
+          "original_sha256": "8e211639f9d14e0ec12e3f9fbcf2a5fb2e17992238843a823ad1885a77dbc545",
+          "mutated_sha256": "9f883d59a85ce3ab8ccfb8790b90165f66586efde0491e60ff92c864e1fa5b9c",
+          "must_match_all": [
+            "35"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "FM1B_MAX_BATCH",
+          "description": "批量工作流后台队列上限由 <= 500 调整为 <= 750",
+          "language": "python",
+          "path": "model/workflow.py",
+          "line": 429,
+          "original_line": "elif len(docnames) <= 500:",
+          "mutated_line": "elif len(docnames) <= 750:",
+          "original_sha256": "9f883d59a85ce3ab8ccfb8790b90165f66586efde0491e60ff92c864e1fa5b9c",
+          "mutated_sha256": "4c4ebd3b2f9022981c42f50b6c0947977e9ba08c823025ef094fea3a7268384f",
+          "must_match_all": [
+            "750"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "FM2_JS_WORKFLOW_LOCK",
+          "description": "前端 FormStates.show_actions 新增 __workflow_locked 脏表单/锁定拦截条件",
+          "language": "javascript",
+          "path": "public/js/frappe/form/workflow.js",
+          "line": 88,
+          "original_line": "if (this.frm.doc.__unsaved === 1) {",
+          "mutated_line": "if (this.frm.doc.__unsaved === 1 || this.frm.doc.__workflow_locked) {",
+          "original_sha256": "2df1af34de31780298166de74b35fad627545e5191a96874e0f619cd9a310e72",
+          "mutated_sha256": "0e38d4ba93c90ce7023462161b4daba56240418cb38868b3a810c0a786afe14a",
+          "must_match_all": [
+            "__workflow_locked"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "FM3_TODO_ARCHIVED",
+          "description": "ToDo.update_in_reference 过滤状态由 Cancelled/Closed 扩充为含 Archived",
+          "language": "python",
+          "path": "desk/doctype/todo/todo.py",
+          "line": 100,
+          "original_line": "\"status\": (\"not in\", (\"Cancelled\", \"Closed\")),",
+          "mutated_line": "\"status\": (\"not in\", (\"Cancelled\", \"Closed\", \"Archived\")),",
+          "original_sha256": "4e3ec56f0953a72a9375d9d902ec41315a1df9ec877bf83efd1d6db2b7dc3ed2",
+          "mutated_sha256": "ab86fc04d918496a24f88d4cc1f2906609ee3a8c774a42a922fefb0615d487ca",
+          "must_match_all": [
+            "Archived"
+          ],
+          "unchanged_peer_examples": []
+        }
+      ]
+    },
+    "orchard_small": {
+      "corpus": "orchard_small",
+      "repo_url": "https://github.com/OrchardCMS/OrchardCore.git",
+      "pinned_commit": "9fe43a21021fbfe2b177ecac6fc079ad23335894",
+      "build_mode": "stream_partial",
+      "languages": [
+        "csharp",
+        "javascript"
+      ],
+      "snapshot_id": "snap_000001_49a3522e",
+      "copied_files": 273,
+      "copy_seconds": 0.09,
+      "index_build_seconds": 0.98,
+      "db_mib": 4.49,
+      "stats": {
+        "files": 273,
+        "functions": 1072,
+        "operations": 5806,
+        "relations": 3107,
+        "fields": 506,
+        "claims": 0,
+        "entities": 2194,
+        "languages": [
+          "csharp",
+          "javascript"
+        ],
+        "parse_errors": 36
+      },
+      "mutations": [
+        {
+          "mutation_id": "OM1_RETRY_MINUTES",
+          "description": "定时发布失败重试冷却期 _retryAfter 由 1 小时改为 45 分钟",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+          "line": 27,
+          "original_line": "private static readonly TimeSpan _retryAfter = TimeSpan.FromHours(1);",
+          "mutated_line": "private static readonly TimeSpan _retryAfter = TimeSpan.FromMinutes(45);",
+          "original_sha256": "02292267d1ac2eed576d0cce15502e7287c6f664e18ee8e17fe8d97dc0db49c2",
+          "mutated_sha256": "b3fab7b5067a4f9f36625ef1b07f5700a24b969e6185fbba10570fb29350fc7b",
+          "must_match_all": [
+            "45"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM1B_CHUNK_250",
+          "description": "定时发布读取 ContentItemIndex 标题的分批大小由 Chunk(500) 改为 Chunk(250)",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+          "line": 69,
+          "original_line": "foreach (var batch in toQueue.Chunk(500))",
+          "mutated_line": "foreach (var batch in toQueue.Chunk(250))",
+          "original_sha256": "b3fab7b5067a4f9f36625ef1b07f5700a24b969e6185fbba10570fb29350fc7b",
+          "mutated_sha256": "ba64e96c1f1200a1eaacd86e14b05b594eb9c4f6cb660c104e911ca9281c4c97",
+          "must_match_all": [
+            "250"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM2_UNPUBLISH_GUARD",
+          "description": "UnpublishContentTask.ExecuteAsync 新增 !content.IsPublished() 早退 Noop 判定",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.Contents/Workflows/Activities/UnpublishContentTask.cs",
+          "line": 36,
+          "original_line": "if (string.Equals(InlineEvent.ContentItemId, content.ContentItem.ContentItemId, StringComparison.OrdinalIgnoreCase))",
+          "mutated_line": "if (!content.IsPublished() || string.Equals(InlineEvent.ContentItemId, content.ContentItem.ContentItemId, StringComparison.OrdinalIgnoreCase))",
+          "original_sha256": "271be395c79e02d9d0477ec54debed3a6881eb9acbdd17cf5204a6dd69bc2724",
+          "mutated_sha256": "ea731fb26c1d642c630792f2c0fac5388a13bf6bcccc385c5d7209ab63c7a163",
+          "must_match_all": [
+            "IsPublished"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM3_JS_TIMEOUT_180",
+          "description": "前端 audittrail-disabledcontent.js 异步二次禁用 textarea 的 setTimeout 延时设为 180ms",
+          "language": "javascript",
+          "path": "OrchardCore.Modules/OrchardCore.Contents/Assets/js/audittrail-disabledcontent.js",
+          "line": 9,
+          "original_line": "});",
+          "mutated_line": "}, 180);",
+          "original_sha256": "6ba6c9ade78538bf4a44708b11dfc4bb3970de15152ece523a8453aca329bcf0",
+          "mutated_sha256": "6016271d5d0a41091bdb04b09700c866383e2d8eb2b09504ae6d513ebe77d5e1",
+          "must_match_all": [
+            "180"
+          ],
+          "unchanged_peer_examples": []
+        }
+      ]
+    },
+    "orchard_large": {
+      "corpus": "orchard_large",
+      "repo_url": "https://github.com/OrchardCMS/OrchardCore.git",
+      "pinned_commit": "9fe43a21021fbfe2b177ecac6fc079ad23335894",
+      "build_mode": "stream_partial",
+      "languages": [
+        "csharp",
+        "javascript"
+      ],
+      "snapshot_id": "snap_000001_eac82c43",
+      "copied_files": 6292,
+      "copy_seconds": 1.83,
+      "index_build_seconds": 21.58,
+      "db_mib": 101.11,
+      "stats": {
+        "files": 6254,
+        "functions": 21818,
+        "operations": 143239,
+        "relations": 81506,
+        "fields": 12614,
+        "claims": 0,
+        "entities": 47982,
+        "languages": [
+          "csharp",
+          "javascript"
+        ],
+        "parse_errors": 881
+      },
+      "mutations": [
+        {
+          "mutation_id": "OM1_RETRY_MINUTES",
+          "description": "定时发布失败重试冷却期 _retryAfter 由 1 小时改为 45 分钟",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+          "line": 27,
+          "original_line": "private static readonly TimeSpan _retryAfter = TimeSpan.FromHours(1);",
+          "mutated_line": "private static readonly TimeSpan _retryAfter = TimeSpan.FromMinutes(45);",
+          "original_sha256": "02292267d1ac2eed576d0cce15502e7287c6f664e18ee8e17fe8d97dc0db49c2",
+          "mutated_sha256": "b3fab7b5067a4f9f36625ef1b07f5700a24b969e6185fbba10570fb29350fc7b",
+          "must_match_all": [
+            "45"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM1B_CHUNK_250",
+          "description": "定时发布读取 ContentItemIndex 标题的分批大小由 Chunk(500) 改为 Chunk(250)",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.PublishLater/Services/ScheduledPublishingBackgroundTask.cs",
+          "line": 69,
+          "original_line": "foreach (var batch in toQueue.Chunk(500))",
+          "mutated_line": "foreach (var batch in toQueue.Chunk(250))",
+          "original_sha256": "b3fab7b5067a4f9f36625ef1b07f5700a24b969e6185fbba10570fb29350fc7b",
+          "mutated_sha256": "ba64e96c1f1200a1eaacd86e14b05b594eb9c4f6cb660c104e911ca9281c4c97",
+          "must_match_all": [
+            "250"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM2_UNPUBLISH_GUARD",
+          "description": "UnpublishContentTask.ExecuteAsync 新增 !content.IsPublished() 早退 Noop 判定",
+          "language": "csharp",
+          "path": "OrchardCore.Modules/OrchardCore.Contents/Workflows/Activities/UnpublishContentTask.cs",
+          "line": 36,
+          "original_line": "if (string.Equals(InlineEvent.ContentItemId, content.ContentItem.ContentItemId, StringComparison.OrdinalIgnoreCase))",
+          "mutated_line": "if (!content.IsPublished() || string.Equals(InlineEvent.ContentItemId, content.ContentItem.ContentItemId, StringComparison.OrdinalIgnoreCase))",
+          "original_sha256": "271be395c79e02d9d0477ec54debed3a6881eb9acbdd17cf5204a6dd69bc2724",
+          "mutated_sha256": "ea731fb26c1d642c630792f2c0fac5388a13bf6bcccc385c5d7209ab63c7a163",
+          "must_match_all": [
+            "IsPublished"
+          ],
+          "unchanged_peer_examples": []
+        },
+        {
+          "mutation_id": "OM3_JS_TIMEOUT_180",
+          "description": "前端 audittrail-disabledcontent.js 异步二次禁用 textarea 的 setTimeout 延时设为 180ms",
+          "language": "javascript",
+          "path": "OrchardCore.Modules/OrchardCore.Contents/Assets/js/audittrail-disabledcontent.js",
+          "line": 9,
+          "original_line": "});",
+          "mutated_line": "}, 180);",
+          "original_sha256": "6ba6c9ade78538bf4a44708b11dfc4bb3970de15152ece523a8453aca329bcf0",
+          "mutated_sha256": "6016271d5d0a41091bdb04b09700c866383e2d8eb2b09504ae6d513ebe77d5e1",
+          "must_match_all": [
+            "180"
+          ],
+          "unchanged_peer_examples": []
+        }
+      ]
+    }
+  },
+  "task_arm_aggregates": [
+    {
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "source_clean",
+      "runs": 2,
+      "mean_verified_count": 11.5,
+      "total_facts": 12,
+      "mean_verified_rate": 0.9584,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 2.5,
+      "mutated_total": 3,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 51.5,
+      "mean_atlas_command_share": 0.0,
+      "mean_tool_chars": 75454.0,
+      "mean_secondary_read_share": 0.7694,
+      "mean_effective_tokens": 73799.0,
+      "mean_wall_seconds": 124.4
+    },
+    {
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_raw_dual",
+      "runs": 2,
+      "mean_verified_count": 12.0,
+      "total_facts": 12,
+      "mean_verified_rate": 1.0,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 3.0,
+      "mutated_total": 3,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 46.0,
+      "mean_atlas_command_share": 0.0476,
+      "mean_tool_chars": 77002.5,
+      "mean_secondary_read_share": 0.8359,
+      "mean_effective_tokens": 54251.0,
+      "mean_wall_seconds": 88.3
+    },
+    {
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_guided_unified",
+      "runs": 2,
+      "mean_verified_count": 11.5,
+      "total_facts": 12,
+      "mean_verified_rate": 0.9584,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 3.0,
+      "mutated_total": 3,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 73.0,
+      "mean_atlas_command_share": 0.2572,
+      "mean_tool_chars": 84163.5,
+      "mean_secondary_read_share": 0.7713,
+      "mean_effective_tokens": 57348.0,
+      "mean_wall_seconds": 121.6
+    },
+    {
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "source_clean",
+      "runs": 2,
+      "mean_verified_count": 12.0,
+      "total_facts": 12,
+      "mean_verified_rate": 1.0,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 31.5,
+      "mean_atlas_command_share": 0.0,
+      "mean_tool_chars": 52789.0,
+      "mean_secondary_read_share": 0.858,
+      "mean_effective_tokens": 27339.0,
+      "mean_wall_seconds": 62.2
+    },
+    {
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_raw_dual",
+      "runs": 2,
+      "mean_verified_count": 10.5,
+      "total_facts": 12,
+      "mean_verified_rate": 0.875,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 41.5,
+      "mean_atlas_command_share": 0.2047,
+      "mean_tool_chars": 64875.5,
+      "mean_secondary_read_share": 0.7097,
+      "mean_effective_tokens": 32336.5,
+      "mean_wall_seconds": 65.4
+    },
+    {
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_guided_unified",
+      "runs": 2,
+      "mean_verified_count": 11.0,
+      "total_facts": 12,
+      "mean_verified_rate": 0.9166,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 52.0,
+      "mean_atlas_command_share": 0.3089,
+      "mean_tool_chars": 70261.0,
+      "mean_secondary_read_share": 0.6947,
+      "mean_effective_tokens": 37359.5,
+      "mean_wall_seconds": 73.6
+    },
+    {
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "source_clean",
+      "runs": 2,
+      "mean_verified_count": 11.5,
+      "total_facts": 12,
+      "mean_verified_rate": 0.9584,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 57.5,
+      "mean_atlas_command_share": 0.0,
+      "mean_tool_chars": 95714.5,
+      "mean_secondary_read_share": 0.7213,
+      "mean_effective_tokens": 44142.0,
+      "mean_wall_seconds": 277.9
+    },
+    {
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_raw_dual",
+      "runs": 2,
+      "mean_verified_count": 11.5,
+      "total_facts": 12,
+      "mean_verified_rate": 0.9584,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 38.5,
+      "mean_atlas_command_share": 0.1286,
+      "mean_tool_chars": 55411.5,
+      "mean_secondary_read_share": 0.7034,
+      "mean_effective_tokens": 39679.5,
+      "mean_wall_seconds": 284.8
+    },
+    {
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_guided_unified",
+      "runs": 2,
+      "mean_verified_count": 12.0,
+      "total_facts": 12,
+      "mean_verified_rate": 1.0,
+      "mean_exposed_count": 12.0,
+      "mean_mutated_verified": 4.0,
+      "mutated_total": 4,
+      "total_unverified_memorization": 0,
+      "total_trap_violations": 0,
+      "mean_commands": 49.5,
+      "mean_atlas_command_share": 0.2994,
+      "mean_tool_chars": 65969.5,
+      "mean_secondary_read_share": 0.7166,
+      "mean_effective_tokens": 49545.0,
+      "mean_wall_seconds": 295.7
+    }
+  ],
+  "sessions": [
+    {
+      "session_tag": "T1_frappe_crosslang__source_clean__r1",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "source_clean",
+      "rep": 1,
+      "usage": {
+        "api_calls": 11,
+        "query_turns": 10,
+        "prompt_tokens": 192398,
+        "cached_tokens": 137728,
+        "uncached_input_tokens": 54670,
+        "completion_tokens": 18699,
+        "reasoning_tokens": 8125,
+        "visible_answer_tokens": 10574,
+        "effective_tokens": 73369,
+        "wall_seconds": 106.9
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 53,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 8,
+          "grep": 21,
+          "read": 24
+        },
+        "total_tool_chars": 74455,
+        "read_chars": 58408,
+        "secondary_read_char_share": 0.7845,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 3,
+        "mutated_verified_count": 3,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "length",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 73369,
+        "tokens_per_verified_fact": 6114.1,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T1_frappe_crosslang__source_clean__r2",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "source_clean",
+      "rep": 2,
+      "usage": {
+        "api_calls": 11,
+        "query_turns": 10,
+        "prompt_tokens": 169416,
+        "cached_tokens": 116224,
+        "uncached_input_tokens": 53192,
+        "completion_tokens": 21037,
+        "reasoning_tokens": 10268,
+        "visible_answer_tokens": 10769,
+        "effective_tokens": 74229,
+        "wall_seconds": 141.98
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 50,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 5,
+          "grep": 17,
+          "read": 28
+        },
+        "total_tool_chars": 76453,
+        "read_chars": 57667,
+        "secondary_read_char_share": 0.7543,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 11,
+        "verified_rate": 0.9167,
+        "mutated_total": 3,
+        "mutated_verified_count": 2,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 1,
+        "finish_reason": "length",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 74229,
+        "tokens_per_verified_fact": 6748.1,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": false,
+            "verified": false,
+            "bucket": "truncation_loss"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T1_frappe_crosslang__atlas_raw_dual__r1",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_raw_dual",
+      "rep": 1,
+      "usage": {
+        "api_calls": 10,
+        "query_turns": 9,
+        "prompt_tokens": 204615,
+        "cached_tokens": 171776,
+        "uncached_input_tokens": 32839,
+        "completion_tokens": 10972,
+        "reasoning_tokens": 1541,
+        "visible_answer_tokens": 9431,
+        "effective_tokens": 43811,
+        "wall_seconds": 72.49
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 50,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 2,
+          "grep": 15,
+          "read": 33
+        },
+        "total_tool_chars": 88331,
+        "read_chars": 75044,
+        "secondary_read_char_share": 0.8496,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 3,
+        "mutated_verified_count": 3,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 43811,
+        "tokens_per_verified_fact": 3650.9,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T1_frappe_crosslang__atlas_raw_dual__r2",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_raw_dual",
+      "rep": 2,
+      "usage": {
+        "api_calls": 11,
+        "query_turns": 10,
+        "prompt_tokens": 146818,
+        "cached_tokens": 100352,
+        "uncached_input_tokens": 46466,
+        "completion_tokens": 18225,
+        "reasoning_tokens": 6105,
+        "visible_answer_tokens": 12120,
+        "effective_tokens": 64691,
+        "wall_seconds": 104.08
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 42,
+        "atlas_commands": 4,
+        "atlas_command_share": 0.0952,
+        "op_counts": {
+          "files": 2,
+          "grep": 14,
+          "locate": 4,
+          "read": 22
+        },
+        "total_tool_chars": 65674,
+        "read_chars": 54001,
+        "secondary_read_char_share": 0.8223,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 3,
+        "mutated_verified_count": 3,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "length",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 64691,
+        "tokens_per_verified_fact": 5390.9,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T1_frappe_crosslang__atlas_guided_unified__r1",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_guided_unified",
+      "rep": 1,
+      "usage": {
+        "api_calls": 10,
+        "query_turns": 9,
+        "prompt_tokens": 238206,
+        "cached_tokens": 193792,
+        "uncached_input_tokens": 44414,
+        "completion_tokens": 24419,
+        "reasoning_tokens": 13186,
+        "visible_answer_tokens": 11233,
+        "effective_tokens": 68833,
+        "wall_seconds": 138.85
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 86,
+        "atlas_commands": 17,
+        "atlas_command_share": 0.1977,
+        "op_counts": {
+          "locate": 12,
+          "grep": 24,
+          "files": 2,
+          "inspect": 3,
+          "read": 43,
+          "trace": 1,
+          "compare": 1
+        },
+        "total_tool_chars": 102787,
+        "read_chars": 77331,
+        "secondary_read_char_share": 0.7523,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 11,
+        "verified_rate": 0.9167,
+        "mutated_total": 3,
+        "mutated_verified_count": 3,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 1,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 68833,
+        "tokens_per_verified_fact": 6257.5,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T1_frappe_crosslang__atlas_guided_unified__r2",
+      "task_id": "T1_frappe_crosslang",
+      "corpus": "frappe_crosslang",
+      "corpus_files": 193,
+      "arm": "atlas_guided_unified",
+      "rep": 2,
+      "usage": {
+        "api_calls": 9,
+        "query_turns": 8,
+        "prompt_tokens": 136738,
+        "cached_tokens": 109312,
+        "uncached_input_tokens": 27426,
+        "completion_tokens": 18437,
+        "reasoning_tokens": 7528,
+        "visible_answer_tokens": 10909,
+        "effective_tokens": 45863,
+        "wall_seconds": 104.36
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 60,
+        "atlas_commands": 19,
+        "atlas_command_share": 0.3167,
+        "op_counts": {
+          "locate": 13,
+          "files": 1,
+          "grep": 13,
+          "inspect": 6,
+          "read": 27
+        },
+        "total_tool_chars": 65540,
+        "read_chars": 51803,
+        "secondary_read_char_share": 0.7904,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 3,
+        "mutated_verified_count": 3,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 45863,
+        "tokens_per_verified_fact": 3821.9,
+        "facts": [
+          {
+            "id": "F01",
+            "name": "get_workflow_names Redis hget/hset 缓存与基于缓存文档 priority 降序排序",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F02",
+            "name": "get_transitions 新建文档早退、read 权限校验与 safe_eval 条件求值",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F03",
+            "name": "run_workflow_transition 同步 sync_tasks 与异步 enqueue_after_commit 任务拆分",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F04",
+            "name": "run_workflow_transition 的 DocStatus 路由与 queue_in_background / is_scheduler_inactive 队列提交",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F05",
+            "name": "can_cancel_document 先做 doctype 级 read 权限防名称探测，再按 doc_status == '2' 的转换判否",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F06",
+            "name": "Python 与 JS 两端平行的 has_approval_access 自审批判定逻辑",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F07",
+            "name": "[受控变异] bulk_workflow_approval 同步阈值 < 35 与后台队列上限 <= 750",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F08",
+            "name": "前端 JS applies_to 对 null/undefined 返回 false 并通过 cint/flt 转换 Check 与数值字段",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F09",
+            "name": "[受控变异] 前端 FormStates.show_actions 拦截 __unsaved === 1 || __workflow_locked 并校验异步 docname 竞态",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F10",
+            "name": "前端 handle_workflow_action 冻结 DOM 与 before/after_workflow_action 生命周期钩子",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F11",
+            "name": "ToDo.validate 区分新建 Assigned 与既有记录 get_db_value('status') 变更的 Assignment Completed",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "F12",
+            "name": "[受控变异] ToDo.update_in_reference 排除 Cancelled/Closed/Archived、for_update 加锁、update_modified=False 与自动补 _assign 列",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__source_clean__r1",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "source_clean",
+      "rep": 1,
+      "usage": {
+        "api_calls": 10,
+        "query_turns": 9,
+        "prompt_tokens": 110988,
+        "cached_tokens": 91392,
+        "uncached_input_tokens": 19596,
+        "completion_tokens": 7189,
+        "reasoning_tokens": 1900,
+        "visible_answer_tokens": 5289,
+        "effective_tokens": 26785,
+        "wall_seconds": 52.54
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 31,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 7,
+          "read": 20,
+          "grep": 4
+        },
+        "total_tool_chars": 55220,
+        "read_chars": 42877,
+        "secondary_read_char_share": 0.7765,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 26785,
+        "tokens_per_verified_fact": 2232.1,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__source_clean__r2",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "source_clean",
+      "rep": 2,
+      "usage": {
+        "api_calls": 9,
+        "query_turns": 8,
+        "prompt_tokens": 95781,
+        "cached_tokens": 79360,
+        "uncached_input_tokens": 16421,
+        "completion_tokens": 11472,
+        "reasoning_tokens": 3070,
+        "visible_answer_tokens": 8402,
+        "effective_tokens": 27893,
+        "wall_seconds": 71.78
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 32,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 6,
+          "read": 22,
+          "grep": 4
+        },
+        "total_tool_chars": 50358,
+        "read_chars": 47315,
+        "secondary_read_char_share": 0.9396,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 27893,
+        "tokens_per_verified_fact": 2324.4,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__atlas_raw_dual__r1",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_raw_dual",
+      "rep": 1,
+      "usage": {
+        "api_calls": 8,
+        "query_turns": 7,
+        "prompt_tokens": 113291,
+        "cached_tokens": 93184,
+        "uncached_input_tokens": 20107,
+        "completion_tokens": 12899,
+        "reasoning_tokens": 5639,
+        "visible_answer_tokens": 7260,
+        "effective_tokens": 33006,
+        "wall_seconds": 76.52
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 42,
+        "atlas_commands": 9,
+        "atlas_command_share": 0.2143,
+        "op_counts": {
+          "files": 8,
+          "locate": 6,
+          "read": 20,
+          "grep": 5,
+          "trace": 2,
+          "inspect": 1
+        },
+        "total_tool_chars": 62772,
+        "read_chars": 44490,
+        "secondary_read_char_share": 0.7088,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 10,
+        "verified_rate": 0.8333,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 2,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 33006,
+        "tokens_per_verified_fact": 3300.6,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__atlas_raw_dual__r2",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_raw_dual",
+      "rep": 2,
+      "usage": {
+        "api_calls": 7,
+        "query_turns": 6,
+        "prompt_tokens": 89552,
+        "cached_tokens": 67328,
+        "uncached_input_tokens": 22224,
+        "completion_tokens": 9443,
+        "reasoning_tokens": 2552,
+        "visible_answer_tokens": 6891,
+        "effective_tokens": 31667,
+        "wall_seconds": 54.33
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 41,
+        "atlas_commands": 8,
+        "atlas_command_share": 0.1951,
+        "op_counts": {
+          "grep": 7,
+          "files": 4,
+          "locate": 6,
+          "read": 22,
+          "inspect": 2
+        },
+        "total_tool_chars": 66979,
+        "read_chars": 47588,
+        "secondary_read_char_share": 0.7105,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 11,
+        "verified_rate": 0.9167,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 1,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 31667,
+        "tokens_per_verified_fact": 2878.8,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__atlas_guided_unified__r1",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_guided_unified",
+      "rep": 1,
+      "usage": {
+        "api_calls": 8,
+        "query_turns": 7,
+        "prompt_tokens": 128955,
+        "cached_tokens": 101632,
+        "uncached_input_tokens": 27323,
+        "completion_tokens": 9935,
+        "reasoning_tokens": 3257,
+        "visible_answer_tokens": 6678,
+        "effective_tokens": 37258,
+        "wall_seconds": 65.49
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 54,
+        "atlas_commands": 15,
+        "atlas_command_share": 0.2778,
+        "op_counts": {
+          "locate": 12,
+          "files": 5,
+          "read": 28,
+          "inspect": 1,
+          "grep": 6,
+          "trace": 1,
+          "compare": 1
+        },
+        "total_tool_chars": 71561,
+        "read_chars": 48079,
+        "secondary_read_char_share": 0.6719,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 10,
+        "verified_rate": 0.8333,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 2,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 37258,
+        "tokens_per_verified_fact": 3725.8,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": false,
+            "semantic": true,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T2_orchard_small__atlas_guided_unified__r2",
+      "task_id": "T2_orchard_small",
+      "corpus": "orchard_small",
+      "corpus_files": 273,
+      "arm": "atlas_guided_unified",
+      "rep": 2,
+      "usage": {
+        "api_calls": 10,
+        "query_turns": 9,
+        "prompt_tokens": 132188,
+        "cached_tokens": 107264,
+        "uncached_input_tokens": 24924,
+        "completion_tokens": 12537,
+        "reasoning_tokens": 3980,
+        "visible_answer_tokens": 8557,
+        "effective_tokens": 37461,
+        "wall_seconds": 81.7
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 50,
+        "atlas_commands": 17,
+        "atlas_command_share": 0.34,
+        "op_counts": {
+          "locate": 12,
+          "trace": 3,
+          "files": 4,
+          "read": 27,
+          "compare": 2,
+          "grep": 2
+        },
+        "total_tool_chars": 68961,
+        "read_chars": 49477,
+        "secondary_read_char_share": 0.7175,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 37461,
+        "tokens_per_verified_fact": 3121.8,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__source_clean__r1",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "source_clean",
+      "rep": 1,
+      "usage": {
+        "api_calls": 9,
+        "query_turns": 8,
+        "prompt_tokens": 115987,
+        "cached_tokens": 90624,
+        "uncached_input_tokens": 25363,
+        "completion_tokens": 11774,
+        "reasoning_tokens": 5132,
+        "visible_answer_tokens": 6642,
+        "effective_tokens": 37137,
+        "wall_seconds": 255.64
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 42,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 5,
+          "grep": 13,
+          "read": 24
+        },
+        "total_tool_chars": 75108,
+        "read_chars": 52923,
+        "secondary_read_char_share": 0.7046,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 37137,
+        "tokens_per_verified_fact": 3094.8,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__source_clean__r2",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "source_clean",
+      "rep": 2,
+      "usage": {
+        "api_calls": 9,
+        "query_turns": 8,
+        "prompt_tokens": 201381,
+        "cached_tokens": 166144,
+        "uncached_input_tokens": 35237,
+        "completion_tokens": 15910,
+        "reasoning_tokens": 8134,
+        "visible_answer_tokens": 7776,
+        "effective_tokens": 51147,
+        "wall_seconds": 300.15
+      },
+      "telemetry": {
+        "arm": "source_clean",
+        "total_commands": 73,
+        "atlas_commands": 0,
+        "atlas_command_share": 0.0,
+        "op_counts": {
+          "files": 5,
+          "grep": 31,
+          "read": 37
+        },
+        "total_tool_chars": 116321,
+        "read_chars": 85845,
+        "secondary_read_char_share": 0.738,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 11,
+        "verified_rate": 0.9167,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 1,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 51147,
+        "tokens_per_verified_fact": 4649.7,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": false,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__atlas_raw_dual__r1",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_raw_dual",
+      "rep": 1,
+      "usage": {
+        "api_calls": 7,
+        "query_turns": 6,
+        "prompt_tokens": 93536,
+        "cached_tokens": 72704,
+        "uncached_input_tokens": 20832,
+        "completion_tokens": 12654,
+        "reasoning_tokens": 7126,
+        "visible_answer_tokens": 5528,
+        "effective_tokens": 33486,
+        "wall_seconds": 263.01
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 42,
+        "atlas_commands": 6,
+        "atlas_command_share": 0.1429,
+        "op_counts": {
+          "files": 5,
+          "grep": 9,
+          "locate": 6,
+          "read": 22
+        },
+        "total_tool_chars": 57234,
+        "read_chars": 41800,
+        "secondary_read_char_share": 0.7303,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 11,
+        "verified_rate": 0.9167,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 1,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 33486,
+        "tokens_per_verified_fact": 3044.2,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": false,
+            "verified": false,
+            "bucket": "synthesis_drop"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__atlas_raw_dual__r2",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_raw_dual",
+      "rep": 2,
+      "usage": {
+        "api_calls": 11,
+        "query_turns": 10,
+        "prompt_tokens": 107892,
+        "cached_tokens": 74240,
+        "uncached_input_tokens": 33652,
+        "completion_tokens": 12221,
+        "reasoning_tokens": 2433,
+        "visible_answer_tokens": 9788,
+        "effective_tokens": 45873,
+        "wall_seconds": 306.62
+      },
+      "telemetry": {
+        "arm": "atlas_raw_dual",
+        "total_commands": 35,
+        "atlas_commands": 4,
+        "atlas_command_share": 0.1143,
+        "op_counts": {
+          "files": 6,
+          "locate": 4,
+          "read": 16,
+          "grep": 9
+        },
+        "total_tool_chars": 53589,
+        "read_chars": 36253,
+        "secondary_read_char_share": 0.6765,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 45873,
+        "tokens_per_verified_fact": 3822.8,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__atlas_guided_unified__r1",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_guided_unified",
+      "rep": 1,
+      "usage": {
+        "api_calls": 11,
+        "query_turns": 10,
+        "prompt_tokens": 186498,
+        "cached_tokens": 134912,
+        "uncached_input_tokens": 51586,
+        "completion_tokens": 18213,
+        "reasoning_tokens": 8007,
+        "visible_answer_tokens": 10206,
+        "effective_tokens": 69799,
+        "wall_seconds": 359.29
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 60,
+        "atlas_commands": 19,
+        "atlas_command_share": 0.3167,
+        "op_counts": {
+          "locate": 16,
+          "files": 7,
+          "compare": 3,
+          "read": 28,
+          "grep": 6
+        },
+        "total_tool_chars": 81727,
+        "read_chars": 54488,
+        "secondary_read_char_share": 0.6667,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 69799,
+        "tokens_per_verified_fact": 5816.6,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    },
+    {
+      "session_tag": "T3_orchard_large__atlas_guided_unified__r2",
+      "task_id": "T3_orchard_large",
+      "corpus": "orchard_large",
+      "corpus_files": 6292,
+      "arm": "atlas_guided_unified",
+      "rep": 2,
+      "usage": {
+        "api_calls": 8,
+        "query_turns": 7,
+        "prompt_tokens": 79966,
+        "cached_tokens": 62720,
+        "uncached_input_tokens": 17246,
+        "completion_tokens": 12045,
+        "reasoning_tokens": 4663,
+        "visible_answer_tokens": 7382,
+        "effective_tokens": 29291,
+        "wall_seconds": 232.09
+      },
+      "telemetry": {
+        "arm": "atlas_guided_unified",
+        "total_commands": 39,
+        "atlas_commands": 11,
+        "atlas_command_share": 0.2821,
+        "op_counts": {
+          "locate": 11,
+          "read": 21,
+          "files": 4,
+          "grep": 3
+        },
+        "total_tool_chars": 50212,
+        "read_chars": 38486,
+        "secondary_read_char_share": 0.7665,
+        "dedup_reads_saved": 0
+      },
+      "score": {
+        "total_facts": 12,
+        "exposed_count": 12,
+        "exposed_rate": 1.0,
+        "verified_count": 12,
+        "verified_rate": 1.0,
+        "mutated_total": 4,
+        "mutated_verified_count": 4,
+        "unverified_memorization_count": 0,
+        "synthesis_drop_count": 0,
+        "finish_reason": "stop",
+        "trap_violations": [],
+        "trap_violation_count": 0,
+        "effective_tokens": 29291,
+        "tokens_per_verified_fact": 2440.9,
+        "facts": [
+          {
+            "id": "O01",
+            "name": "PublishLaterPartDisplayDriver.UpdateAsync 校验 PublishContent 权限、处理 CancelPublishLater 清空与 ConvertToUtcAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O02",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 每分钟调度、索引过滤与 45 分钟失败重试冷却 (_retryAfter)",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O03",
+            "name": "[受控变异] ScheduledPublishingBackgroundTask 以 Chunk(250) 批量查标题并设置 DeduplicationKey 与 ConcurrencyKey",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O04",
+            "name": "PublishLaterJob.ExecuteAsync 重取 Latest、五项早退校验、清空 ScheduledPublishUtc 后调用 PublishAsync",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O05",
+            "name": "AutoroutePartDisplayDriver.UpdateAsync 在 !Disabled 下处理 UpdatePath 清空重生与 SetHomepage 权限校验",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O06",
+            "name": "AutoroutePartDisplayDriver 仅在非容器管理或 Absolute 时构造 4 种斜杠变体查询 AutoroutePartIndex 判重",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O07",
+            "name": "缓存侧 Contents.Handlers.ContentsHandler 在 RemovedAsync 仅当 NoActiveVersionLeft 时清理 contentitemid 标签缓存",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O08",
+            "name": "工作流侧 Contents.Workflows.Handlers.ContentsHandler 无条件触发 ContentPublished/Unpublished/DeletedEvent（不判 NoActiveVersionLeft）",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O09",
+            "name": "PublishContentTask.ExecuteAsync 检查 HasDraft()、加载 DraftRequired 并拦截同类型内联 ContentPublishedEvent 死循环",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O10",
+            "name": "[受控变异] UnpublishContentTask.ExecuteAsync 检查 !IsPublished() 或同 ContentItemId 早退 Noop，并加载 VersionOptions.Latest",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O11",
+            "name": "前端 audittrail-disabledcontent.js 禁用 input/textarea/button 但保留 .widget-editor-btn-toggle 可用",
+            "is_mutated": false,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          },
+          {
+            "id": "O12",
+            "name": "[受控变异] 前端 audittrail-disabledcontent.js 以 setTimeout 180ms 再次禁用 textarea",
+            "is_mutated": true,
+            "exposed": true,
+            "cited": true,
+            "semantic": true,
+            "verified": true,
+            "bucket": "verified_hit"
+          }
+        ]
+      }
+    }
+  ]
+}
