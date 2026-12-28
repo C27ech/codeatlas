@@ -2,6 +2,7 @@
 SOURCE_SUFFIXES = {
     ".py": "python", ".c": "c", ".json": "ir", ".cs": "csharp",
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+    ".gd": "gdscript",
 }
 ROLE_BY_SUFFIX = {suffix: "ir" if lang == "ir" else "source"
                   for suffix, lang in SOURCE_SUFFIXES.items()}

@@ -10,7 +10,7 @@ import json
 
 from .. import ANALYSIS_VERSION
 from ..ir import FieldModel, FunctionModel, Param, ProgramModel, Span, TypeModel
-from . import tree_frontend
+from . import gdscript_frontend, tree_frontend
 
 
 def _pack(p):
@@ -55,7 +55,10 @@ def for_snapshot(record, cache, reuse):
                         return unit
             except (TypeError, KeyError, ValueError, AttributeError):
                 pass
-    unit = tree_frontend.parse(record["content"], path, lang, index_only=True)
+    if lang == "gdscript":
+        unit = gdscript_frontend.parse(record["content"], path, lang, index_only=True)
+    else:
+        unit = tree_frontend.parse(record["content"], path, lang, index_only=True)
     if cache is not None:
         value = json.dumps(_pack(unit), ensure_ascii=False, separators=(",", ":"))
         cache[key] = {"json": value, "checksum": sha256(value.encode()).hexdigest()}

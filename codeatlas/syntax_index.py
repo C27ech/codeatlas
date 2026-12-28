@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import posixpath
+import re
 from collections import ChainMap, defaultdict
 
 from . import ANALYSIS_VERSION, RULES_VERSION
@@ -100,11 +101,11 @@ def _import_targets(module, imp, receiver, name, table, lexical, is_call, progra
 def declarations(units):
     methods, fields, lexical = defaultdict(list), defaultdict(list), defaultdict(list)
     for path, p in units.items():
-        scope = path if p.language == "javascript" else None
+        scope = path if p.language in ("javascript", "gdscript") else None
         for key, fn in p.functions.items():
             info = p.extra["syntax"][key]
             target = dict(path=path, key=key, name=info["name"], arity=len(fn.params))
-            if fn.class_name and not info["parent"]:
+            if fn.class_name and not info["parent"] and not info.get("lambda"):
                 methods[scope, fn.class_name, info["name"]].append(target)
             else:
                 lexical[path, info["parent"], info["name"]].append(target)
@@ -115,12 +116,447 @@ def declarations(units):
     return methods, fields, lexical
 
 
+def _gd_meta(program) -> dict:
+    """GDScript metadata survives both full ProgramModel and stream catalog."""
+    extra = getattr(program, "extra", None) or {}
+    meta = extra.get("gdscript")
+    if isinstance(meta, dict) and meta.get("script_class"):
+        return meta
+    exports = extra.get("exports")
+    if isinstance(exports, dict):
+        sentinel = exports.get("__gdscript__")
+        if isinstance(sentinel, dict):
+            return sentinel
+    types = getattr(program, "types", None)
+    names = list(types.keys()) if isinstance(types, dict) else sorted(types or [])
+    return {
+        "class_name": extra.get("class_name") or "",
+        "script_class": extra.get("script_class") or (names[0] if len(names) == 1 else ""),
+        "inherits": extra.get("inherits") or {},
+        "extends": extra.get("extends") or "",
+        "types": names,
+        "field_types": extra.get("field_types") or {},
+    }
+
+
+_GD_BUILTIN_TYPES = {
+    "bool", "int", "float", "String", "StringName", "NodePath", "Vector2", "Vector2i",
+    "Vector3", "Vector3i", "Color", "Rect2", "Transform2D", "Transform3D", "Dictionary",
+    "Array", "Variant", "void", "null", "Object", "RefCounted", "Node", "Node2D",
+    "Control", "Resource", "PackedByteArray", "PackedInt32Array", "PackedInt64Array",
+    "PackedFloat32Array", "PackedFloat64Array", "PackedStringArray", "PackedVector2Array",
+    "PackedColorArray",
+}
+
+
+class _GdLinker:
+    def __init__(self, units, all_programs, methods, fields, lexical):
+        self.methods = methods
+        self.fields = fields
+        self.lexical = lexical
+        self.programs = {}
+        for source in (all_programs, units):
+            if isinstance(source, dict):
+                for path, prog in source.items():
+                    if getattr(prog, "language", None) == "gdscript":
+                        self.programs[path] = prog
+        self.meta = {path: _gd_meta(prog) for path, prog in self.programs.items()}
+        self.global_classes = defaultdict(list)
+        for path, meta in self.meta.items():
+            cname = str(meta.get("class_name") or "")
+            if cname:
+                self.global_classes[cname].append(path)
+        self.all_paths = set(self.programs)
+
+    def script_class(self, path: str) -> str:
+        meta = self.meta.get(path) or {}
+        name = str(meta.get("script_class") or "")
+        if name:
+            return name
+        types = meta.get("types") or []
+        return str(types[0]) if types else ""
+
+    def _resolve_resource(self, spec: str, current_path: str):
+        if not isinstance(spec, str) or not spec:
+            return None
+        if spec.startswith("res://"):
+            rel = posixpath.normpath(spec[len("res://"):].lstrip("/"))
+        elif "://" in spec or spec.startswith("/"):
+            return None
+        else:
+            # GDScript also accepts script paths relative to the caller.
+            rel = posixpath.normpath(posixpath.join(posixpath.dirname(current_path), spec))
+        if rel.startswith("../") or rel == "..":
+            return None
+        candidates = []
+        for candidate_rel in (rel, rel + ".gd" if not rel.endswith(".gd") else rel):
+            if candidate_rel in self.all_paths:
+                return candidate_rel
+            suffix = "/" + candidate_rel
+            matches = [p for p in self.all_paths if p.endswith(suffix)]
+            if matches:
+                candidates = matches
+                break
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        # Multiple projects can share the same res:// relative path. Prefer the
+        # candidate whose directory shares the longest prefix with the caller.
+        cur_dir = posixpath.dirname(current_path)
+        scored = []
+        for cand in candidates:
+            cand_dir = posixpath.dirname(cand)
+            try:
+                common = posixpath.commonpath([cur_dir, cand_dir])
+            except ValueError:
+                common = ""
+            scored.append((len(common), cand))
+        best = max(score for score, _ in scored)
+        winners = [cand for score, cand in scored if score == best]
+        return winners[0] if len(winners) == 1 else None
+
+    def resolve_type_name(self, name: str, current_path: str):
+        if not isinstance(name, str):
+            return None
+        name = name.strip().strip("\"'")
+        if not name or name in _GD_BUILTIN_TYPES:
+            return None
+        if name.startswith("res://") or name.endswith(".gd"):
+            target = self._resolve_resource(name, current_path)
+            if target:
+                return target, self.script_class(target)
+            return None
+        if "[" in name or name.startswith(("Array[", "Dictionary[")):
+            # Generic containers are not treated as concrete class types.
+            return None
+        types_here = set(self.meta.get(current_path, {}).get("types") or [])
+        if name in types_here:
+            return current_path, name
+        matches = [t for t in types_here if t.endswith("." + name)]
+        if len(matches) == 1:
+            return current_path, matches[0]
+        if "." in name:
+            head, rest = name.split(".", 1)
+            paths = self.global_classes.get(head, [])
+            if len(paths) == 1:
+                target = paths[0]
+                types = set(self.meta.get(target, {}).get("types") or [])
+                if name in types:
+                    return target, name
+                sub = [t for t in types if t.endswith("." + rest)]
+                if len(sub) == 1:
+                    return target, sub[0]
+        paths = self.global_classes.get(name, [])
+        if len(paths) == 1:
+            return paths[0], name
+        return None
+
+    def resolve_type_or_alias(self, name: str, path: str):
+        resolved = self.resolve_type_name(name, path)
+        if resolved is not None:
+            return resolved
+        if name in self.import_aliases(path):
+            return self.resolve_alias(name, path)
+        return None
+
+    def parent_of(self, path: str, owner: str):
+        raw = (self.meta.get(path, {}).get("inherits") or {}).get(owner)
+        if not raw:
+            return None
+        raw = str(raw).strip().strip("\"'")
+        if raw.startswith("res://") or raw.endswith(".gd"):
+            target = self._resolve_resource(raw, path)
+            if target:
+                return target, self.script_class(target)
+            return None
+        return self.resolve_type_name(raw, path)
+
+    def ancestors(self, path: str, owner: str):
+        chain = []
+        seen = set()
+        cur = (path, owner)
+        while cur and cur not in seen and all(cur):
+            seen.add(cur)
+            chain.append(cur)
+            cur = self.parent_of(*cur)
+        return chain
+
+    def lookup_method(self, path: str, owner: str, name: str, *, start_parent: bool = False):
+        chain = self.ancestors(path, owner)
+        for p, o in chain[1:] if start_parent else chain:
+            cands = self.methods.get((p, o, name), [])
+            if cands:
+                return list(cands)
+        return []
+
+    def find_field(self, path: str, owner: str, name: str, *, start_parent: bool = False):
+        chain = self.ancestors(path, owner)
+        for p, o in chain[1:] if start_parent else chain:
+            ftypes = (self.meta.get(p, {}).get("field_types") or {}).get(o) or {}
+            if name in ftypes:
+                return p, o, str(ftypes.get(name) or "")
+            if self.fields.get((p, o, name)):
+                return p, o, ""
+        return None
+
+    def lookup_fields(self, path: str, owner: str, name: str, *, start_parent: bool = False):
+        chain = self.ancestors(path, owner)
+        for p, o in chain[1:] if start_parent else chain:
+            cands = self.fields.get((p, o, name), [])
+            if cands:
+                return list(cands)
+        return []
+
+    def _imports_for(self, path: str):
+        program = self.programs.get(path)
+        return list(getattr(program, "imports", []) or []) if program is not None else []
+
+    def import_aliases(self, path: str):
+        return {str(i.get("alias")) for i in self._imports_for(path)
+                if i.get("kind") in ("preload", "load") and i.get("alias")}
+
+    def resolve_alias(self, name: str, path: str):
+        targets = []
+        for imp in self._imports_for(path):
+            if imp.get("kind") in ("preload", "load") and imp.get("alias") == name:
+                target = self._resolve_resource(str(imp.get("module") or ""), path)
+                if target:
+                    targets.append(target)
+        targets = list(dict.fromkeys(targets))
+        if len(targets) == 1:
+            return targets[0], self.script_class(targets[0])
+        return None
+
+    def _resolve_simple_receiver(self, receiver: str, path: str, owner: str, local_types):
+        parts = receiver.split(".")
+        if not parts or not all(p.isidentifier() for p in parts):
+            return None, "unresolved"
+        first = parts[0]
+        origin = "unresolved"
+        cur = None
+        rest = []
+        if first == "self":
+            cur = (path, owner); origin = "self"; rest = parts[1:]
+        elif first == "super":
+            cur = self.parent_of(path, owner); origin = "super"; rest = parts[1:]
+        elif first in local_types:
+            typ = local_types.get(first) or ""
+            if not typ:
+                return None, "local"
+            seen = {first}
+            while typ and typ not in seen and typ in local_types:
+                seen.add(typ)
+                typ = local_types.get(typ) or ""
+            cur = self.resolve_type_or_alias(typ, path)
+            if cur is None:
+                return None, "local"
+            origin = "local"; rest = parts[1:]
+        elif first in self.import_aliases(path):
+            cur = self.resolve_alias(first, path)
+            if cur is None:
+                return None, "unresolved_import"
+            origin = "import"; rest = parts[1:]
+        else:
+            field = self.find_field(path, owner, first)
+            if field is not None:
+                p, o, ftype = field
+                if not ftype:
+                    return None, "field"
+                cur = self.resolve_type_or_alias(ftype, p)
+                if cur is None:
+                    return None, "field"
+                origin = "field"; rest = parts[1:]
+            else:
+                cur = self.resolve_type_name(first, path)
+                if cur is None:
+                    return None, "unresolved"
+                origin = "class"; rest = parts[1:]
+        for part in rest:
+            field = self.find_field(cur[0], cur[1], part)
+            if field is not None and field[2]:
+                nxt = self.resolve_type_name(field[2], field[0])
+                if nxt is None:
+                    return None, origin
+                cur = nxt
+                continue
+            nested = self.resolve_type_name(cur[0] + "." + part, cur[0])
+            if nested is None:
+                nested = self.resolve_type_name(part, cur[0])
+            if nested is None:
+                return None, origin
+            cur = nested
+        return cur, origin
+
+    def resolve_receiver(self, receiver: str, path: str, owner: str, local_types):
+        receiver = (receiver or "").strip()
+        if receiver in ("self", "this"):
+            return (path, owner), "self"
+        if receiver == "super":
+            parent = self.parent_of(path, owner)
+            return (parent, "super") if parent is not None else (None, "unresolved")
+        if receiver.endswith(".new()"):
+            base = receiver[:-len(".new()")].strip()
+            if base.startswith(("preload(", "load(")):
+                target, origin = self.resolve_receiver(base, path, owner, local_types)
+                return (target, origin) if target is not None else (None, origin)
+            target, origin = self._resolve_simple_receiver(base, path, owner, local_types)
+            return (target, origin) if target is not None else (None, origin)
+        m = re.fullmatch(r'(?:preload|load)\(\s*["\']([^"\']+)["\']\s*\)', receiver)
+        if m:
+            target = self._resolve_resource(m.group(1), path)
+            if target is None:
+                return None, "unresolved_import"
+            return (target, self.script_class(target)), "import"
+        return self._resolve_simple_receiver(receiver, path, owner, local_types)
+
+    def resolve_field(self, receiver: str, field: str, path: str, owner: str, local_types):
+        target, origin = self.resolve_receiver(receiver, path, owner, local_types)
+        if target is None:
+            return None, origin
+        chain = self.ancestors(target[0], target[1])
+        for p, o in chain:
+            cands = self.fields.get((p, o, field), [])
+            if cands:
+                return cands[0], origin
+        return None, origin
+
+
+def _gd_current_method_name(key: str, meta: dict) -> str:
+    cur = key
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        info = meta.get(cur) or {}
+        if info.get("lambda"):
+            cur = info.get("parent") or ""
+            continue
+        name = info.get("name")
+        if name:
+            return str(name).rsplit(".", 1)[-1]
+        return str(cur).rsplit(".", 1)[-1]
+    return key.rsplit(".", 1)[-1]
+
+
+def _link_gdscript_file(p: ProgramModel, path: str, linker: _GdLinker) -> None:
+    meta = p.extra.get("syntax") or {}
+    module_locals = p.extra.get("module_locals") or {}
+    deferred_by_caller: dict[str, list] = {}
+    for desc in p.extra.get("deferred_bare_members") or []:
+        deferred_by_caller.setdefault(desc.get("caller") or "", []).append(desc)
+    for key, fn in p.functions.items():
+        info = meta.get(key) or {}
+        scopes = []
+        cur = key
+        while cur:
+            scopes.append(cur)
+            cur = (meta.get(cur) or {}).get("parent") or ""
+        scopes.append("")
+        local_types = ChainMap(*(meta[s].get("locals") or {} for s in scopes if s), module_locals)
+        owner = fn.class_name or p.extra.get("script_class") or ""
+        for site in info.get("sites") or []:
+            category = site.get("category")
+            if category == "branch":
+                continue
+            if category == "call":
+                receiver = str(site.get("receiver") or "")
+                name = str(site.get("callee_name") or "")
+                candidates, basis = [], "unresolved"
+                if receiver == "super":
+                    if name == "super":
+                        name = _gd_current_method_name(key, meta)
+                    candidates = linker.lookup_method(path, owner, name, start_parent=True)
+                    basis = "member_name" if candidates else "unresolved"
+                elif receiver:
+                    target, origin = linker.resolve_receiver(receiver, path, owner, local_types)
+                    if origin == "unresolved_import":
+                        basis = "unresolved_import"
+                    elif target is not None:
+                        tp, to = target
+                        lookup_name = "_init" if name == "new" else name
+                        candidates = linker.lookup_method(tp, to, lookup_name)
+                        if candidates:
+                            basis = "explicit_import" if origin == "import" else "member_name"
+                        else:
+                            basis = "unresolved"
+                    else:
+                        basis = "unresolved"
+                else:
+                    for parent in scopes:
+                        cands = linker.lexical.get((path, parent, name), [])
+                        if cands:
+                            candidates = cands
+                            basis = "local_definition"
+                            break
+                        if parent and name in (meta.get(parent, {}).get("locals") or {}):
+                            basis = "shadowed"
+                            break
+                    if candidates:
+                        pass
+                    elif basis == "unresolved":
+                        if name == "super":
+                            name = _gd_current_method_name(key, meta)
+                            candidates = linker.lookup_method(path, owner, name, start_parent=True)
+                        else:
+                            candidates = linker.lookup_method(path, owner, name)
+                        if candidates:
+                            basis = "member_name"
+                site["basis"] = basis
+                site.update(candidates=candidates, resolved=False, call_kind="syntactic")
+            elif category in ("read", "write"):
+                receiver = str(site.get("receiver") or "self")
+                field = str(site.get("field") or "")
+                target, origin = linker.resolve_field(receiver, field, path, owner, local_types)
+                if target is not None:
+                    site["field_entity"] = target
+                    site["loc_key"] = target
+                    site["basis"] = "explicit_import" if origin == "import" else "member_name"
+                else:
+                    site["field_entity"] = None
+                    site["loc_key"] = f"{path}:{key}:{site.get('display') or field}"
+                    site["basis"] = "unresolved_import" if origin == "unresolved_import" else "unresolved"
+        pending = deferred_by_caller.get(key) or []
+        if pending:
+            sites = list(info.get("sites") or [])
+            for desc in pending:
+                field = str(desc.get("field") or "")
+                if not field or field in local_types:
+                    continue
+                target, origin = linker.resolve_field("self", field, path, owner, local_types)
+                if target is None:
+                    continue
+                span = desc.get("span") or {}
+                category = desc.get("category") or "read"
+                site = {
+                    "category": category, "caller": key,
+                    "line": desc.get("line", 0), "col": desc.get("col", 0),
+                    "span": dict(span), "guards": list(desc.get("guards") or []),
+                    "op_key": f"{key}:{category}:{span.get('start_offset', 0)}:{span.get('end_offset', 0)}",
+                    "receiver": "self", "field": field,
+                    "display": desc.get("display") or field,
+                    "operator": desc.get("operator") or "",
+                    "field_entity": target, "loc_key": target,
+                    "basis": "explicit_import" if origin == "import" else "member_name",
+                }
+                if category == "write":
+                    site["source"] = desc.get("source") or ""
+                sites.append(site)
+            sites.sort(key=lambda item: (item.get("line", 0), item.get("col", 0)))
+            info["sites"] = sites
+
+
 def link_syntax(programs: dict[str, ProgramModel], *, catalog=None, symbols=None) -> None:
     """Link one batch against the full workspace's declaration catalog."""
     units = {path: p for path, p in programs.items() if p.domain == "syntax"}
     methods, fields, lexical = declarations(units) if symbols is None else symbols
     all_programs = catalog if catalog is not None else units
+    gd_linker = None
+    if any(prog.language == "gdscript" for prog in units.values()):
+        gd_linker = _GdLinker(units, all_programs, methods, fields, lexical)
     for path, p in units.items():
+        if p.language == "gdscript":
+            _link_gdscript_file(p, path, gd_linker)
+            continue
         js = p.language == "javascript"
         scope = path if js else None
         imports = {i["alias"]: (_relative_module(path, i["module"], all_programs), i)

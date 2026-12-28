@@ -57,9 +57,13 @@ python3 -m codeatlas build "/你的项目路径"
 
 # 2) 按需执行四类毫秒级索引查询（加 --json 可输出结构化 JSON 给 AI 工具使用）
 python3 -m codeatlas locate  --root "/你的项目路径" clamp_sub
-python3 -m codeatlas inspect --root "/你的项目路径" clamp_sub
-python3 -m codeatlas trace   --root "/你的项目路径" field_18 --kind write
+python3 -m codeatlas inspect --root "/你的项目路径" clamp_sub --context 2
+python3 -m codeatlas trace   --root "/你的项目路径" field_18 --kind write --context 2
 python3 -m codeatlas compare --root "/你的项目路径" update_health update_shield
+
+# 3) 面向 AI Agent 的精简路由指南（<200 Token）与统一批量查询壳
+python3 -m codeatlas guide
+python3 -m codeatlas exec --root "/你的项目路径" "locate clamp_sub" "trace field_18 kind=write"
 ```
 
 ### 2. 打开极简本地网页界面（适合人眼对照看源码与关系图）
@@ -85,10 +89,11 @@ CodeAtlas **不会运行你的程序，不会修改你的源码，默认也不�
 ### 当前支持的语言
 
 - **深度逻辑与值流分析**：Python、C（无预处理子集）、ARM64 与 x86-64 汇编、约定格式的 JSON IR。
-- **跨文件语法结构、调用候选、参数化结构骨架与流式分区索引**：
+- **跨文件语法结构、调用候选、参数化结构骨架与流式分区索引（均支持 `--mode stream` 两遍低内存构建）**：
   - **C#（`.cs`）**：命名空间、类/结构体、泛型类型与泛型方法调用、空条件访问/调用（`?.`）、属性 `get/set` 与箭头属性体、按实参个数区分同类重载。
   - **JavaScript（`.js` / `.mjs` / `.cjs` / `.jsx`）**：函数与类方法、对象/数组嵌套解构成员读取、可选链调用、ES `import/export ... from` 重导出链与顶层 CommonJS 解构别名、高阶回调内层调用点。
-  - 纯 C#/JS 大型项目支持 `--mode stream` 两遍流式低内存构建，详见 [C# 与 JavaScript 接入说明](docs/CSHARP_JAVASCRIPT.md) 与 [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md)。
+  - **GDScript 4（`.gd`，纯标准库零第三方依赖）**：`class_name / extends` 继承链、方法与静态函数、块式/简写属性 `get/set`、字典与数组宿主 Lambda 确定性命名、成员与字符串字面量槽读写、`res://` `preload/load` 跨文件链接及局部遮蔽保护。
+  - 详见 [C# 与 JavaScript 接入说明](docs/CSHARP_JAVASCRIPT.md) 与 [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md)。
 - *注：自动扫描默认跳过 `node_modules`、`dist`、`tests`、`web` 等目录，可通过 `codeatlas.config.json` 自定义扫描范围。*
 
 ---

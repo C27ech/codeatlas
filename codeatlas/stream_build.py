@@ -24,12 +24,13 @@ def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
     root=store.root.resolve()
     inv=build_inventory(root,include=include,config_path=config_path)
     entries=[x for x in inv['entries'] if x['selected']]
-    if not entries or any(SOURCE_SUFFIXES.get(Path(e['path']).suffix.lower()) not in ('javascript','csharp') for e in entries):
-        raise ValueError('流式发布目前限 C# 和 JavaScript 工程，其他语言使用完整构建')
+    if not entries or any(SOURCE_SUFFIXES.get(Path(e['path']).suffix.lower())
+                          in (None,'python','c','ir') for e in entries):
+        raise ValueError('流式发布只支持已注册的语法前端，其他输入请使用完整构建')
     if config_path or (root/'codeatlas.config.json').exists():
         cfg=json.loads((root/(config_path or 'codeatlas.config.json')).read_text())
-        if any(cfg.get(k) for k in ('assembly_manifest','ownership_files','ownership_manifests')):
-            raise ValueError('流式语法快照不支持外部制品或归属清单')
+        if any(k in cfg for k in ('assembly_manifest','ownership_files','ownership_manifests')):
+            raise ValueError('外部制品或归属清单请使用完整构建')
     del inv
     symbols=tuple(defaultdict(list) for _ in range(3))
     catalog={}
@@ -50,6 +51,8 @@ def stream(store, snapshot_id=None, label=None, include=None, config_path=None):
             size+=rec['size']
             languages.add(lang)
             p=for_snapshot(rec,None,False)
+            if p.domain!='syntax':
+                raise ValueError(f'{path} 不属于 syntax 域，请使用完整构建')
             for dest,src in zip(symbols,declarations({path:p})):
                 for key,values in src.items():
                     dest[key].extend(values)

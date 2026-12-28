@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS ca_support(sid TEXT,subject TEXT,kind TEXT,record TEX
 CREATE INDEX IF NOT EXISTS ca_support_lookup ON ca_support(sid,subject,kind);
 CREATE TABLE IF NOT EXISTS ca_modules(part INTEGER PRIMARY KEY,module INTEGER);
 CREATE TABLE IF NOT EXISTS ca_path_lookup(sid INTEGER,path INTEGER,part INTEGER,PRIMARY KEY(sid,path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ca_path_tail(tail TEXT,part INTEGER,PRIMARY KEY(tail,part)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ca_fn_span(part INTEGER,line INTEGER,id INTEGER,last INTEGER,end_col INTEGER,
+ PRIMARY KEY(part,line,id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ca_op_shape ON ca_operation(shape,kind,part,id);
+CREATE TABLE IF NOT EXISTS ca_extras(sid INTEGER PRIMARY KEY);
 '''
 
 
@@ -129,6 +134,16 @@ class Writer:
                 db.execute('INSERT INTO ca_edge VALUES(?,?,?,?,?,?,?,?)',
                            (part,tag(r['source']),tag(r['target']),tag(r['type']),tag(r['id']),tag(r.get('certainty')),
                             tag(compact(r.get('condition',[]))),tag(compact(r.get('scope',{})))))
+        # Also populate reused partitions from databases written before these
+        # auxiliary indexes existed. The partition digest includes entity spans.
+        if '/' in path and any(e['kind']=='file' for e in nodes):
+            db.execute('INSERT OR IGNORE INTO ca_path_tail VALUES(?,?)',(path[::-1],part))
+        for e in nodes:
+            if e['kind']=='function':
+                sp=e.get('span') or {}
+                line=sp.get('start_line') or 1
+                db.execute('INSERT OR IGNORE INTO ca_fn_span VALUES(?,?,?,?,?)',
+                           (part,line,tag(e['id']),sp.get('end_line') or line,sp.get('end_col')))
         db.execute('INSERT INTO ca_files VALUES(?,?)',(self.version,part))
         db.execute('INSERT INTO ca_path_lookup VALUES(?,?,?)',(self.version,pid,part))
 
@@ -145,6 +160,7 @@ class Writer:
                 (SELECT o.caller,u.subject FROM ca_files f CROSS JOIN ca_use u INDEXED BY ca_part_use ON f.part=u.part
                  CROSS JOIN ca_operation o ON o.part=u.part AND o.id=u.op WHERE f.sid=? AND o.caller!=u.subject) x
                 CROSS JOIN ca_node n ON n.id=x.{b} CROSS JOIN ca_files f2 ON f2.part=n.part AND f2.sid=?''',(v,v,v))
+        self.db.execute('INSERT OR IGNORE INTO ca_extras VALUES(?)',(v,))
         self.db.execute('INSERT INTO ca_ready VALUES(?,?)',(self.sid,version))
         self.intern.cache_clear()
 

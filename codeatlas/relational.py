@@ -102,10 +102,13 @@ def _inspection_material(db,raw):
 
 
 def query(db, project, sid, op, target, *, anchor_entity=None, anchor_path=None,
-          expected_type=None, limit=12, offset=0, detail_offset=0, kind=None, module=None, shape=None, peer_target=None):
+          expected_type=None, limit=12, offset=0, detail_offset=0, kind=None, module=None, shape=None,
+          peer_target=None, context_lines: int = 0):
     """Resolve a bounded page of identities, then read only their local evidence."""
     if op not in ('locate','inspect','trace','compare') or not isinstance(target,str) or not target:
         raise ValueError('invalid indexed operation or target')
+    if type(context_lines) is not int or not 0 <= context_lines <= 3:
+        raise ValueError('context_lines must be an integer in 0..3')
     if (type(limit) is not int or not 1 <= limit <= 100 or
             any(type(x) is not int or not 0 <= x < 2**63 for x in (offset, detail_offset))):
         raise ValueError('limit must be 1..100 and offset nonnegative')
@@ -122,7 +125,7 @@ def query(db, project, sid, op, target, *, anchor_entity=None, anchor_path=None,
                   coverage={'indexed':True,'closed':False},page={})
 
     rows,more=Reader(db,sid).read(op,target,anchor_entity,anchor_path,expected_type,limit,offset,
-                                  detail_offset,kind,module,shape,peer_target)
+                                  detail_offset,kind,module,shape,peer_target,context_lines)
     result.update(rows=rows,page={'complete':not more,'next_offset':offset+limit if more else None})
     return result
 

@@ -501,6 +501,19 @@ function renderInspectView() {
         <div class="wb-section-title">模块 × 操作分布（点击下钻到追踪明细）</div>
         ${countsHtml}
       </div>
+      ${Array.isArray(r.peers) && r.peers.length ? `
+      <div class="wb-section">
+        <div class="wb-section-title">平行实现候选 (${r.peers.length})</div>
+        ${r.peers.map((p) => `
+          <div class="wb-card">
+            <div class="wb-card-top">
+              <button type="button" class="wb-link mono" data-jump-entity="${esc(p.id)}" data-jump-path="${esc(p.path || '')}" data-jump-line="${p.line || 1}">${esc(p.qualified || p.name)}</button>
+              <button type="button" class="wb-btn wb-btn--xs wb-btn--primary" data-quick-compare-left="${esc(r.id)}" data-quick-compare-right="${esc(p.id)}">与它对比</button>
+            </div>
+            <div class="wb-muted mono">${esc(p.path || '')}:${p.line || 1} · ${esc(p.basis || '')}</div>
+          </div>
+        `).join('')}
+      </div>` : ''}
       <div class="wb-section">
         <div class="wb-section-title">直接关系边 (${edges.length}${r.more_edges ? '+' : ''})</div>
         ${edgesHtml}
@@ -509,6 +522,21 @@ function renderInspectView() {
   }).join('');
 
   bindJumpHandlers(box);
+  box.querySelectorAll('[data-quick-compare-right]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const leftId = btn.getAttribute('data-quick-compare-left');
+      const rightId = btn.getAttribute('data-quick-compare-right');
+      state.selectedTarget = leftId;
+      state.compareFilter.peer = rightId;
+      $('query-op').value = 'compare';
+      $('query-target').value = leftId;
+      $('query-peer').value = rightId;
+      $('query-peer').classList.remove('hidden');
+      state.rightTab = 'compare';
+      syncRightTabs();
+      refreshRightPane();
+    });
+  });
   box.querySelectorAll('[data-drill-module]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.traceFilter.module = btn.getAttribute('data-drill-module') || '';
@@ -617,6 +645,59 @@ function renderCompareView() {
   }
 
   const first = rows[0];
+  // 双类 / 双文件批量对比模式
+  if (first.mode === 'container_pair' && Array.isArray(first.paired_functions)) {
+    const c = first.counts || {};
+    const leftLabel = first.left?.qualified || first.left?.name || first.left?.path || '左侧';
+    const rightLabel = first.right?.qualified || first.right?.name || first.right?.path || '右侧';
+    const pairsHtml = first.paired_functions.map((pf) => {
+      const lf = pf.left_function || {};
+      const rf = pf.right_function || {};
+      const dc = pf.diff?.counts || {};
+      return `<div class="wb-card">
+        <div class="wb-card-top">
+          <span class="mono"><span class="wb-tag${pf.has_differences ? ' wb-tag--rare' : ''}">${pf.has_differences ? '有差异' : '骨架一致'}</span> ${esc(pf.name)}</span>
+          <button type="button" class="wb-btn wb-btn--xs" data-drill-pair-left="${esc(lf.id)}" data-drill-pair-right="${esc(rf.id)}">查看明细</button>
+        </div>
+        <div class="wb-muted mono">左 ${esc(lf.path)}:${lf.line} ↔ 右 ${esc(rf.path)}:${rf.line} · 共享 ${dc.shared ?? 0} / 仅左 ${dc.left_only ?? 0} / 仅右 ${dc.right_only ?? 0}</div>
+      </div>`;
+    }).join('') || '<div class="wb-muted">无同名配对函数</div>';
+
+    box.innerHTML = `
+      <div class="wb-section">
+        <div class="wb-section-title">
+          <span>双类 / 双文件批量对比</span>
+          <button type="button" class="wb-btn wb-btn--xs" id="btn-exit-peer">退出对比</button>
+        </div>
+        <div class="wb-kv">
+          <div><span class="mono">${esc(leftLabel)}</span>  ↔  <span class="mono">${esc(rightLabel)}</span></div>
+          <div class="wb-muted">配对 ${c.paired ?? 0} 对 · 存在差异 ${c.changed_pairs ?? 0} 对 · 骨架一致 ${c.identical_skeleton_pairs ?? 0} 对 · 仅左侧 ${c.left_only_functions ?? 0} 个 · 仅右侧 ${c.right_only_functions ?? 0} 个</div>
+        </div>
+      </div>
+      <div class="wb-section">
+        <div class="wb-section-title">同名函数配对结果</div>
+        ${pairsHtml}
+      </div>
+      ${(first.left_only_functions || []).length ? `<div class="wb-section"><div class="wb-section-title">仅左侧函数</div>${first.left_only_functions.map((f) => `<div class="mono wb-kv">${esc(f.qualified || f.name)} @ ${esc(f.path)}:${f.line}</div>`).join('')}</div>` : ''}
+      ${(first.right_only_functions || []).length ? `<div class="wb-section"><div class="wb-section-title">仅右侧函数</div>${first.right_only_functions.map((f) => `<div class="mono wb-kv">${esc(f.qualified || f.name)} @ ${esc(f.path)}:${f.line}</div>`).join('')}</div>` : ''}
+    `;
+    $('btn-exit-peer')?.addEventListener('click', () => {
+      state.compareFilter.peer = '';
+      $('query-peer').value = '';
+      refreshRightPane();
+    });
+    box.querySelectorAll('[data-drill-pair-left]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedTarget = btn.getAttribute('data-drill-pair-left');
+        state.compareFilter.peer = btn.getAttribute('data-drill-pair-right');
+        $('query-target').value = state.selectedTarget;
+        $('query-peer').value = state.compareFilter.peer;
+        refreshRightPane();
+      });
+    });
+    return;
+  }
+
   // 双函数结构对比模式
   if (first.left && first.right && Array.isArray(first.shared)) {
     const c = first.counts || {};

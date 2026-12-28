@@ -253,7 +253,7 @@ class Store:
             args=req.get('args')
             if (envelope or set(req)-{'v','op','snapshot','args'} or not isinstance(args,dict)
                     or 'target' not in args or set(args)-{'target','anchor_entity','anchor_path',
-                         'expected_type','kind','module','limit','offset','detail_offset','shape','peer_target'}):
+                         'expected_type','kind','module','limit','offset','detail_offset','shape','peer_target','context_lines'}):
                 return query_api._err(None,'invalid_query','不支持的范围、权限或参数',req)
             try:
                 return self.query_indexed(op,snapshot_id=sid,**args)

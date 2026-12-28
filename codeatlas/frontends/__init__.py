@@ -9,12 +9,14 @@ from typing import Optional
 
 from ..ir import ProgramModel
 from ..languages import source_language
-from . import c_frontend, ir_frontend, python_frontend
+from . import c_frontend, gdscript_frontend, ir_frontend, python_frontend
 
 
 def parse_source(text: str, path: str, language: Optional[str] = None) -> ProgramModel:
     """Parse source or IR text, choosing a frontend from ``language``/extension."""
     lang = source_language(language or Path(path).suffix)
+    if lang == "gdscript":
+        return gdscript_frontend.parse(text, path, lang)
     if lang in ("javascript", "csharp"):
         from .tree_frontend import parse
         return parse(text, path, lang)
@@ -31,4 +33,4 @@ class UnsupportedLanguage(ValueError):
     pass
 
 
-__all__ = ["parse_source", "python_frontend", "c_frontend", "ir_frontend", "UnsupportedLanguage"]
+__all__ = ["parse_source", "python_frontend", "c_frontend", "ir_frontend", "gdscript_frontend", "UnsupportedLanguage"]

@@ -102,3 +102,55 @@ def compare_operations(left, right):
                             left_only=len(only_a), right_only=len(only_b),
                             unsupported_left=sum(not a.get('shape') for a in only_a),
                             unsupported_right=sum(not b.get('shape') for b in only_b)))
+
+
+def _has_differences(diff):
+    if (diff['left_only'] or diff['right_only'] or diff['shared_order_changed']
+            or diff['left_only_guards'] or diff['right_only_guards']):
+        return True
+    return any(pair['guard_order_changed'] or pair['slot_differences']
+               or pair['left_only_edges'] or pair['right_only_edges']
+               for pair in diff['shared'])
+
+
+def compare_containers(left, right, left_members, right_members, operations):
+    """Pair complete, budget-checked member lists. Never pick an overload."""
+    def group(members):
+        groups = defaultdict(list)
+        for fn in members:
+            groups[fn['name']].append(fn)
+        return groups
+
+    a, b = group(left_members), group(right_members)
+    paired, only_a, only_b, ambiguous = [], [], [], []
+    for name in sorted(a.keys() | b.keys()):
+        aa, bb = a.get(name, ()), b.get(name, ())
+        if len(aa) > 1 or len(bb) > 1:
+            ambiguous.append(name)
+        elif not bb:
+            only_a.extend(aa)
+        elif not aa:
+            only_b.extend(bb)
+        else:
+            paired.append((aa[0], bb[0]))
+            if len(paired) > 64:
+                raise ValueError('配对函数超过 64 对，拒绝不完整对照')
+
+    results = []
+    for first, second in paired:
+        diff = compare_operations(operations(first), operations(second))
+        results.append(dict(name=first['name'], left_function=first, right_function=second,
+                            has_differences=_has_differences(diff), diff=diff))
+
+    def location(fn):
+        return fn['line'], fn['col'], fn['id']
+
+    results.sort(key=lambda item: (not item['has_differences'], location(item['left_function'])))
+    changed = sum(item['has_differences'] for item in results)
+    counts = dict(paired=len(results), changed_pairs=changed,
+                  identical_skeleton_pairs=len(results)-changed,
+                  left_only_functions=len(only_a), right_only_functions=len(only_b),
+                  ambiguous_functions=len(ambiguous))
+    return dict(mode='container_pair', left=left, right=right, counts=counts,
+                paired_functions=results, left_only_functions=sorted(only_a, key=location),
+                right_only_functions=sorted(only_b, key=location), ambiguous_functions=ambiguous)

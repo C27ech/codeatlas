@@ -138,6 +138,8 @@ def _cmd_snapshots(args: argparse.Namespace) -> int:
 # ---------------- indexed queries: locate / inspect / trace / compare ----------------
 
 def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
+    from . import ai_tool
+
     try:
         store = _open_read_store(args.root, args.db)
     except FileNotFoundError as error:
@@ -145,8 +147,10 @@ def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
         return 1
 
     kwargs: Dict[str, Any] = {"snapshot_id": args.snapshot}
+    ctx_n = int(getattr(args, "context", 0) or 0)
     if getattr(args, "peer", None):
         kwargs["peer_target"] = args.peer
+        ctx_n = 0
     else:
         kwargs["limit"] = args.limit
         kwargs["offset"] = getattr(args, "offset", 0)
@@ -158,7 +162,7 @@ def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
                 kwargs[opt_name] = val
 
     try:
-        res = store.query_indexed(op, args.target, **kwargs)
+        res = ai_tool.query_with_context(store, op, args.target, context_lines=ctx_n, **kwargs)
     except Exception as error:
         print(f"查询失败：{error}", file=sys.stderr)
         return 2
@@ -167,105 +171,44 @@ def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
-    _print_indexed_result(op, args.target, res)
+    print(ai_tool.format_indexed_text(op, args.target, res, cli_prefix="codeatlas "))
     return 0
 
 
-def _print_indexed_result(op: str, target: str, res: Dict[str, Any]) -> None:
-    rows = res.get("rows") or []
-    page = res.get("page") or {}
-    sid = res.get("snapshot") or "?"
-    if not rows:
-        print(f"[{op}] {target}  （快照 {sid} 中无匹配项）")
-        return
+def _cmd_guide(args: argparse.Namespace) -> int:
+    from . import ai_tool
 
-    if op == "locate":
-        print(f"[locate] {target}  · 快照 {sid} · 返回 {len(rows)} 项")
-        for idx, r in enumerate(rows, 1):
-            owner = f" ({r['owner_type']})" if r.get("owner_type") else ""
-            loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
-            print(f"  {idx:>2}. [{r.get('kind')}] {r.get('qualified') or r.get('name')}{owner}  @ {loc}  ({r.get('matched_by')})")
-            print(f"      id: {r.get('id')}")
-    elif op == "inspect":
-        for r in rows:
-            loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
-            title = r.get("qualified") or r.get("name") or r.get("label") or r.get("id")
-            print(f"[inspect] [{r.get('kind')}] {title}  @ {loc}")
-            print(f"  id: {r.get('id')}")
-            if r.get("source_line"):
-                print(f"  源码: {r['source_line'].strip()}")
-            counts = r.get("counts") or []
-            if counts:
-                summary = "，".join(f"{c['module']}:{c['kind']}×{c['n']}" for c in counts)
-                more = " …(还有更多)" if r.get("more_counts") else ""
-                print(f"  分布: {summary}{more}")
-            edges = r.get("edges") or []
-            if edges:
-                print(f"  关联边 ({len(edges)}{'+' if r.get('more_edges') else ''}):")
-                for e in edges:
-                    ploc = e.get("peer_location") or {}
-                    where = f" @ {ploc.get('path')}:{ploc.get('line')}" if ploc.get("path") else ""
-                    guards = f" when {e['guards']}" if e.get("guards") else ""
-                    print(f"    - {e.get('kind')} [{e.get('certainty')}] {e.get('src')} -> {e.get('dst')}{where}{guards}")
-    elif op == "trace":
-        for r in rows:
-            loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
-            print(f"[trace] [{r.get('kind')}] {r.get('qualified') or r.get('name')}  @ {loc}  (id: {r.get('id')})")
-            counts = r.get("counts") or []
-            if counts:
-                print("  分布: " + "，".join(f"{c['module']}:{c['kind']}×{c['n']}" for c in counts))
-            ops = r.get("operations") or []
-            if not ops:
-                print("  （当前筛选条件下无操作记录）")
-            for idx, item in enumerate(ops, 1):
-                iloc = f"{item.get('path') or '?'}:{item.get('line') or '?'}"
-                guards = f"  [条件: {', '.join(str(g) for g in item['guards'])}]" if item.get("guards") else ""
-                src = (item.get("source_line") or item.get("label") or "").strip()
-                print(f"  {idx:>2}. [{item.get('kind')}] {iloc}  {src}{guards}")
-                if item.get("shape"):
-                    print(f"      结构: {item['shape']}  调用方: {item.get('caller') or '—'}")
-            if r.get("more_operations"):
-                print("  … 还有更多操作（使用 --detail-offset 继续翻页）")
-    elif op == "compare":
-        first = rows[0]
-        if "shared" in first and "left" in first and "right" in first:
-            left, right = first["left"], first["right"]
-            counts = first.get("counts") or {}
-            print(
-                f"[compare 双函数对照] {left.get('qualified') or left.get('name')} ({left.get('path')}:{left.get('line')}) "
-                f" vs  {right.get('qualified') or right.get('name')} ({right.get('path')}:{right.get('line')})"
-            )
-            print(
-                f"  统计: 左侧={counts.get('left')} · 右侧={counts.get('right')} · "
-                f"共享骨架={counts.get('shared')} · 仅左侧={counts.get('left_only')} · 仅右侧={counts.get('right_only')} · "
-                f"次序变化={'是' if first.get('shared_order_changed') else '否'}"
-            )
-            for item in first.get("shared") or []:
-                slots = item.get("slot_differences") or []
-                slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots) or "槽位一致"
-                print(f"  [共享] #{item['left_position']}↔#{item['right_position']} [{item['kind']}] {item['shape']}  ({slot_txt})")
-            for item in first.get("left_only") or []:
-                print(f"  [仅左] L{item.get('line')} [{item.get('kind')}] {(item.get('source_line') or item.get('label') or '').strip()}")
-            for item in first.get("right_only") or []:
-                print(f"  [仅右] L{item.get('line')} [{item.get('kind')}] {(item.get('source_line') or item.get('label') or '').strip()}")
-        else:
-            for r in rows:
-                loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
-                print(f"[compare 结构聚类·少见优先] [{r.get('kind')}] {r.get('qualified') or r.get('name')}  @ {loc}")
-                groups = r.get("groups") or []
-                if not groups:
-                    print("  （无结构分组）")
-                for idx, g in enumerate(groups, 1):
-                    ex = g.get("example") or {}
-                    eloc = f"{ex.get('path') or '?'}:{ex.get('line') or '?'}"
-                    src = (ex.get("source_line") or ex.get("label") or "").strip()
-                    print(f"  {idx:>2}. [{g.get('kind')}] ×{g.get('count')} 处  结构={ex.get('shape') or '(未提取骨架)'}")
-                    print(f"      代表项 @ {eloc}: {src}")
-                if r.get("more_groups"):
-                    print("  … 还有更多结构分组（使用 --detail-offset 继续翻页）")
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "guide": ai_tool.AI_GUIDE_TEXT,
+            "tool_spec": ai_tool.build_unified_tool_spec(),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    print(ai_tool.AI_GUIDE_TEXT)
+    return 0
 
-    if not page.get("complete", True) and page.get("next_offset") is not None:
-        print(f"  … 还有更多候选主体（下一页 --offset {page['next_offset']}）")
+
+def _cmd_exec(args: argparse.Namespace) -> int:
+    from .ai_tool import CodeAtlasAITool
+
+    root = Path(args.root).resolve()
+    db_path = _resolve_db(root, args.db)
+    if not db_path.exists():
+        print(f"未找到索引数据库 {db_path}；请先运行 `codeatlas build {root}`", file=sys.stderr)
+        return 1
+    tool = CodeAtlasAITool(
+        root,
+        db_path=db_path,
+        snapshot_id=args.snapshot,
+        max_read_lines=args.max_read_lines,
+        default_context=args.context,
+    )
+    output = tool.execute_batch(args.commands)
+    if args.json:
+        print(json.dumps({"commands": args.commands, "output": output}, ensure_ascii=False, indent=2))
+    else:
+        print(output)
+    return 0
 
 
 # ---------------- direct single-file analyze & legacy search ----------------
@@ -414,15 +357,27 @@ def _add_anchor_args(p: argparse.ArgumentParser) -> None:
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codeatlas",
-        description=f"{APP_NAME} CLI — 本地代码关系与结构索引命令行工具（与 Web 界面独立；启动 Web 请用 `codeatlas-web`）",
+        description=f"{APP_NAME} CLI — 本地代码关系与结构索引命令行工具（与 Web 界面独立；AI 调用前可先看 `codeatlas guide`）",
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    parser.add_argument("--ai-help", action="store_true", help="输出面向 AI Agent 的精简决策路由指南（<220 Token）")
     sub = parser.add_subparsers(dest="command")
+
+    p = sub.add_parser("guide", help="输出面向 AI Agent 的精简查询路由指南与工具 JSON 规范")
+    p.add_argument("--json", action="store_true", help="同时输出统一 Function Calling JSON Schema")
+    p.set_defaults(func=_cmd_guide)
+
+    p = sub.add_parser("exec", help="通过结构优先的 AI 统一工具壳批量执行查询命令（最多 6 条）")
+    p.add_argument("commands", nargs="+", help="命令字符串，如 \"trace hp kind=write\" \"compare A with B\"")
+    _add_store_args(p)
+    p.add_argument("--context", type=int, default=2, help="默认附带前后微上下文行数（0..3，默认 2）")
+    p.add_argument("--max-read-lines", type=int, default=45, help="单次 read 原文最大行数窗口（默认 45）")
+    p.set_defaults(func=_cmd_exec)
 
     p = sub.add_parser("build", help="分析项目并构建本地 SQLite 索引快照")
     p.add_argument("root", nargs="?", default=".", help="项目根目录（默认当前目录）")
     p.add_argument("--mode", choices=["full", "incremental", "stream"], default="full",
-                   help="full=全量构建，incremental=增量构建，stream=大型 C#/JS 两遍流式低内存构建")
+                   help="full=全量构建，incremental=增量构建，stream=大型语法工程两遍流式低内存构建")
     p.add_argument("--label", default=None, help="快照备注标签")
     p.add_argument("--db", default=None, help="SQLite 数据库路径")
     p.add_argument("--config", default=None, help="工作区配置文件路径")
@@ -442,6 +397,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--detail-offset", type=int, default=0, help="关系边或计数明细翻页偏移")
     p.add_argument("--kind", default=None, help="按操作类型筛选计数（write/read/call/branch）")
     p.add_argument("--module", default=None, help="按目录模块筛选计数")
+    p.add_argument("--context", type=int, default=0, help="附带定义处前后源码微上下文行数（0..3）")
     p.set_defaults(func=lambda a: _run_indexed_query("inspect", a))
 
     p = sub.add_parser("trace", help="追踪某个字段或函数的读写、调用与分支位置（支持按模块和结构下钻）")
@@ -452,11 +408,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", default=None, help="按操作类型筛选（write/read/call/branch）")
     p.add_argument("--module", default=None, help="按所在目录筛选")
     p.add_argument("--shape", default=None, help="按 compare 返回的参数化结构骨架下钻")
+    p.add_argument("--context", type=int, default=0, help="附带每处操作前后守卫源码微上下文行数（0..3，推荐 2）")
     p.set_defaults(func=lambda a: _run_indexed_query("trace", a))
 
-    p = sub.add_parser("compare", help="按参数化结构骨架聚类（少见结构优先），或对比两个函数的结构差异")
-    p.add_argument("target", help="目标字段/函数名，或双函数对比时的左侧函数")
-    p.add_argument("peer", nargs="?", default=None, help="可选：右侧对比函数名或实体 ID（传入后执行双函数结构对比）")
+    p = sub.add_parser("compare", help="按参数化结构骨架聚类（少见结构优先），或对比两个函数/类/文件的结构差异")
+    p.add_argument("target", help="目标字段/函数/类名，或双目标对比时的左侧对象")
+    p.add_argument("peer", nargs="?", default=None, help="可选：右侧对比函数/类/文件名或实体 ID")
     _add_store_args(p)
     _add_anchor_args(p)
     p.add_argument("--detail-offset", type=int, default=0, help="结构分组翻页偏移")
@@ -486,6 +443,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_cli_parser()
+    if "--ai-help" in raw_argv:
+        from . import ai_tool
+        print(ai_tool.AI_GUIDE_TEXT)
+        return 0
     if not raw_argv:
         parser.print_help()
         return 0

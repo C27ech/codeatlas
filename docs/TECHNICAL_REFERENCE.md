@@ -2,9 +2,9 @@
 
 > **当前版本 `ca-2026.12.19`（v1.0.0）更新摘要**：
 > 1. **SQLite 分区关系索引与两遍流式构建**（[SQL_INDEX_V1.md](SQL_INDEX_V1.md)）：新增全局字符串字典、内容+绑定分区复用与按需读取索引（`locate / inspect / trace / compare`），20,001 文件基准库体积 `72.86 MiB`、流式写峰值 `<200 MiB`、独立读进程峰值 `<17 MiB`、P95 查询 `<1 ms`（零整包快照反序列化）。
-> 2. **参数化结构骨架与双函数结构对比**：`skeleton.py` 与 `peer_diff.py` 支持保留运算符/重复槽位/`new`/`await` 的结构聚类（少见异类优先）及双函数 `shared / left_only / right_only` 对照。
-> 3. **C# 与 JavaScript 语法扩充**（[CSHARP_JAVASCRIPT.md](CSHARP_JAVASCRIPT.md)）：补齐 C# 泛型调用、空条件 `?.`、属性访问器、按参数个数过滤重载，以及 JS 解构成员读取、可选链、`export ... from` 重导出链、CommonJS 解构别名与回调调用点。
-> 4. **CLI 与 Web 彻底解耦及极简三栏 Web 界面**：无状态 CLI（`codeatlas.cli`）不依赖 `server.py`、不自动塞演示数据；独立 Web 启动入口（`codeatlas.web_cli` / `codeatlas-web`）采用纯原生 ES 模块单屏三栏实用布局（无需 Node 编译），直连 `/api/index/*` 与 `/api/query` 按需读取 SQLite。全量自动化测试 **574/574 通过**。
+> 2. **参数化结构骨架、多粒度对比与平行实现发现**：`skeleton.py`、`peer_diff.py` 与 `index_reader.py` 支持 `path::symbol` / `path:line` 定位、单目标少见异类置顶聚类、**双函数与双类/双文件同名方法批量对比（`compare`）**、`context_lines=0..3` 零额外 I/O 守卫微上下文，以及同快照平行实现候选（`peers`）自动发现。
+> 3. **C#、JavaScript 与 GDScript 4 跨文件语法前端**：补齐 C# 泛型/空条件/属性/重载、JS 解构/可选链/重导出/回调，以及纯标准库零外部依赖的 **Godot 4 GDScript（`.gd`）前端**（继承链、属性访问器、字典宿主 Lambda 确定性命名、`res://` 跨文件链接），三者均支持 `--mode stream` 两遍流式低内存构建。
+> 4. **CLI / AI 统一工具壳与极简三栏 Web 界面彻底解耦**：无状态 CLI（`codeatlas.cli`）内置 `<200 Token` 的 `codeatlas guide` 路由微指南、平行实现动态对比路标与 `codeatlas exec` 统一结构优先工具壳（`codeatlas.ai_tool`）；独立 Web 启动入口（`codeatlas.web_cli` / `codeatlas-web`）采用纯原生 ES 模块单屏三栏布局，直连 `/api/index/*` 与 `/api/query` 按需读取 SQLite。全量自动化测试 **620/620 通过**。
 
 > **历史交付记录（2026-12-27，分析版本 `ca-2026.12.16`、规则 `rules-v0.4`）**：本页历史“首批交付记录/已知边界”中的 441/729、49/59 等冻结基线保留不改写。继 CA62-08/09（`c0df37d`、`878bfe7`、`85bae76`）后，已合并复审本地七文件 `31f3938` 并推进 CA62-10（`00ed7e3`）：干净/本地 **518/518**；独立 `bounds.py` 12544/0、`review.py` 退出 0（分支 8/8、18/18 精确、validator 10/10、调用事件不重复）；A 调用实例 ID、B 逐路径写前 typed provider、C 链式比较均通过；`preflight10.py` gap 由 unknown 升为 proved `(abs(x)-x)`，norm 保留 bool_as_int，恒零搜索仅 zero；oracle09 仍 520/1040 match；CA62-08/R1/参考 153/identity 49 保持。完整 CA62-10/M3、CA62-11+、machine 153、core59、真实模型/外部大样本未完成，**不构成完整放行**。详见 [CA62-10 交付报告](v062/CA62_10_DELIVERY.md) 与 [CA62-08/09 报告](v062/CA62_09_DELIVERY.md)。
 
