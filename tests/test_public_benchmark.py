@@ -119,12 +119,22 @@ class PublicBenchmarkCoreTests(unittest.TestCase):
             Store(db, root).publish_workspace()
 
             h_src = MainlineArmHarness("source_clean", root, db)
+            h_pure = MainlineArmHarness("atlas_pure", root, db)
             h_raw = MainlineArmHarness("atlas_raw_dual", root, db)
             h_gui = MainlineArmHarness("atlas_guided_unified", root, db)
 
             self.assertEqual([t["function"]["name"] for t in h_src.tool_specs()], ["source"])
+            self.assertEqual([t["function"]["name"] for t in h_pure.tool_specs()], ["codeatlas"])
             self.assertEqual([t["function"]["name"] for t in h_raw.tool_specs()], ["source", "atlas"])
             self.assertEqual([t["function"]["name"] for t in h_gui.tool_specs()], ["codeatlas"])
+
+            out_pure_tr = h_pure.run_tool_call("codeatlas", ["trace hp kind=write"])
+            self.assertIn("[提示]", out_pure_tr)
+            for forbidden in ("read a.js 1 5", "grep hp", "files"):
+                blocked = h_pure.run_tool_call("codeatlas", [forbidden])
+                self.assertIn("纯结构实验组已禁用", blocked)
+            self.assertEqual(h_pure.telemetry_summary()["read_chars"], 0)
+            self.assertEqual(h_pure.telemetry_summary()["first_read_lines"], 0)
 
             out_raw = h_raw.run_tool_call("atlas", ["trace hp kind=write"])
             out_gui = h_gui.run_tool_call("codeatlas", ["trace hp kind=write"])

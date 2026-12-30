@@ -656,6 +656,38 @@ RAW_ATLAS_SPEC = {
     },
 }
 
+PURE_ATLAS_GUIDE_TEXT = """CodeAtlas 纯结构调查指南（无 read/grep，仅用索引四原语）
+1. 定位实体 -> `locate <词元> [type=<类型>] [in=<路径>]`（支持精确名、驼峰/下划线拆词、前缀及文件名）
+2. 查看定义与连接 -> `inspect <目标> [context=3]`（展示声明附近源码行、模块操作分布与上下游关联边）
+3. 追踪操作与条件 -> `trace <函数/字段/类/文件> [kind=write|read|call|branch] [in=<目录>] [context=3] [limit=20] [offset=N]`（默认附带前置/提前返回条件、局部值来源与上下文行）
+4. 同类对比 -> `compare <目标>`（结构聚类找异类）或 `compare <左目标> with <右目标>`（并排对比两个函数、类或文件差异；留意输出末尾 `[提示]`）。"""
+
+PURE_ATLAS_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "codeatlas",
+        "description": (
+            "CodeAtlas 纯结构与因果索引工具（单次最多 6 条命令；本环境不提供 files/grep/read 裸读源码工具）：\n"
+            "1) `locate <词元> [type=<属主类型>] [in=<路径>]`：按名称、拆词或前缀定位函数、字段、类与文件\n"
+            "2) `inspect <目标> [context=0..3]`：查看定义坐标、声明上下文、模块分布与直接上下游关系边\n"
+            "3) `trace <目标> [kind=write|read|call|branch] [in=<目录>] [shape=<骨架>] [context=0..3] [limit=1..50] [offset=N]`："
+            "追踪目标关联或容器内部的读写/调用/分支站点，自动附带局部前置/提前返回条件、值来源与局部源码上下文\n"
+            "4) `compare <目标>` 或 `compare <左目标> with <右目标>`：按计算结构聚类或对比两个函数/类/文件的共享骨架与差异槽位"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "commands": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "待执行的 CodeAtlas 结构查询命令列表（每次最多 6 条，仅限 locate / inspect / trace / compare）",
+                }
+            },
+            "required": ["commands"],
+        },
+    },
+}
+
 
 class PlainDiskSourceTool:
     """Pure filesystem `files` / `grep` / `read` executor with zero SQLite or static-analysis tags.
@@ -845,7 +877,7 @@ class MainlineArmHarness:
         *,
         max_read_lines: int = 45,
     ):
-        if arm not in ("source_clean", "atlas_raw_dual", "atlas_guided_unified"):
+        if arm not in ("source_clean", "atlas_pure", "atlas_raw_dual", "atlas_guided_unified"):
             raise ValueError(f"Unknown experimental arm: {arm}")
         self.arm = arm
         self.root = Path(root).resolve()
@@ -865,7 +897,7 @@ class MainlineArmHarness:
                 db_path=self.db_path,
                 snapshot_id=self.snapshot_id,
                 max_read_lines=self.max_read_lines,
-                default_context=2 if arm == "atlas_guided_unified" else 0,
+                default_context=2 if arm in ("atlas_pure", "atlas_guided_unified") else 0,
                 dedup_reads=(arm == "atlas_guided_unified"),
             )
         self.command_log: List[Dict[str, Any]] = []
@@ -884,11 +916,15 @@ class MainlineArmHarness:
     def tool_specs(self) -> List[Dict[str, Any]]:
         if self.arm == "source_clean":
             return [SOURCE_ONLY_SPEC]
+        if self.arm == "atlas_pure":
+            return [PURE_ATLAS_SPEC]
         if self.arm == "atlas_raw_dual":
             return [SOURCE_ONLY_SPEC, RAW_ATLAS_SPEC]
         return [build_unified_tool_spec("codeatlas")]
 
     def system_prompt_addon(self) -> str:
+        if self.arm == "atlas_pure":
+            return "\n\n" + PURE_ATLAS_GUIDE_TEXT
         if self.arm == "atlas_guided_unified":
             return "\n\n" + AI_GUIDE_TEXT
         return ""
@@ -904,21 +940,22 @@ class MainlineArmHarness:
             out = self._dispatch_one(tool_name, op, cmd)
             if len(out) > char_limit_per_cmd:
                 out = out[: char_limit_per_cmd - 60] + "\n… [单条输出达到上限已截断，请缩小范围或分页查看]"
-            exposed_locs = extract_exposed_locations(out, known_paths=known_paths)
+            is_blocked = out.startswith("纯结构实验组已禁用")
+            exposed_locs = [] if is_blocked else extract_exposed_locations(out, known_paths=known_paths)
             for loc in exposed_locs:
                 if loc in self._seen_all_tool_lines:
                     self._duplicate_all_tool_lines += 1
                 else:
                     self._seen_all_tool_lines.add(loc)
                     self._first_all_tool_lines += 1
-            if op == "read":
+            if op == "read" and not is_blocked:
                 for loc in exposed_locs:
                     if loc in self._seen_read_lines:
                         self._duplicate_read_lines += 1
                     else:
                         self._seen_read_lines.add(loc)
                         self._first_read_lines += 1
-            elif op in ("locate", "inspect", "trace", "compare"):
+            elif op in ("locate", "inspect", "trace", "compare") and not is_blocked:
                 for loc in exposed_locs:
                     self._seen_structural_lines.add(loc)
                 self.structural_outputs.append(f"$ {cmd}\n{out}")
@@ -928,12 +965,24 @@ class MainlineArmHarness:
                 "op": op,
                 "cmd": cmd,
                 "chars": len(out),
+                "blocked": is_blocked,
                 "dedup_saved": out.startswith("[已读复用]"),
             })
             outputs.append(f"$ {cmd}\n{out}")
         return "\n\n".join(outputs)
 
     def _dispatch_one(self, tool_name: str, op: str, cmd: str) -> str:
+        if self.arm == "atlas_pure":
+            if tool_name != "codeatlas":
+                return f"未知工具 {tool_name}"
+            if op not in ("locate", "inspect", "trace", "compare"):
+                return (
+                    f"纯结构实验组已禁用 `{op}`（不提供 files / grep / read 裸看源码功能）；"
+                    "请仅使用 `locate` / `inspect` / `trace` / `compare`（可传 `context=3`、`limit=25`、`offset=N`）。"
+                )
+            assert self.guided_tool is not None
+            return self.guided_tool.execute_one(cmd)
+
         if self.arm == "atlas_guided_unified":
             if tool_name != "codeatlas":
                 return f"未知工具 {tool_name}"
@@ -958,8 +1007,9 @@ class MainlineArmHarness:
 
     def telemetry_summary(self) -> Dict[str, Any]:
         total_chars = sum(c["chars"] for c in self.command_log)
-        read_chars = sum(c["chars"] for c in self.command_log if c["op"] == "read")
-        op_counts = Counter(c["op"] for c in self.command_log)
+        read_chars = sum(c["chars"] for c in self.command_log if c["op"] == "read" and not c.get("blocked"))
+        op_counts = Counter(c["op"] for c in self.command_log if not c.get("blocked"))
+        blocked_counts = sum(1 for c in self.command_log if c.get("blocked"))
         atlas_ops = sum(op_counts[k] for k in ("locate", "inspect", "trace", "compare"))
         total_read_lines = self._first_read_lines + self._duplicate_read_lines
         read_char_share = round(read_chars / total_chars, 4) if total_chars else 0.0
@@ -969,6 +1019,7 @@ class MainlineArmHarness:
             "atlas_commands": atlas_ops,
             "atlas_command_share": round(atlas_ops / len(self.command_log), 4) if self.command_log else 0.0,
             "op_counts": dict(op_counts),
+            "blocked_commands": blocked_counts,
             "total_tool_chars": total_chars,
             "read_chars": read_chars,
             "read_char_share": read_char_share,

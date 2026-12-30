@@ -781,7 +781,7 @@ class CodeAtlasAITool:
             if sid_key is None:
                 return target
 
-            # 1. Bare class name in `compare ClassA with ClassB`: prefer unique `type` node over constructor!
+            # 1. Bare class name in `inspect ClassA` or `compare ClassA with ClassB`: prefer unique `type` node over constructor!
             if prefer_type_over_ctor and "." not in target:
                 type_key = lookup(db, "type")
                 if type_key is not None:
@@ -800,6 +800,17 @@ class CodeAtlasAITool:
                     ).fetchall()
                     if len(t_rows) == 1:
                         return t_rows[0]["eid"]
+
+            # 2. File basename/suffix shorthand (`audittrail-disabledcontent.js` -> unique `file:<path>`)
+            if re.search(r"\.(?:py|cs|js|mjs|cjs|jsx|ts|tsx|gd|c|h)$", target, re.IGNORECASE):
+                f_res = index_browse.browse_files(self.store, sid, q=target, limit=20)
+                cands = [
+                    c["path"]
+                    for c in (f_res.get("files") or [])
+                    if c["path"] == target or c["path"].endswith("/" + target)
+                ]
+                if len(cands) == 1:
+                    return f"file:{cands[0]}"
 
             # 2. Dotted shorthand (`Owner.Member` without full C#/module namespace prefix)
             if "." in target:
@@ -845,7 +856,10 @@ class CodeAtlasAITool:
         raw_target = target
         raw_peer = kv.get("peer") or (pos[1] if op == "compare" and len(pos) >= 2 else None)
         peer = raw_peer
-        target = self._resolve_shorthand_target(target, prefer_type_over_ctor=bool(op == "compare" and peer))
+        target = self._resolve_shorthand_target(
+            target,
+            prefer_type_over_ctor=bool(op == "inspect" or (op == "compare" and peer)),
+        )
         if peer:
             peer = self._resolve_shorthand_target(peer, prefer_type_over_ctor=(op == "compare"))
         kwargs: Dict[str, Any] = {"snapshot_id": self.snapshot_id}

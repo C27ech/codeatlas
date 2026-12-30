@@ -83,13 +83,15 @@ CodeAtlas 的**命令行（CLI）**与**本地网页界面（Web）**相互独�
 
 ## 公开验证基准与正在推进的工作
 
-### 1. v1 公开探索基准与已核实的局限
+### 1. 公开探索基准（v1 → v1.1 纯结构硬对照）与实测结论
 
 仓库内置了基于公开开源项目的可复现基准 [`benchmarks/`](benchmarks/)（[`frappe/frappe`](https://github.com/frappe/frappe) Python + JS 193 文件、[`OrchardCMS/OrchardCore`](https://github.com/OrchardCMS/OrchardCore) C# + JS 273 文件小仓 S 与全量仓 L），配合确定性局部修改与证据充分性评测套件 [`benchmarks/sufficiency_suite.py`](benchmarks/sufficiency_suite.py)：
 
-- **OrchardCore 全量仓（L）构建分母说明**：复制候选文件共 `6,292` 份，按扫描规则选入建库 `6,254` 份。在 v1 基线（`--mode stream --allow-partial`）下耗时 `21.58 秒` 完成建库（`101.11 MiB` SQLite），其中有 `881` 个 C# 文件因解析报错被整文件跳过结构提取（这 `881` 个失败文件中，`758` 个文件的首个语法错误涉及 C# 12 集合表达式 `[]`，其余 `123` 个涉及其他未覆盖语法）。
-- **v1 结果定位**：18 场探索实验中，统一引导组将结构工具调用占比从 `12.7%` 提升至 `28.9%`，并在 OrchardCore 全量仓拿到 `12/12` 核验命中；但独立复审同时确认了 v1 的明确短板——包括 Python 3.9 下 `match` 语法导致 `workflow.py` 整文件未入库、v1 评分器仅按目标行坐标出现计分（`24/72` 仅代表结构输出触及考点坐标数，不能直接等同于无需读源码即可作答）、小仓存在额外定位往返开销且样本轮次较少。**因此 v1 数据仅作为公开历史基线，不作为已稳定节省 Token 的结论。**
-- 完整实验记录与审计说明见 **[公开验证基准报告 (`benchmarks/RESULTS.md`)](benchmarks/RESULTS.md)**。
+- **R3 局部容错建库进展**：在 Python 3.12 + R3 函数/块级局部语法容错下，Frappe 曾因 `match` 语法整文件丢失的 `model/workflow.py` 已完整入库（总函数 `4,506 → 4,789`）；OrchardCore 全量仓（`6,292` 候选 → `6,254` 入库）整文件解析失败数从 v1 的 **`881` 个降至 `1` 个**（其余 `129` 个含新语法文件实现局部块恢复，提取操作 `207,830` 条）。
+- **18 场三组同条件对照（`source_clean` 纯 Harness vs `atlas_pure` 零 `read` 纯结构 vs `atlas_guided_unified`）**：
+  - **准确率与少读行数**：统一引导组取得 **`71/72 (98.6%)`** 总核验率与 **`22/22 (100%)`** 受控变异命中（其中 `T1 Frappe` 有效 Token 较纯 Harness 下降 **34.0%**）；彻底禁用 `files/grep/read` 的纯结构组 `atlas_pure` 在零裸读源码下使结构证据内容充分覆盖达到 **`60/72 (83.3%)`**，均场唯一暴露源码行从 `912.2` 行降至 **`320.7` 行（-64.8%）**。
+  - **暴露出的核心瓶颈**：`atlas_pure` 同时揭开了此前被 `read` 兜底掩盖的输出膨胀问题——单函数 `trace` 对同行多个子操作重复打印重叠上下文、`offset` 未自动路由至函数内操作翻页（`detail_offset`）以及顶层脚本内嵌 Lambda 碎片化，导致 `atlas_pure` 工具字符与总有效 Token 反高于直接读源码（`109.8k` vs `41.6k`）。**因此当前阶段仍不能宣称普遍稳定省 Token**，下一优先级正是压缩单函数/文件结构输出体积并修复内部操作翻页。
+- 完整实验数据与逐项归因见 **[公开验证基准报告 (`benchmarks/RESULTS.md`)](benchmarks/RESULTS.md)**。
 
 ### 2. 正在推进的方向
 
