@@ -16,7 +16,7 @@ from . import gdscript_frontend, tree_frontend
 def _pack(p):
     return {
         "path": p.path, "language": p.language, "digest": p.source_hash,
-        "extra": p.extra, "imports": p.imports,
+        "extra": p.extra, "imports": p.imports, "diagnostics": p.diagnostics,
         "functions": [[key, [vars(v) for v in fn.params], fn.return_kind, fn.return_type,
                        vars(fn.span), fn.class_name] for key, fn in p.functions.items()],
         "types": [[name, vars(t.span), [[f.name, f.type_name, f.kind, vars(f.span)] for f in t.fields]]
@@ -27,7 +27,8 @@ def _pack(p):
 def _unpack(data):
     lang = data["language"]
     p = ProgramModel(data["path"], lang, "syntax", source_hash=data["digest"],
-                     extra=data["extra"], imports=data["imports"])
+                     extra=data["extra"], imports=data["imports"],
+                     diagnostics=list(data.get("diagnostics") or []))
     for name, sp, fields in data["types"]:
         members = [FieldModel(n, ty, kind, Span(**loc)) for n, ty, kind, loc in fields]
         p.types[name] = TypeModel(name, members, Span(**sp), lang)
@@ -39,9 +40,18 @@ def _unpack(data):
     return p
 
 
+def _parser_identity(lang):
+    try:
+        from ..coverage import parser_identity
+        return list(parser_identity(lang))
+    except Exception:
+        return ["unknown", "unknown", ""]
+
+
 def for_snapshot(record, cache, reuse):
     lang, path = record["language"], record["path"]
-    identity = [ANALYSIS_VERSION, "syntax-file-v1", lang, path, record["hash"]]
+    identity = [ANALYSIS_VERSION, "syntax-file-v5", lang, path, record["hash"],
+                *_parser_identity(lang)]
     key = "syntax:" + sha256(json.dumps(identity).encode()).hexdigest()
     if reuse and cache is not None:
         saved = cache.get(key)

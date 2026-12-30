@@ -1,117 +1,106 @@
 # CodeAtlas
 
-> **持续维护与迭代中**：CodeAtlas 目前仍处于**积极开发与持续维护更新阶段**。多语言解析前端、低内存流式索引与面向 AI Agent 的结构化查询引导策略都在随真实工程反馈持续打磨，欢迎关注后续版本更新与反馈问题。
+> **维护状态**：CodeAtlas 处于积极开发与持续维护阶段，多语言局部容错解析、流式关系索引与面向代码理解/修改的证据展示仍在按实测反馈迭代更新。
 
-**CodeAtlas 是一个在本地运行的代码理解与维护导航工具，帮人和 AI 在陌生、复杂甚至数 GB 的大型项目里，用尽量少的阅读量把一处代码的“来龙去脉和同类差异”摸清楚。**
+CodeAtlas 在本地给项目建立一份代码结构与关系索引（**不运行目标程序、不修改源码，默认也不调用任何在线大模型**）。你可以查谁在调用一个函数、谁改写了某个字段、某次写入需要满足什么前置条件，也可以把两段相似的实现放在一起看差别。每条线索都能回到对应源码文件与具体行号。
 
-平时查小项目，直接搜关键词就够了（CodeAtlas 自己也保留了直接搜原文的能力）。但一旦代码量变大、模块变多，普通搜索很容易卡在三件事上：
-
-1. **搜出几千条，不知道先看哪条**：搜一个核心状态（比如 `velocity`、`health`、`speed`），真正修改它的几处关键逻辑，全被成百上千条普通传参、界面展示和日志打印淹没了。
-2. **不知道名字，就永远搜不到**：你看见技能系统里改了移速，但不知道卡牌表里还藏着一个叫 `slow` 的减速函数——只靠猜名字搜，很容易漏掉另一半。
-3. **到处长得像，改一处怕踩坑**：项目里有很多写法相似的代码，共用部分反复读很费时间（或白白消耗 AI 的上下文），而某处多出来的一个上限、少乘的一个系数，或者被别的模块共用的一个底层函数，恰恰最容易看漏改错。
-
-**CodeAtlas 的核心目标：当项目的代码量和复杂度不断膨胀时，让人和 AI 搞懂或修改其中某个具体问题所要付出的阅读成本，尽量不跟着暴涨。**
+比如，要让玩家挨打后至少剩 `1` 点生命，能直接把公共扣减函数 [`clamp_sub`](examples/health/state.py#L20-L22) 的下限从 `0` 改到 `1` 吗？查一下会发现，护盾和库存也在调用它。只想改生命规则，就应该从处理生命的那一处入手，而不是改动公共函数误伤护盾和库存。
 
 ---
 
-## 它具体帮你做什么？
+## 一分钟上手验证
 
-- **先分清主次和全局分布，再按需往下看（定位与分层）**  
-  搜一个名字时，自动把**定义声明**、**真正改写它的地方**、**用它做计算或判断的地方**、**只是原样传参或打日志的地方**分开统计和折叠。哪怕全库有几万处引用，首屏也能先看清分布在哪些模块、有哪些主要写法，再选关心的方向展开。
-- **顺着因果链追上下游，防同名认错（纵向追踪）**  
-  直接查“谁调用了这个函数”、“这个值是从哪写进来的、最后影响了谁”，并带上执行到这里需要满足的条件。遇到只是名字碰巧一样的局部变量或别的类的同名字段，明确提醒区分。
-- **不用猜名字，揪出同类逻辑并直接标出差异（横向对照与压缩）**  
-  指着一段已知代码，就能找出项目里操作同一个属性或采用相同计算结构的其他地方——**相同的逻辑骨架只说一遍，把每处独有的参数、前置条件和特殊处理并排标出来**。
-- **严守“查到多少说多少”（原文回查与边界诚实）**  
-  每条结论都能直接点回源码文件和具体行号；严格区分**已确认的事实**、**有语法线索但还需核对的候选**，以及**动态调用或外部配置等尚未解析的边界**。
+准备好 Python 3.9+ 并安装依赖（`python3 -m pip install -r requirements.txt`）后，直接在仓库根目录运行以下三条命令即可复现上述例子：
 
-### 一个直观例子：只改扣血规则，会影响库存吗？
+```sh
+python3 -m codeatlas build examples/health
+python3 -m codeatlas inspect --root examples/health clamp_sub --context 2
+python3 -m codeatlas compare --root examples/health update_health update_shield
+```
 
-假设你要让玩家受伤后至少剩 1 点生命值。你在示例项目里找到一个叫 [`clamp_sub`](examples/health/state.py#L20-L22) 的函数，它保证扣减后不低于 `0`。能直接把里面的 `0` 改成 `1` 吗？
+### 两条查询分别告诉你什么？
 
-在 CodeAtlas 里查 `clamp_sub` 的调用位置（`python3 -m codeatlas trace clamp_sub --kind call`，或在网页界面直接点开 `clamp_sub`），会立刻看到三处结构相同但作用对象不同的调用：
+1. **`inspect clamp_sub` 直接列出三条指向它的外部 `CALLS` 调用边**（与 `clamp_sub` 内部自己调用 `max` 的去向关系明确分开）：
 
-| 业务用途 | 写入的目标字段 | 点开看源码 |
+| 样例中的业务含义（人工解读） | 调用函数与调用行 | 实际写回的目标字段与写回行 |
 | --- | --- | --- |
-| 扣生命值 | `PlayerState.field_18` | [`update_health`，第 31 行](examples/health/state.py#L31) |
-| 扣护盾值 | `PlayerState.field_24` | [`update_shield`，第 42 行](examples/health/state.py#L42) |
-| 扣库存数量 | `InventoryState.field_18` | [`update_inventory`，第 53 行](examples/health/state.py#L53) |
+| 扣减生命值（对应 `health_bar`） | [`update_health`，第 31 行](examples/health/state.py#L31) | `PlayerState.field_18`（[第 32 行](examples/health/state.py#L32)） |
+| 扣减护盾值（对应 `shield_bar`） | [`update_shield`，第 42 行](examples/health/state.py#L42) | `PlayerState.field_24`（[第 43 行](examples/health/state.py#L43)） |
+| 扣减库存数量（`InventoryState`） | [`update_inventory`，第 53 行](examples/health/state.py#L53) | `InventoryState.field_18`（[第 54 行](examples/health/state.py#L54)） |
 
-再用 `python3 -m codeatlas compare update_health update_shield` 做双函数结构对比，会直接列出两者共用的 3 步读写/调用骨架，并标出唯一差异槽位 `@0: field_18 ≠ field_24`。**直接改 `clamp_sub` 会让库存也永远扣不到零。** 只想改扣血，就去改 `update_health`；真要改共用函数，就得把护盾和库存一起测一遍。同时注意：虽然玩家血量和库存的字段都叫 `field_18`，CodeAtlas 会按它们所属的对象类型严格分开，不会混为一谈。
+> 注：合成样例 [`examples/health/state.py`](examples/health/state.py) 故意将字段命名为 `field_18` / `field_24`；表中的“生命值、护盾值、库存”来自人工阅读样例（结合 `health_bar`、`shield_bar` 与类名）后的业务解释。虽然玩家状态和库存状态都有 `field_18`，索引按所属类型将 `PlayerState.field_18` 与 `InventoryState.field_18` 严格区分。
 
----
-
-## 怎么用？
-
-CodeAtlas 的**命令行（CLI）**与**本地网页界面（Web）**完全独立分开，共用同一个本地 SQLite 索引库：
-
-### 1. 命令行直接使用（适合终端排查与 AI Agent 调用）
-
-准备好 Python 3.9 及以上版本（无需配置大模型 API，也无需安装 Node.js）：
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r requirements.txt
-
-# 1) 给项目建立本地 SQLite 索引（大型 C#/JS 项目可加 --mode stream 低内存流式构建）
-python3 -m codeatlas build "/你的项目路径"
-
-# 2) 按需执行四类毫秒级索引查询（加 --json 可输出结构化 JSON 给 AI 工具使用）
-python3 -m codeatlas locate  --root "/你的项目路径" clamp_sub
-python3 -m codeatlas inspect --root "/你的项目路径" clamp_sub --context 2
-python3 -m codeatlas trace   --root "/你的项目路径" field_18 --kind write --context 2
-python3 -m codeatlas compare --root "/你的项目路径" update_health update_shield
-
-# 3) 面向 AI Agent 的精简路由指南（<200 Token）与统一批量查询壳
-python3 -m codeatlas guide
-python3 -m codeatlas exec --root "/你的项目路径" "locate clamp_sub" "trace field_18 kind=write"
-```
-
-### 2. 打开极简本地网页界面（适合人眼对照看源码与关系图）
-
-需要可视化浏览文件、行级读写标记、追踪明细与一跳关系图时，单独启动 Web 服务：
-
-```bash
-python3 -m codeatlas.web_cli --root "/你的项目路径" --dist web/dist
-```
-
-浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765) 即可。改完代码后，在右上角点击 **增量重建**（或在终端重新运行 `build`），即可只更新变动受影响的部分。
+2. **`compare update_health update_shield` 并排对比两处平行实现**：
+   两个函数的三个操作（读取旧值、调用 `clamp_sub`、写回新值）共享相同的计算骨架，且三步均体现同一处成员槽位变化（`@0: field_18 ≠ field_24`）。由此可以直接确认：直接改 `clamp_sub` 会连带改变护盾与库存的下限；只改生命值下限应修改 `update_health`。
 
 ---
 
-## 它是怎么实现的？
+## 现在能用什么？
 
-CodeAtlas **不会运行你的程序，不会修改你的源码，默认也不调用任何 AI 模型**。
+CodeAtlas 的**命令行（CLI）**与**本地网页界面（Web）**相互独立，共用项目目录下的 `data/codeatlas.sqlite3` 索引库：
 
-1. **按文件独立提取，按需读源码**：逐个文件解析出类、函数、字段、条件分支、读写动作和计算结构，把提取出的关系存入本地项目的 `data/codeatlas.sqlite3` 中。查看具体代码时才去读原文件，支持增量缓存与历史快照随时回滚。
-2. **织成同一张可查上下游、可比同类的程序网**：阅读定位和修改影响评估共用同一套底层关系——既能顺着调用和读写追因果，也能把重复出现的计算结构归成一组，集中展示共性与例外。
-3. **不靠猜，留清边界**：能静态确认的关系标为已确认；遇到重载、动态导入或未指定类型的成员访问，作为“候选”列出供你核对；遇到反射、外部资源或未建模语法，明确标出未覆盖原因。**搜不到结果不等于一定没人用**，修改前请结合源码核对并运行项目测试。
+- **按结构与操作种类定位和筛选（`locate` / `trace`）**  
+  支持按名称、`路径后缀:行号`、`路径::符号` 定位实体，并按读取（`read`）、写入（`write`）、调用（`call`）、分支（`branch`）、所属模块和参数化计算骨架筛选或分组；支持通过 `anchor_entity`、`anchor_path`、`expected_type` 在重名符号间消歧。
+- **查看上下游连接与局部执行证据（`inspect` / `trace`）**  
+  `inspect` 区分指入与指出关系边；`trace` 在函数目标上明确标注 `[指入·外部]` 与 `[指出·内部]`，并默认展示局部前置/提前返回条件（保留条件真假方向、行号与证据来源）、局部值来源及未解析缺口（区分“无局部前置条件”、“条件未完整提取”与“证据因预算省略”）。
+- **双目标或容器批量结构对比（`compare`）**  
+  支持单符号结构聚类，以及函数对、类型对、文件对的结构差异对比。仅当槽位、守卫条件、条件次序、关联目标与确定程度（如 `proved` vs `candidate`）一致时才折叠共享操作；存在候选目标差异或控制流种类/常量差异时均显式展开。
+- **命令行批量执行与本地网页浏览**  
+  - 终端与 AI Agent 调用（加 `--json` 可输出结构化 JSON，加 `--no-evidence` 可关闭细粒度证据）：
+    ```sh
+    python3 -m codeatlas locate  --root "/你的项目路径" clamp_sub
+    python3 -m codeatlas trace   --root "/你的项目路径" field_18 --kind write --context 2
+    python3 -m codeatlas guide
+    python3 -m codeatlas exec    --root "/你的项目路径" "locate clamp_sub" "trace field_18 kind=write"
+    ```
+  - 独立启动本地网页工作台（无需 Node.js）：
+    ```sh
+    python3 -m codeatlas.web_cli --root "/你的项目路径" --dist web/dist
+    ```
+    浏览器访问 `http://127.0.0.1:8765` 即可对照查看文件、行级读写标记与一跳关系。
 
-### 当前支持的语言
+---
 
-- **深度逻辑与值流分析**：Python、C（无预处理子集）、ARM64 与 x86-64 汇编、约定格式的 JSON IR。
-- **跨文件语法结构、调用候选、参数化结构骨架与流式分区索引（均支持 `--mode stream` 两遍低内存构建）**：
-  - **C#（`.cs`）**：命名空间、类/结构体、泛型类型与泛型方法调用、空条件访问/调用（`?.`）、属性 `get/set` 与箭头属性体、按实参个数区分同类重载。
-  - **JavaScript（`.js` / `.mjs` / `.cjs` / `.jsx`）**：函数与类方法、对象/数组嵌套解构成员读取、可选链调用、ES `import/export ... from` 重导出链与顶层 CommonJS 解构别名、高阶回调内层调用点。
-  - **GDScript 4（`.gd`，纯标准库零第三方依赖）**：`class_name / extends` 继承链、方法与静态函数、块式/简写属性 `get/set`、字典与数组宿主 Lambda 确定性命名、成员与字符串字面量槽读写、`res://` `preload/load` 跨文件链接及局部遮蔽保护。
+## 支持范围、构建模式与快照刷新规则
+
+### 1. 构建默认模式与快照刷新机制
+
+- **查询读取的是已发布快照**：所有 CLI、Web 与 AI 工具查询默认读取本地 SQLite 库中**最近一次成功发布的快照**。你在磁盘上修改源码文件后，未重新执行 `build`（或在网页端触发重建）之前，查询看到的仍是旧快照中的记录。
+- **`build` 默认模式为 `full`**：直接运行 `python3 -m codeatlas build <路径>` 默认执行全量构建（`--mode full`）。对大型 C# / JavaScript / GDScript 工程，可显式传入 `--mode stream` 使用低内存分区流式构建。
+- **流式复用的真实边界**：`--mode stream` 会复用未改动文件的分区解析缓存，但建库时仍会枚举工作区文件、校验分区摘要并重新执行跨文件符号链接，不能等同于“只扫描和计算被修改的那几个文件”。升级分析器规则后若需查看新提取的分支或结构差异，也应重新发布快照。
+
+### 2. 当前语言支持与已知边界
+
+- **Python、C（无预处理子集）、ARM64 与 x86-64 汇编、JSON IR**：支持细粒度条件、写前值与局部证据分析；Python 已支持新语法函数/块级局部降级恢复（尚未切换至 `--mode stream` 分区建库路径）。
+- **C#（`.cs`）、JavaScript（`.js` / `.mjs` / `.cjs` / `.jsx`）、GDScript 4（`.gd`）**：支持 `--mode stream` 两遍低内存流式分区建库、局部语法容错恢复、跨文件符号/继承/模块重导出候选链接、局部取证（提前返回与分支条件、局部值来源）及参数化结构骨架对比。
   - 详见 [C# 与 JavaScript 接入说明](docs/CSHARP_JAVASCRIPT.md) 与 [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md)。
-- *注：自动扫描默认跳过 `node_modules`、`dist`、`tests`、`web` 等目录，可通过 `codeatlas.config.json` 自定义扫描范围。*
+- **诚实边界提醒**：
+  - 当前查询入口**尚不能对所有语言普遍区分“原样透传、参与运算与日志打印”三类传参角色**，也不能对含反射、动态下标、外部框架配置或未知回调的代码承诺完整调用链。
+  - 能静态确认的关系标为已确认（`proved` / `conditional`），重载、动态导入或未指定类型的成员访问标为候选（`candidate`），未建模语法或外部回调标出缺口（`gaps`）。**索引中未搜到结果不代表运行时一定没有引用**，修改代码后请结合源码核查并运行项目自身测试。
+  - 默认扫描会跳过 `node_modules`、`dist`、`tests`、`web` 等目录，可通过 `codeatlas.config.json` 调整范围。
 
 ---
 
-## 公开可复现验证基准
+## 公开验证基准与正在推进的工作
 
-仓库内置了一套零私有数据的公开跨语言与跨规模验证基准（[`benchmarks/`](benchmarks/)），基于开源项目 [`frappe/frappe`](https://github.com/frappe/frappe)（Python + JS，193 文件）与 [`OrchardCMS/OrchardCore`](https://github.com/OrchardCMS/OrchardCore)（C# + JS，273 文件小规模 S vs. 6,292 文件全量规模 L），结合确定性受控变异与三道门禁（证据曝光、行号引用、语义核验）检验纯源码组与 CodeAtlas 索引组的真实表现：
+### 1. v1 公开探索基准与已核实的局限
 
-- **流式索引构建**：OrchardCore 全量 6,292 个源文件在 `--mode stream --allow-partial` 下耗时 **21.58 秒**完成索引（101.11 MiB SQLite）。
-- **跨语言与大规模收益**：在跨语言长链路（Frappe）中，Atlas 组节省 **22%–26.5%** 有效 Token 且避免输出截断；在 6,292 文件全量规模（OrchardCore-L）下，`atlas_guided_unified` 取得 **12/12（100%）** 满核验率，`atlas_raw_dual` 较纯源码组减少 **33% 命令数**与 **10.1% 有效 Token**，全部 12 场 Atlas 会话受控变异存活率 **22/22（100%）**。
-- **诚实记录当前短板**：在 <300 文件的小仓上纯 `grep`/`read` 仍更轻量；且模型拿到结构位置后仍习惯发起较高的二次 `read`（约 70%–75%），这也是后续版本重点优化的方向。
+仓库内置了基于公开开源项目的可复现基准 [`benchmarks/`](benchmarks/)（[`frappe/frappe`](https://github.com/frappe/frappe) Python + JS 193 文件、[`OrchardCMS/OrchardCore`](https://github.com/OrchardCMS/OrchardCore) C# + JS 273 文件小仓 S 与全量仓 L），配合确定性局部修改与证据充分性评测套件 [`benchmarks/sufficiency_suite.py`](benchmarks/sufficiency_suite.py)：
 
-完整数据、复现命令与逐场明细见 **[公开验证基准报告 (`benchmarks/RESULTS.md`)](benchmarks/RESULTS.md)**。
+- **OrchardCore 全量仓（L）构建分母说明**：复制候选文件共 `6,292` 份，按扫描规则选入建库 `6,254` 份。在 v1 基线（`--mode stream --allow-partial`）下耗时 `21.58 秒` 完成建库（`101.11 MiB` SQLite），其中有 `881` 个 C# 文件因解析报错被整文件跳过结构提取（这 `881` 个失败文件中，`758` 个文件的首个语法错误涉及 C# 12 集合表达式 `[]`，其余 `123` 个涉及其他未覆盖语法）。
+- **v1 结果定位**：18 场探索实验中，统一引导组将结构工具调用占比从 `12.7%` 提升至 `28.9%`，并在 OrchardCore 全量仓拿到 `12/12` 核验命中；但独立复审同时确认了 v1 的明确短板——包括 Python 3.9 下 `match` 语法导致 `workflow.py` 整文件未入库、v1 评分器仅按目标行坐标出现计分（`24/72` 仅代表结构输出触及考点坐标数，不能直接等同于无需读源码即可作答）、小仓存在额外定位往返开销且样本轮次较少。**因此 v1 数据仅作为公开历史基线，不作为已稳定节省 Token 的结论。**
+- 完整实验记录与审计说明见 **[公开验证基准报告 (`benchmarks/RESULTS.md`)](benchmarks/RESULTS.md)**。
+
+### 2. 正在推进的方向
+
+目前正围绕以下主线推进（详细阶段顺序、验收标准与架构选型方案见 **[CodeAtlas 2.0 演进路线与架构推进档案 (`docs/ROADMAP_V2.md`)](docs/ROADMAP_V2.md)**）：
+
+1. **证据充分性与真实修改闭环评测**：在固定目标位置下检验结构输出能否直接支撑正确判断与局部代码修改，并在证据不足时准确停在“无法确定”。
+2. **外部配置绑定与静态/动态键统一建模**：按实测漏项补齐项目配置文件（如全局单例注册、模块路径别名）符号绑定，以及静态属性与字符串键并存时的读写追踪。
+3. **跨函数可代入流摘要、传参角色区分与大仓增量**：将反复调用的函数浓缩为“输入 → 条件 → 返回值/写入副作用”摘要，逐步区分原值透传与运算派生，并持续测量多类负载下的局部增量更新与内存开销。
 
 ---
 
 ## 延伸文档
 
-[公开验证基准报告](benchmarks/RESULTS.md) · [命令行与技术参考](docs/TECHNICAL_REFERENCE.md) · [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md) · [C# 与 JS 接入说明](docs/CSHARP_JAVASCRIPT.md) · [系统架构与实现原理](docs/ARCHITECTURE.md) · [最新交付记录与已知限制](docs/v062/CA62_10_DELIVERY.md) · [MIT 许可](LICENSE)
+[2.0 演进路线与架构推进档案](docs/ROADMAP_V2.md) · [公开验证基准报告](benchmarks/RESULTS.md) · [命令行与技术参考](docs/TECHNICAL_REFERENCE.md) · [大型工程 SQLite 索引协议](docs/SQL_INDEX_V1.md) · [C# 与 JS 接入说明](docs/CSHARP_JAVASCRIPT.md) · [系统架构与实现原理](docs/ARCHITECTURE.md) · [历史交付记录与边界](docs/v062/CA62_10_DELIVERY.md) · [MIT 许可](LICENSE)

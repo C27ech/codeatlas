@@ -40,6 +40,7 @@ class ProjectInputs:
     asm_analyzed: int = 0
     asm_cache_hits: int = 0
     inventory: Dict[str, Any] = field(default_factory=dict)
+    frontend_states: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 def _now_iso() -> str:
@@ -268,17 +269,21 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
         seen_sources.add(rel)
         full = (root / rel)
         if not full.exists():
-            inputs.diagnostics.append({"severity": "error", "code": "input-missing",
-                                       "path": rel, "line": 1,
-                                       "message": "配置引用的输入文件不存在；未把缺失输入视为空分析"})
+            diag = {"severity": "error", "code": "input-missing",
+                    "path": rel, "line": 1,
+                    "message": "配置引用的输入文件不存在；未把缺失输入视为空分析"}
+            inputs.diagnostics.append(diag)
+            inputs.frontend_states[rel] = {"state": "failed", "gaps": [diag]}
             continue
         suffix = full.suffix.lower()
         language = source_language(item.get("language") or suffix)
         try:
             record = _file_record(root, rel, language, item.get("role") or ROLE_BY_SUFFIX.get(suffix, "source"))
         except OSError as error:
-            inputs.diagnostics.append({"severity": "error", "code": "input-unreadable",
-                                       "path": rel, "line": 1, "message": f"无法读取输入：{error}"})
+            diag = {"severity": "error", "code": "input-unreadable",
+                    "path": rel, "line": 1, "message": f"无法读取输入：{error}"}
+            inputs.diagnostics.append(diag)
+            inputs.frontend_states[rel] = {"state": "failed", "gaps": [diag]}
             continue
         inputs.file_records[record["path"]] = pool.retain(record)
         try:
@@ -288,12 +293,18 @@ def load_project_inputs(root: str | Path, *, config_path: Optional[str] = None,
             else:
                 program = parse_source(record["content"], path=record["path"], language=language)
         except (UnsupportedLanguage, ValueError, SyntaxError) as error:
-            inputs.diagnostics.append({"severity": "error", "code": "frontend-error",
-                                       "path": record["path"], "line": getattr(error, "lineno", None) or 1,
-                                       "message": f"前端无法解析此输入：{error}"})
+            diag = {"severity": "error", "code": "frontend-error",
+                    "path": record["path"], "line": getattr(error, "lineno", None) or 1,
+                    "message": f"前端无法解析此输入：{error}"}
+            inputs.diagnostics.append(diag)
+            inputs.frontend_states[record["path"]] = {"state": "failed", "gaps": [diag]}
             continue
         for diag in program.diagnostics:
             inputs.diagnostics.append(diag)
+        inputs.frontend_states[record["path"]] = {
+            "state": program.extra.get("syntax_state", "ok"),
+            "gaps": list(program.extra.get("syntax_gaps") or []),
+        }
         inputs.source_programs.append({"path": record["path"], "file_id": record["id"],
                                        "program": program, "role": record["role"]})
         programs_by_path[record["path"]] = program
@@ -583,6 +594,8 @@ def build_snapshot(root: str | Path, *, mode: str = "full", analysis_cache: Opti
         builder.cache = None
     snapshot = builder.build()
     del builder
+    from .coverage import snapshot_coverage
+    snapshot["coverage"] = snapshot_coverage(inventory, snapshot, inputs.frontend_states)
     # Real Python storage evidence (alias branches + actual write providers).
     snapshot["storage_evidence"] = build_storage_evidence(
         snapshot, inputs.source_programs, alias_assumptions=alias_assumptions)

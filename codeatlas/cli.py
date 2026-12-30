@@ -152,6 +152,7 @@ def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
 
     kwargs: Dict[str, Any] = {"snapshot_id": args.snapshot}
     ctx_n = int(getattr(args, "context", 0) or 0)
+    want_ev = False
     if getattr(args, "peer", None):
         kwargs["peer_target"] = args.peer
         ctx_n = 0
@@ -164,9 +165,14 @@ def _run_indexed_query(op: str, args: argparse.Namespace) -> int:
             val = getattr(args, opt_name, None)
             if val:
                 kwargs[opt_name] = val
+        if op in ("trace", "inspect"):
+            if getattr(args, "json", False):
+                want_ev = bool(getattr(args, "evidence", False))
+            else:
+                want_ev = not bool(getattr(args, "no_evidence", False))
 
     try:
-        res = ai_tool.query_with_context(store, op, args.target, context_lines=ctx_n, **kwargs)
+        res = ai_tool.query_with_context(store, op, args.target, context_lines=ctx_n, evidence=want_ev, **kwargs)
     except Exception as error:
         print(f"查询失败：{error}", file=sys.stderr)
         return 2
@@ -404,6 +410,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", default=None, help="按操作类型筛选计数（write/read/call/branch）")
     p.add_argument("--module", default=None, help="按目录模块筛选计数")
     p.add_argument("--context", type=int, default=0, help="附带定义处前后源码微上下文行数（0..3）")
+    p.add_argument("--evidence", action="store_true", help="请求细粒度局部条件与值来源取证（文本模式默认开启）")
+    p.add_argument("--no-evidence", action="store_true", help="关闭细粒度局部条件与值来源取证")
     p.set_defaults(func=lambda a: _run_indexed_query("inspect", a))
 
     p = sub.add_parser("trace", help="追踪某个字段或函数的读写、调用与分支位置（支持按模块和结构下钻）")
@@ -415,6 +423,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("--module", default=None, help="按所在目录筛选")
     p.add_argument("--shape", default=None, help="按 compare 返回的参数化结构骨架下钻")
     p.add_argument("--context", type=int, default=0, help="附带每处操作前后守卫源码微上下文行数（0..3，推荐 2）")
+    p.add_argument("--evidence", action="store_true", help="请求细粒度局部条件与值来源取证（文本模式默认开启）")
+    p.add_argument("--no-evidence", action="store_true", help="关闭细粒度局部条件与值来源取证")
     p.set_defaults(func=lambda a: _run_indexed_query("trace", a))
 
     p = sub.add_parser("compare", help="按参数化结构骨架聚类（少见结构优先），或对比两个函数/类/文件的结构差异")

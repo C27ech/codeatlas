@@ -942,7 +942,8 @@ class SnapshotBuilder:
             if not rec:
                 continue
             try:
-                info = python_structure.analyze_file(program.path, rec.get("content") or "")
+                info = python_structure.analyze_file(program.path, rec.get("content") or "",
+                                                     include_operations=True)
             except Exception:
                 info = {"ok": False, "functions": [], "calls": [], "imports": []}
             self.python_structures[program.path] = info
@@ -1168,6 +1169,343 @@ class SnapshotBuilder:
                                 "guards": [], "call_kind": "syntactic",
                                 "op_id": op_id, "line": line,
                             })
+
+    def _python_structural_entity(self, path, key, fmap):
+        fid = fmap.get(key) if fmap else None
+        if not fid:
+            fid = self.fn_id_by_path_name.get((path, key)) if key else None
+        if not fid:
+            fid = self.path_file_id.get(path)
+        return fid
+
+    def _build_python_structural_operations(self) -> None:
+        """Add structural reads/writes/branches and enrich semantic/structural
+        Python operations with arguments, guards and evidence details.
+
+        Semantic Python operations (the proof-capable subset) are never
+        duplicated or replaced: sites are matched by position/category and only
+        missing fields are filled.  Unmodeled class methods and untyped
+        functions receive honest candidate operations.
+        """
+        if not self.python_structures:
+            return
+        for path, info in self.python_structures.items():
+            if not info.get("ok"):
+                continue
+            program = self.source_programs.get(path)
+            file_id = self.path_file_id.get(path)
+            if program is None or not file_id:
+                continue
+            fmap = info.get("_function_entities") or {}
+            ops_map = info.get("operations")
+            if not isinstance(ops_map, dict):
+                continue
+            path_ops = [o for o in self.operations if o.get("path") == path]
+            by_pos = {}
+            by_line = {}
+            for op in path_ops:
+                by_pos[(op.get("kind"), op.get("line"), op.get("col"))] = op
+                by_line.setdefault((op.get("kind"), op.get("caller"), op.get("line")), []).append(op)
+            for caller_key, sites in ops_map.items():
+                for site in sites or []:
+                    if not isinstance(site, dict) or site.get("dead_code"):
+                        continue
+                    category = site.get("category")
+                    line = int(site.get("line") or 1)
+                    col = int(site.get("col") or 1)
+                    caller_id = self._python_structural_entity(path, caller_key, fmap)
+                    caller_name = str(site.get("caller") or caller_key or "<module>")
+                    guards = list(site.get("guards") or [])
+                    gdetails = list(site.get("guard_details") or [])
+                    span = site.get("span") or {"start_line": line, "start_col": col,
+                                                "end_line": line, "end_col": col}
+                    existing = by_pos.get((category, line, col))
+                    if existing is None and category == "branch":
+                        same_line = by_line.get(("branch", caller_id, line)) or []
+                        if same_line:
+                            existing = same_line[0]
+                    if existing is None and category in ("read", "write"):
+                        for cand in by_line.get((category, caller_id, line)) or []:
+                            if cand.get("display") == site.get("display"):
+                                existing = cand
+                                break
+                    if existing is not None:
+                        if gdetails and not existing.get("guard_details"):
+                            existing["guard_details"] = gdetails
+                        if category == "call":
+                            if not existing.get("args") and site.get("args"):
+                                existing["args"] = list(site.get("args") or [])
+                                existing["args_count"] = len(existing["args"])
+                            if not existing.get("callee_expr") and site.get("callee_expr"):
+                                existing["callee_expr"] = site.get("callee_expr")
+                            if not existing.get("callee_name") and site.get("callee_name"):
+                                existing["callee_name"] = site.get("callee_name")
+                            if not existing.get("callee_spelling") and site.get("callee_spelling"):
+                                existing["callee_spelling"] = site.get("callee_spelling")
+                            if not existing.get("receiver") and site.get("receiver"):
+                                existing["receiver"] = site.get("receiver")
+                        continue
+                    if category == "call":
+                        # The legacy structural-call pass creates all call sites;
+                        # avoid a duplicate if an uncommon site was skipped there.
+                        continue
+                    if category not in ("read", "write", "branch"):
+                        continue
+                    scope = dict(entry=caller_key or None, build_id=None,
+                                 context="syntactic", caller_path=path)
+                    op_id = self.next_op_id(path, line, col, category)
+                    if category == "branch":
+                        test = str(site.get("test") or "")
+                        op = dict(
+                            id=op_id, kind="branch", entity_id=caller_id,
+                            function=caller_name, path=path, file_id=file_id,
+                            language="python", span=span, line=line, col=col,
+                            op_key=site.get("op_key") or op_id, condition=guards,
+                            guard_details=gdetails, strength="candidate", evidence_ids=[],
+                            label="条件分支 · " + test, test=test, value=test,
+                            branch_kind=site.get("kind") or "if",
+                            detail="语法分支点；未判断路径是否可达。",
+                            targets=[], target_closure="open", fields=None,
+                        )
+                        op.pop("fields", None)
+                    else:
+                        display = str(site.get("display") or "")
+                        field_name = str(site.get("field") or "")
+                        fid = None
+                        owner = site.get("class_qualname") or site.get("class_name")
+                        if owner and field_name and (site.get("receiver_is_self") or site.get("receiver_is_cls")):
+                            cand = f"field:{path}:{owner}.{field_name}"
+                            if cand not in self.entity_by_id:
+                                type_id = f"type:{path}:{owner}"
+                                cls_meta = next((c for c in (info.get("classes") or [])
+                                                 if c.get("key") == owner or c.get("qualname") == owner), {})
+                                sp = cls_meta.get("span") or {"start_line": line, "start_col": 1,
+                                                               "end_line": line, "end_col": 1}
+                                if type_id not in self.entity_by_id:
+                                    self.add_entity({
+                                        "id": type_id, "kind": "type", "name": owner.split(".")[-1],
+                                        "qualified_name": f"{path}::{owner}", "path": path,
+                                        "file_id": file_id, "language": "python",
+                                        "span": {k: sp.get(k) for k in ("start_line", "start_col", "end_line",
+                                                                        "end_col", "start_offset", "end_offset")},
+                                        "summary": f"结构推断类型 {owner}", "fields": [cand],
+                                        "behavior_tags": [], "structure_tags": ["syntax_only"],
+                                    })
+                                    self.add_relation("DECLARES", file_id, type_id, label="声明类型 " + owner,
+                                                      certainty="candidate", scope={})
+                                else:
+                                    tent = self.entity_by_id[type_id]
+                                    if cand not in (tent.get("fields") or []):
+                                        tent.setdefault("fields", []).append(cand)
+                                self.add_entity({
+                                    "id": cand, "kind": "field", "name": field_name,
+                                    "qualified_name": f"{path}::{owner}.{field_name}",
+                                    "owner_type": owner, "owner_id": type_id, "path": path,
+                                    "file_id": file_id, "language": "python", "domain": "syntax",
+                                    "type": "", "field_kind": "unknown",
+                                    "span": {k: site.get("span", {}).get(k) for k in
+                                             ("start_line", "start_col", "end_line", "end_col",
+                                              "start_offset", "end_offset")},
+                                    "summary": f"结构推断成员 {owner}.{field_name}（仅语法，未验证）",
+                                    "behavior_tags": [], "structure_tags": ["syntax_only"],
+                                    "syntactic": True, "inferred": True,
+                                })
+                                self.add_relation("DECLARES", type_id, cand,
+                                                  label="推测成员 " + field_name,
+                                                  certainty="candidate", scope={})
+                            fid = cand
+                        source = site.get("source")
+                        operator = str(site.get("operator") or "")
+                        label = ("读取 " if category == "read" else "写入 ") + display
+                        loc_key = fid or f"{path}:{caller_key}:{display}"
+                        op = dict(
+                            id=op_id, kind=category, entity_id=caller_id,
+                            function=caller_name, path=path, file_id=file_id,
+                            language="python", span=span, line=line, col=col,
+                            op_key=site.get("op_key") or op_id, condition=guards,
+                            guard_details=gdetails, strength="candidate", evidence_ids=[],
+                            label=label, display=display, field_entity=fid,
+                            member_name=field_name, operator=operator,
+                            location=dict(key=loc_key, entity_id=fid),
+                            source=source,
+                            detail=f"语法位置 · {source or label}。对象身份及数值未验证。",
+                            syntactic=True, binding_verified=False,
+                            binding_basis="member_name" if fid else "unresolved",
+                            targets=[], target_closure="open",
+                        )
+                        if fid:
+                            relation = "READS" if category == "read" else "WRITES"
+                            self.add_relation(
+                                relation, op_id, fid, label=label, certainty="candidate",
+                                span=span, condition=guards, scope=scope,
+                                qualifiers=dict(binding="member_name", verified=False,
+                                                syntactic=True, caller=caller_key))
+                            index = self.field_reads if category == "read" else self.field_writes
+                            index[fid].add(op_id)
+                    self.op_by_id[op_id] = op
+                    self.operations.append(op)
+                    by_pos[(category, line, col)] = op
+                    by_line.setdefault((category, caller_id, line), []).append(op)
+
+    def _build_c_structural_operations(self) -> None:
+        """Fill/enrich C candidate operations from the tolerant syntax sites."""
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            if getattr(program, "language", None) != "c":
+                continue
+            path, file_id = program.path, self.path_file_id.get(program.path)
+            sites_map = (program.extra or {}).get("syntax_sites") or {}
+            if not file_id or not isinstance(sites_map, dict) or not sites_map:
+                continue
+            fmeta = {str(f.get("key")): f for f in ((program.extra or {}).get("syntax_functions") or [])
+                     if isinstance(f, dict)}
+            path_ops = [o for o in self.operations if o.get("path") == path]
+            by_pos = {(o.get("kind"), o.get("line"), o.get("col")): o for o in path_ops}
+            by_line = {}
+            for o in path_ops:
+                by_line.setdefault((o.get("kind"), o.get("caller"), o.get("line")), []).append(o)
+            for key, sites in sites_map.items():
+                meta = fmeta.get(str(key)) or {}
+                params = {p.get("name"): (p.get("type") or "") for p in (meta.get("params") or [])
+                          if isinstance(p, dict)}
+                caller_id = self.fn_id_by_path_name.get((path, str(key)))
+                if not caller_id:
+                    continue
+                for site in sites or []:
+                    if not isinstance(site, dict):
+                        continue
+                    category = site.get("category")
+                    if category not in ("call", "read", "write", "branch"):
+                        continue
+                    line = int(site.get("line") or 1)
+                    col = int(site.get("col") or 1)
+                    guards = list(site.get("guards") or [])
+                    gdetails = list(site.get("guard_details") or [])
+                    span = site.get("span") or {"start_line": line, "start_col": col,
+                                                "end_line": line, "end_col": col}
+                    existing = by_pos.get((category, line, col))
+                    if existing is None and category == "branch":
+                        same = by_line.get(("branch", caller_id, line)) or []
+                        if same:
+                            existing = same[0]
+                    if existing is not None:
+                        if gdetails and not existing.get("guard_details"):
+                            existing["guard_details"] = gdetails
+                        if category == "call":
+                            if not existing.get("args") and site.get("args"):
+                                existing["args"] = list(site.get("args") or [])
+                                existing["args_count"] = len(existing["args"])
+                            if not existing.get("callee_expr") and site.get("callee_expr"):
+                                existing["callee_expr"] = site.get("callee_expr")
+                            if not existing.get("callee_name") and site.get("callee_name"):
+                                existing["callee_name"] = site.get("callee_name")
+                            if not existing.get("receiver") and site.get("receiver"):
+                                existing["receiver"] = site.get("receiver")
+                        elif category in ("read", "write"):
+                            # Preserve the exact source spelling (e.g. C `p->value`
+                            # instead of the evaluator-normalised `p.value`).
+                            if site.get("display") and existing.get("display") != site.get("display"):
+                                existing["display"] = site.get("display")
+                            if site.get("field"):
+                                existing["member_name"] = site.get("field")
+                            if category == "write":
+                                if site.get("source"):
+                                    existing["source"] = site.get("source")
+                                if site.get("operator"):
+                                    existing["operator"] = site.get("operator")
+                        continue
+                    scope = dict(entry=str(key), build_id=None, context="syntactic", caller_path=path)
+                    op_id = self.next_op_id(path, line, col, category)
+                    if category == "branch":
+                        test = str(site.get("test") or "")
+                        op = dict(
+                            id=op_id, kind="branch", entity_id=caller_id,
+                            function=str(key), path=path, file_id=file_id,
+                            language="c", span=span, line=line, col=col,
+                            op_key=site.get("op_key") or op_id, condition=guards,
+                            guard_details=gdetails, strength="candidate", evidence_ids=[],
+                            label="条件分支 · " + test, test=test, value=test,
+                            branch_kind=site.get("kind") or "if",
+                            detail="语法分支点；未判断路径是否可达。",
+                            targets=[], target_closure="open",
+                        )
+                    elif category == "call":
+                        callee = str(site.get("callee_expr") or site.get("callee_name") or "")
+                        callee_name = str(site.get("callee_name") or "")
+                        targets = []
+                        tid = self.fn_id_by_path_name.get((path, callee_name)) if callee_name else None
+                        if tid:
+                            targets.append(dict(entity_id=tid, name=callee_name,
+                                                condition=guards, certainty="candidate",
+                                                entries=[], basis="member_name", verified=False))
+                        op = dict(
+                            id=op_id, kind="call", entity_id=caller_id,
+                            function=str(key), path=path, file_id=file_id,
+                            language="c", span=span, line=line, col=col,
+                            op_key=site.get("op_key") or op_id, condition=guards,
+                            guard_details=gdetails, strength="candidate", evidence_ids=[],
+                            label=f"调用 {callee}(…)" if callee else "调用点",
+                            callee_expr=callee, callee_name=callee_name or callee,
+                            args=list(site.get("args") or []),
+                            args_count=len(site.get("args") or []),
+                            targets=targets, target_closure="open",
+                            call_kind="unknown", result=None, effect=False,
+                            binding_scope=scope, syntactic=True, binding_verified=False,
+                            binding_basis="member_name" if targets else "unresolved",
+                            detail="C 语法调用点（候选绑定，未验证）。",
+                        )
+                        for t in targets:
+                            self.add_relation("MAY_CALL", op_id, t["entity_id"],
+                                              label=op["label"], certainty="candidate",
+                                              span=span, condition=guards, scope=scope,
+                                              qualifiers=dict(binding=t["basis"], verified=False,
+                                                              syntactic=True, caller=str(key)))
+                            self.call_edges.append(dict(caller=caller_id, target=t["entity_id"],
+                                                        entry=str(key), guards=guards,
+                                                        call_kind="syntactic", op_id=op_id, line=line))
+                    else:
+                        display = str(site.get("display") or "")
+                        field_name = str(site.get("field") or "")
+                        receiver = str(site.get("receiver") or "")
+                        fid = None
+                        rtype = params.get(receiver) or ""
+                        rtype = rtype.replace("struct ", "").strip()
+                        if rtype and field_name:
+                            for cand in (f"field:{path}:{rtype}.{field_name}",
+                                         f"field:{path}:struct {rtype}.{field_name}"):
+                                if cand in self.entity_by_id:
+                                    fid = cand
+                                    break
+                        label = ("读取 " if category == "read" else "写入 ") + display
+                        loc_key = fid or f"{path}:{key}:{display}"
+                        source = site.get("source")
+                        op = dict(
+                            id=op_id, kind=category, entity_id=caller_id,
+                            function=str(key), path=path, file_id=file_id,
+                            language="c", span=span, line=line, col=col,
+                            op_key=site.get("op_key") or op_id, condition=guards,
+                            guard_details=gdetails, strength="candidate", evidence_ids=[],
+                            label=label, display=display, field_entity=fid,
+                            member_name=field_name, operator=str(site.get("operator") or ""),
+                            location=dict(key=loc_key, entity_id=fid), source=source,
+                            detail=f"语法位置 · {source or label}。对象身份及数值未验证。",
+                            syntactic=True, binding_verified=False,
+                            binding_basis="member_name" if fid else "unresolved",
+                            targets=[], target_closure="open",
+                        )
+                        if fid:
+                            relation = "READS" if category == "read" else "WRITES"
+                            self.add_relation(relation, op_id, fid, label=label,
+                                              certainty="candidate", span=span,
+                                              condition=guards, scope=scope,
+                                              qualifiers=dict(binding="member_name", verified=False,
+                                                              syntactic=True, caller=str(key)))
+                            index = self.field_reads if category == "read" else self.field_writes
+                            index[fid].add(op_id)
+                    self.op_by_id[op_id] = op
+                    self.operations.append(op)
+                    by_pos[(category, line, col)] = op
+                    by_line.setdefault((category, caller_id, line), []).append(op)
 
     # ---------------- source operations ----------------
     def _build_source_operations(self) -> None:
@@ -2223,6 +2561,9 @@ class SnapshotBuilder:
                 "inputs": sorted(self.inputs.file_records.keys()),
             },
         }
+        local_meta = getattr(self, "local_flow_meta", None)
+        if local_meta:
+            snapshot["_local_flow"] = local_meta
         return snapshot
 
     def _dedupe_diagnostics(self) -> List[Dict[str, Any]]:
@@ -2267,9 +2608,30 @@ class SnapshotBuilder:
         self._create_source_entities()
         self._create_python_structural_entities()
         self._build_source_operations()
+        self._build_local_flow_metadata()
         self._build_python_structural_calls()
+        self._build_python_structural_operations()
+        self._build_c_structural_operations()
         self._build_assembly()
         self._build_ownership()
         self._precompute_entity_counts()
         self._build_structure()
         return self._finalize()
+
+    def _build_local_flow_metadata(self) -> None:
+        """Collect lazy function-local evidence metadata (large JS/C# files)."""
+        from .local_flow import analyze_program
+        out: Dict[str, Any] = {}
+        op_paths = {op.get("path") for op in self.operations}
+        for src in self.inputs.source_programs:
+            program = src["program"]
+            if getattr(program, "language", "") not in ("javascript", "csharp"):
+                continue
+            if program.path not in op_paths:
+                continue
+            rec = self.inputs.file_records.get(program.path)
+            content = rec.get("content") if isinstance(rec, dict) else ""
+            meta = analyze_program(program, content or "")
+            if meta:
+                out[program.path] = meta
+        self.local_flow_meta = out

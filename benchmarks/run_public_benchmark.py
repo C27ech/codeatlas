@@ -404,6 +404,7 @@ def run_single_session(
         require_line_citation=True,
         cite_tolerance=6,
         usage_summary=usage_summary,
+        structural_tool_outputs=harness.structural_outputs,
     )
     (raw_log_dir / f"{tag}.answer.md").write_text(final_answer, encoding="utf-8")
 
@@ -439,10 +440,13 @@ def write_public_results(
     sess_fields = [
         "session_tag", "task_id", "corpus", "corpus_files", "arm", "rep",
         "verified_count", "total_facts", "verified_rate", "exposed_count",
+        "structural_only_exposed_count",
         "mutated_verified_count", "mutated_total", "unverified_memorization_count",
         "synthesis_drop_count", "trap_violation_count", "finish_reason",
         "query_turns", "total_commands", "atlas_commands", "atlas_command_share",
-        "total_tool_chars", "read_chars", "secondary_read_char_share", "dedup_reads_saved",
+        "total_tool_chars", "read_chars", "secondary_read_char_share",
+        "first_read_lines", "duplicate_read_lines", "duplicate_read_line_share",
+        "dedup_reads_saved",
         "uncached_input_tokens", "completion_tokens", "reasoning_tokens",
         "effective_tokens", "tokens_per_verified_fact", "wall_seconds",
     ]
@@ -462,6 +466,7 @@ def write_public_results(
                 "total_facts": sc["total_facts"],
                 "verified_rate": sc["verified_rate"],
                 "exposed_count": sc["exposed_count"],
+                "structural_only_exposed_count": sc.get("structural_only_exposed_count", 0),
                 "mutated_verified_count": sc["mutated_verified_count"],
                 "mutated_total": sc["mutated_total"],
                 "unverified_memorization_count": sc["unverified_memorization_count"],
@@ -475,6 +480,9 @@ def write_public_results(
                 "total_tool_chars": tl["total_tool_chars"],
                 "read_chars": tl["read_chars"],
                 "secondary_read_char_share": tl["secondary_read_char_share"],
+                "first_read_lines": tl.get("first_read_lines", 0),
+                "duplicate_read_lines": tl.get("duplicate_read_lines", 0),
+                "duplicate_read_line_share": tl.get("duplicate_read_line_share", 0.0),
                 "dedup_reads_saved": tl["dedup_reads_saved"],
                 "uncached_input_tokens": us["uncached_input_tokens"],
                 "completion_tokens": us["completion_tokens"],
@@ -530,6 +538,7 @@ def write_public_results(
             "total_facts": items[0]["score"]["total_facts"],
             "mean_verified_rate": round(sum(x["score"]["verified_rate"] for x in items) / n, 4),
             "mean_exposed_count": round(sum(x["score"]["exposed_count"] for x in items) / n, 2),
+            "mean_structural_only_exposed_count": round(sum(x["score"].get("structural_only_exposed_count", 0) for x in items) / n, 2),
             "mean_mutated_verified": round(sum(x["score"]["mutated_verified_count"] for x in items) / n, 2),
             "mutated_total": items[0]["score"]["mutated_total"],
             "total_unverified_memorization": sum(x["score"]["unverified_memorization_count"] for x in items),
@@ -538,6 +547,9 @@ def write_public_results(
             "mean_atlas_command_share": round(sum(x["telemetry"]["atlas_command_share"] for x in items) / n, 4),
             "mean_tool_chars": round(sum(x["telemetry"]["total_tool_chars"] for x in items) / n, 1),
             "mean_secondary_read_share": round(sum(x["telemetry"]["secondary_read_char_share"] for x in items) / n, 4),
+            "mean_first_read_lines": round(sum(x["telemetry"].get("first_read_lines", 0) for x in items) / n, 1),
+            "mean_duplicate_read_lines": round(sum(x["telemetry"].get("duplicate_read_lines", 0) for x in items) / n, 1),
+            "mean_duplicate_read_line_share": round(sum(x["telemetry"].get("duplicate_read_line_share", 0.0) for x in items) / n, 4),
             "mean_effective_tokens": round(sum(x["usage"]["effective_tokens"] for x in items) / n, 1),
             "mean_wall_seconds": round(sum(x["usage"]["wall_seconds"] for x in items) / n, 1),
         })

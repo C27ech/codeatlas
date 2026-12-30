@@ -56,6 +56,33 @@ files = compare('actors/a.js', 'actors/b.js')
 
 `locate` 和 `inspect` 的函数行带 `peers`，最多 5 个，可取其 `id` 作为 `peer_target`。同名且属主不同的函数优先，属主按分区和类型一起区分，依据为 `same_method_name`。同一页复用同名候选。仅 `inspect` 在名额未满时补查写同一字段或共享少见写入、调用骨架的函数，依据为 `shared_target_or_shape`。整页共享补查预算，最多 15 次 SQL 索引查询，单函数含同名查询不超过 16 次。每个主体最多取 32 条本地写入或调用作线索，先查字段，再查非空骨架。骨架在快照中命中第 17 处即跳过。候选只作比较提示，空列表不表明没有平行实现。
 
+### 如何判断一个值的来源
+
+给 `trace` 或按操作 ID 查询的 `inspect` 加上 `evidence=True`。分析器按需从快照内的文件提取赋值和条件，单次查询可以复用同一文件的分析结果。大型文件的第一次取证可能明显慢于只查行号。
+
+```python
+page = reader.query_indexed("trace", "player.js::hit", snapshot_id=sid, evidence=True)
+for row in page["rows"]:
+    for op in row["operations"]:
+        ev = op.get("evidence", page.get("evidence_default", {}))
+        if ev.get("omitted"):
+            print("可用 inspect 继续查询", op["id"])
+            continue
+        for item in ev.get("inputs", []):
+            origin = item.get("origin") or {}
+            print(op["line"], item["slot"], origin, ev.get("gaps", []))
+```
+
+先看 `multi_source` 和 `gaps`。若有多条来源，查看 `origin.sources` 的条件和位置，不能把其中一条当成确定答案。两个条件写法相同，期间若变量被重新赋值，后一次判断可能得到不同结果。局部变量直接取反时，分析器会跟踪方向变化。遇到重新赋值后无法判定的关系，保留可能来源。字段的 `initializer_only` 只记录初始表达式，方法执行前的实际值仍未知。
+
+每次响应新增证据的紧凑 UTF-8 JSON 总量上限为 128 KiB。超限后保留原操作、ID 和坐标。通常每条受影响的操作有 `evidence.omitted`。若连精简标记也放不下，顶层 `evidence_default` 统一说明所有缺少 `evidence` 的操作。继续查询可用 `reader.query_indexed("inspect", op["id"], snapshot_id=sid, evidence=True)`。
+
+### 文本检索、分页与超长行
+
+`reader.search_indexed_text(pattern, snapshot_id=sid, scope=path)` 默认逐行查字面量。始终固定相同快照、范围、表达式和模式。结果中 `next_offset` 用于同一查询翻页，`continuations` 用于继续扫描超长行。对每个不同的续查位置单独传入 `cursor`，并从偏移 0 开始。按行和字节列号合并结果。首次查询也会扫描超长行以后的其他行，续查只覆盖指定行。
+
+默认窗口为 8 MiB。字面量续查从未命中的尾部适当回退以覆盖跨窗口的词。正则模式 `mode="regex"` 在独立进程中执行，时间预算为 2 秒。正则按完整行匹配，首段返回在窗口内结束的命中。跨窗口及后续命中留给续查，避免把分块边界误认为行首或行尾。超过 16 MiB 的单行正则返回 `regex_line_limit`，超时返回 `regex_timeout`。两者均为不完整结果。只有所有分页和续查都已处理完、没有遗留缺口，才能据此判断没有命中。
+
 ## 表与骨架约定
 
 DDL 见 [partitions.py](../codeatlas/partitions.py)。`ca_string` 全库共享整数 ID，64 位指纹仅缩小候选，最终比对完整字符串。`ca_files/ca_path_lookup` 选择快照的 `ca_partition`，按分区解压源码取行。实体、边、操作、主体引用分别存于 `ca_node/ca_edge/ca_operation/ca_use`，`ca_near` 存邻接，`ca_counts/ca_cluster` 存聚合。`ca_ready` 表示发布完成。流式发布不写 `ca_detail`；完整分页快照的 usage、checks、packet 仅引用已有页，小快照仍内联兼容材料。调用方和目标可引用同一操作，不能对主体计数直接求和。

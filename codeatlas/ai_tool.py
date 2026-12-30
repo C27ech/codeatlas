@@ -15,7 +15,7 @@ from __future__ import annotations
 import inspect
 import re
 import shlex
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -79,6 +79,15 @@ def _supports_context_lines(store: Store) -> bool:
         return False
 
 
+def _supports_evidence(store: Store) -> bool:
+    from . import relational
+
+    try:
+        return "evidence" in inspect.signature(relational.query).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def attach_fallback_context(
     store: Store,
     snapshot_id: Optional[str],
@@ -130,13 +139,16 @@ def query_with_context(
     target: str,
     *,
     context_lines: int = 0,
+    evidence: bool = False,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-    """Call `store.query_indexed` with forward-compatible `context_lines` support."""
+    """Call `store.query_indexed` with forward-compatible `context_lines` & `evidence` support."""
     context_lines = max(0, min(3, int(context_lines or 0)))
     call_kwargs = dict(kwargs)
     if context_lines > 0 and _supports_context_lines(store):
         call_kwargs["context_lines"] = context_lines
+    if evidence and _supports_evidence(store):
+        call_kwargs["evidence"] = True
     res = store.query_indexed(op, target, **call_kwargs)
     if context_lines > 0:
         attach_fallback_context(store, res.get("snapshot") or kwargs.get("snapshot_id"), res, context_lines)
@@ -210,20 +222,193 @@ def extract_parallel_compare_hint(op: str, rows: List[Dict[str, Any]], cli_prefi
                 f"可直接对比结构差异: `{cli_prefix}compare {a} {b}`"
             )
 
-    # 3. On `trace`: when 2+ distinct caller functions operate on the traced symbol, suggest `compare`.
+    # 3. On `trace`: when 2+ distinct external caller functions operate on the traced symbol, suggest `compare`.
     if op == "trace":
         callers: List[str] = []
         for r in rows:
+            self_id = r.get("id")
             for item in r.get("operations") or []:
                 c = item.get("caller")
-                if c and c not in callers and not c.endswith(":<module>"):
+                if c and c != self_id and c not in callers and not c.endswith(":<module>"):
                     callers.append(c)
         if len(callers) >= 2:
             return (
-                f"[提示] 该目标涉及 {len(callers)} 个操作函数 ({'、'.join(callers[:3])}) — "
+                f"[提示] 该目标存在 {len(callers)} 个外部调用/操作函数 ({'、'.join(callers[:3])}) — "
                 f"可直接并排对比结构差异: `{cli_prefix}compare {callers[0]} {callers[1]}`"
             )
     return None
+
+
+def _format_edge_brief(edge: Dict[str, Any]) -> str:
+    kind = edge.get("kind") or "?"
+    cert = edge.get("certainty") or "?"
+    tgt = edge.get("target_name") or edge.get("dst") or edge.get("target") or "?"
+    g = edge.get("guards") or []
+    g_txt = f" when {g}" if g else ""
+    return f"{kind}[{cert}]->{tgt}{g_txt}"
+
+
+def _format_shared_diff_reasons(s_item: Dict[str, Any]) -> List[str]:
+    """Return all non-empty difference dimensions on an aligned `shared` operation pair.
+    A pair may ONLY be folded when this returns an empty list (values/slots, guards,
+    guard order, relation targets, and certainty all match).
+    """
+    reasons: List[str] = []
+    for s in s_item.get("slot_differences") or []:
+        reasons.append(f"{s['slot']}: {s['left']} ≠ {s['right']}")
+    lg = s_item.get("left_only_guards") or []
+    rg = s_item.get("right_only_guards") or []
+    if lg:
+        reasons.append("仅左条件: " + ", ".join(str(x) for x in lg))
+    if rg:
+        reasons.append("仅右条件: " + ", ".join(str(x) for x in rg))
+    if s_item.get("guard_order_changed"):
+        l_all = (s_item.get("left") or {}).get("guards") or []
+        r_all = (s_item.get("right") or {}).get("guards") or []
+        reasons.append(f"守卫顺序不同: 左{l_all} ≠ 右{r_all}")
+    le = s_item.get("left_only_edges") or []
+    re_ = s_item.get("right_only_edges") or []
+    if le:
+        reasons.append("仅左目标边: " + ", ".join(_format_edge_brief(e) for e in le))
+    if re_:
+        reasons.append("仅右目标边: " + ", ".join(_format_edge_brief(e) for e in re_))
+    return reasons
+
+
+_UNEXTRACTED_CONDITION_GAPS = {
+    "evidence_build_failed",
+    "evidence_metadata_unavailable",
+    "flow_facts_unavailable",
+    "operation_not_modelled",
+}
+
+
+def _norm_cond_expr(expr: str) -> str:
+    s = re.sub(r"\s+", " ", (expr or "").strip())
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        wrapped = True
+        for idx, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    wrapped = False
+                    break
+        if not wrapped:
+            break
+        s = s[1:-1].strip()
+    return s
+
+
+def _format_operation_condition_tag(item: Dict[str, Any]) -> str:
+    """Render operation conditions while preserving polarity (`taken`), line, and source,
+    deduplicating `evidence.conditions` against `item.guards`, and strictly distinguishing:
+      1. verified no local conditions (`无局部前置条件`),
+      2. conditions unextracted / evidence not requested (`条件未提取`),
+      3. evidence omitted due to request budget (`证据因预算省略`).
+    """
+    raw_guards = [str(g).strip() for g in (item.get("guards") or []) if str(g).strip()]
+    ev = item.get("evidence")
+    op_id = item.get("id") or "?"
+
+    if isinstance(ev, dict):
+        gaps = [str(g) for g in (ev.get("gaps") or []) if g]
+        if ev.get("omitted") or "evidence_budget" in gaps:
+            if raw_guards:
+                g_str = ", ".join(raw_guards)
+                return f"  [条件(来源=index_guard): {g_str}；细粒度证据因预算省略，可 `inspect {op_id}` 单独取证]"
+            return f"  [条件状态: 证据因预算省略（可 `inspect {op_id}` 单独取证）]"
+
+        ev_conds = ev.get("conditions") or []
+        parts: List[str] = []
+        covered: Set[str] = set()
+        for c in ev_conds:
+            txt = str(c.get("text") or "").strip()
+            if not txt:
+                continue
+            ln = f"L{c['line']}" if c.get("line") else "L?"
+            src_tag = str(c.get("source") or "evidence")
+            taken = c.get("taken")
+            norm_txt = _norm_cond_expr(txt)
+            if taken is True:
+                parts.append(f"{ln} 分支成立(taken=true, 来源={src_tag}): {txt}")
+                covered.add(norm_txt)
+            elif taken is False:
+                parts.append(f"{ln} 提前返回未触发(taken=false, 来源={src_tag}): !({txt})")
+                covered.update({
+                    norm_txt,
+                    _norm_cond_expr(f"!({txt})"),
+                    _norm_cond_expr(f"!{txt}"),
+                    _norm_cond_expr(f"not ({txt})"),
+                    _norm_cond_expr(f"not {txt}"),
+                })
+            else:
+                parts.append(f"{ln} 方向未决(taken=unknown, 来源={src_tag}): {txt}")
+                covered.add(norm_txt)
+
+        for rg in raw_guards:
+            norm_rg = _norm_cond_expr(rg)
+            if norm_rg not in covered:
+                parts.append(f"索引守卫(来源=index_guard): {rg}")
+                covered.add(norm_rg)
+
+        if "conditions_truncated" in gaps:
+            parts.append("注: 条件受预算截断(conditions_truncated)")
+
+        if parts:
+            return "  [条件: " + "；".join(parts) + "]"
+
+        unext = [g for g in gaps if g in _UNEXTRACTED_CONDITION_GAPS]
+        if unext:
+            return f"  [条件状态: 条件未完整提取（缺口={','.join(unext)}）]"
+        return "  [条件状态: 无局部前置条件（来源=evidence）]"
+
+    # `ev is None`: fine-grained evidence was not attached/requested.
+    if raw_guards:
+        return "  [条件(来源=index_guard): " + ", ".join(raw_guards) + "]"
+    return "  [条件状态: 未请求细粒度证据（默认索引守卫为空）]"
+
+
+def _format_operation_evidence_details(item: Dict[str, Any], indent: str = "      ") -> List[str]:
+    """Render concise local value provenance, target binding, and unresolved gaps from `evidence`."""
+    ev = item.get("evidence")
+    if not isinstance(ev, dict) or ev.get("omitted"):
+        return []
+    lines: List[str] = []
+    tgt = ev.get("target") or {}
+    val = ev.get("value") or {}
+    inputs = ev.get("inputs") or []
+    gaps = [str(g) for g in (ev.get("gaps") or []) if g]
+
+    prov_bits: List[str] = []
+    if tgt.get("text") or tgt.get("binding"):
+        t_label = tgt.get("text") or tgt.get("entity_id") or "?"
+        t_bind = tgt.get("binding") or "?"
+        prov_bits.append(f"目标={t_label}[{t_bind}]")
+    if val.get("text"):
+        prov_bits.append(f"写入/表达式={val['text']}")
+    inp_bits: List[str] = []
+    for inp in inputs[:4]:
+        orig = inp.get("origin") or {}
+        chain = orig.get("chain") or []
+        multi = " [多来源]" if (inp.get("multi_source") or orig.get("multi_source")) else ""
+        if chain:
+            c0 = chain[0]
+            c_ln = f"L{c0['line']}" if c0.get("line") else "L?"
+            inp_bits.append(f"{inp.get('text') or '?'}←{c_ln}({c0.get('kind') or 'assign'}): {c0.get('text') or orig.get('text') or '?'}{multi}")
+        elif orig.get("kind"):
+            o_ln = f"@L{orig['line']}" if orig.get("line") else ""
+            o_desc = orig.get("text") or orig.get("name") or orig.get("kind")
+            inp_bits.append(f"{inp.get('text') or '?'}←{orig['kind']}{o_ln}({o_desc}){multi}")
+    if inp_bits:
+        prov_bits.append("来源: " + "；".join(inp_bits))
+    if prov_bits:
+        lines.append(indent + " · ".join(prov_bits))
+    if gaps:
+        lines.append(indent + "未决缺口: " + ", ".join(gaps))
+    return lines
 
 
 def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix: str = "codeatlas ") -> str:
@@ -262,6 +447,9 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
                 append_context(r["context"], indent="    ")
             elif r.get("source_line"):
                 out.append(f"  源码: {r['source_line'].strip()}")
+            if "evidence" in r or r.get("kind") in ("write", "read", "call", "branch"):
+                out.append(" " + _format_operation_condition_tag(r).lstrip())
+                out.extend(_format_operation_evidence_details(r, indent="  "))
             counts = r.get("counts") or []
             if counts:
                 summary = "，".join(f"{c['module']}:{c['kind']}×{c['n']}" for c in counts)
@@ -279,20 +467,31 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
     elif op == "trace":
         for r in rows:
             loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
-            out.append(f"[trace] [{r.get('kind')}] {r.get('qualified') or r.get('name')}  @ {loc}  (id: {r.get('id')})")
+            self_id = r.get("id")
+            is_fn_target = r.get("kind") == "function"
+            out.append(f"[trace] [{r.get('kind')}] {r.get('qualified') or r.get('name')}  @ {loc}  (id: {self_id})")
             counts = r.get("counts") or []
             if counts:
                 out.append("  分布: " + "，".join(f"{c['module']}:{c['kind']}×{c['n']}" for c in counts))
             ops = r.get("operations") or []
             if not ops:
                 out.append("  （当前筛选条件下无操作记录）")
+            if is_fn_target and ops:
+                in_n = sum(1 for it in ops if it.get("caller") != self_id)
+                out_n = len(ops) - in_n
+                out.append(f"  方向统计（本页）: 指入(外部调用/引用它)={in_n} · 指出(其内部操作)={out_n}")
             for idx, item in enumerate(ops, 1):
                 iloc = f"{item.get('path') or '?'}:{item.get('line') or '?'}"
-                guards = f"  [条件: {', '.join(str(g) for g in item['guards'])}]" if item.get("guards") else ""
+                dir_tag = ""
+                if is_fn_target:
+                    dir_tag = "[指出·内部] " if item.get("caller") == self_id else "[指入·外部] "
+                cond_tag = _format_operation_condition_tag(item)
                 src = (item.get("source_line") or item.get("label") or "").strip()
-                out.append(f"  {idx:>2}. [{item.get('kind')}] {iloc}  {src}{guards}")
-                if item.get("shape"):
-                    out.append(f"      结构: {item['shape']}  调用方: {item.get('caller') or '—'}")
+                op_id = item.get("id") or "?"
+                out.append(f"  {idx:>2}. {dir_tag}[{item.get('kind')}] {iloc}  {src}{cond_tag}  (op: {op_id})")
+                if item.get("shape") or item.get("caller"):
+                    out.append(f"      结构: {item.get('shape') or '(未提取骨架)'}  调用方: {item.get('caller') or '—'}")
+                out.extend(_format_operation_evidence_details(item, indent="      "))
                 if item.get("context"):
                     append_context(item["context"], indent="      ")
             if r.get("more_operations"):
@@ -300,6 +499,28 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
 
     elif op == "compare":
         first = rows[0]
+        if "left" in first and "right" in first:
+            left_ent = first.get("left") or {}
+            right_ent = first.get("right") or {}
+            same_id = bool(left_ent.get("id") and left_ent.get("id") == right_ent.get("id"))
+            same_loc = bool(
+                left_ent.get("path")
+                and left_ent.get("path") == right_ent.get("path")
+                and left_ent.get("line") == right_ent.get("line")
+                and (left_ent.get("qualified") or left_ent.get("name"))
+                == (right_ent.get("qualified") or right_ent.get("name"))
+            )
+            if same_id or same_loc:
+                resolved_desc = (
+                    f"{left_ent.get('qualified') or left_ent.get('name') or left_ent.get('path') or '?'} "
+                    f"@ {left_ent.get('path') or '?'}:{left_ent.get('line') or '?'}"
+                )
+                return (
+                    f"[compare 无效自比拦截] 左右两侧目标最终解析到了同一个实体：{resolved_desc} "
+                    f"(id: {left_ent.get('id') or '?'})。\n"
+                    "  已阻止输出“差异为 0”的误导结论；其中一侧可能未进入索引（如解析失败或名称不匹配），"
+                    "请先用 `locate` 分别确认两侧实体 ID，或用 `files`/`read` 核查源码文件。"
+                )
         if first.get("mode") == "container_pair" or ("paired_functions" in first and "left" in first):
             left, right = first["left"], first["right"]
             c = first.get("counts") or {}
@@ -324,35 +545,40 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
                     f"  [差异] {pf.get('name')} ({lf.get('path')}:{lf.get('line')} ↔ {rf.get('path')}:{rf.get('line')}) "
                     f"共享={dc.get('shared', 0)} 仅左={dc.get('left_only', 0)} 仅右={dc.get('right_only', 0)}"
                 )
-                for s_item in (diff.get("shared") or [])[:6]:
-                    slots = s_item.get("slot_differences") or []
-                    if slots or s_item.get("left_only_guards") or s_item.get("right_only_guards"):
-                        slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots)
-                        out.append(f"    · 共享异槽 [{s_item['kind']}] {s_item['shape']} ({slot_txt or '守卫差异'})")
-                seen_lo: Set[Tuple[Any, str]] = set()
-                lo_shown = 0
-                for lo_item in diff.get("left_only") or []:
+                if diff.get("shared_order_changed"):
+                    out.append("    · 共享操作执行次序发生变化")
+                diff_shared_items = [
+                    (s_item, _format_shared_diff_reasons(s_item))
+                    for s_item in (diff.get("shared") or [])
+                ]
+                non_empty_shared = [(s, r_list) for s, r_list in diff_shared_items if r_list]
+                for s_item, r_list in non_empty_shared[:6]:
+                    l_op = s_item.get("left") or {}
+                    r_op = s_item.get("right") or {}
+                    coords = f"L{l_op.get('line') or '?'}({l_op.get('id') or '?'})↔L{r_op.get('line') or '?'}({r_op.get('id') or '?'})"
+                    out.append(
+                        f"    · 共享差异 {coords} [{s_item['kind']}] {s_item['shape']} ({'；'.join(r_list)})"
+                    )
+                if len(non_empty_shared) > 6:
+                    out.append(
+                        f"    · … 另有 {len(non_empty_shared) - 6} 项共享差异未展开（运行 `compare {lf.get('id')} {rf.get('id')}` 查看全部）"
+                    )
+                lo_all = diff.get("left_only") or []
+                for lo_item in lo_all[:6]:
                     src_l = (lo_item.get("source_line") or lo_item.get("label") or "").strip()
-                    key_l = (lo_item.get("line"), src_l)
-                    if key_l in seen_lo:
-                        continue
-                    seen_lo.add(key_l)
-                    out.append(f"    · 仅左 L{lo_item.get('line')} [{lo_item.get('kind')}] {src_l}")
-                    lo_shown += 1
-                    if lo_shown >= 4:
-                        break
-                seen_ro: Set[Tuple[Any, str]] = set()
-                ro_shown = 0
-                for ro_item in diff.get("right_only") or []:
+                    out.append(
+                        f"    · 仅左 L{lo_item.get('line')} [{lo_item.get('kind')}] {src_l}  (op: {lo_item.get('id') or '?'})"
+                    )
+                if len(lo_all) > 6:
+                    out.append(f"    · … 另有 {len(lo_all) - 6} 项仅左侧操作未展开")
+                ro_all = diff.get("right_only") or []
+                for ro_item in ro_all[:6]:
                     src_r = (ro_item.get("source_line") or ro_item.get("label") or "").strip()
-                    key_r = (ro_item.get("line"), src_r)
-                    if key_r in seen_ro:
-                        continue
-                    seen_ro.add(key_r)
-                    out.append(f"    · 仅右 L{ro_item.get('line')} [{ro_item.get('kind')}] {src_r}")
-                    ro_shown += 1
-                    if ro_shown >= 4:
-                        break
+                    out.append(
+                        f"    · 仅右 L{ro_item.get('line')} [{ro_item.get('kind')}] {src_r}  (op: {ro_item.get('id') or '?'})"
+                    )
+                if len(ro_all) > 6:
+                    out.append(f"    · … 另有 {len(ro_all) - 6} 项仅右侧操作未展开")
             for fn in first.get("left_only_functions") or []:
                 out.append(f"  [仅左侧函数] {fn.get('qualified') or fn.get('name')} @ {fn.get('path')}:{fn.get('line')}")
             for fn in first.get("right_only_functions") or []:
@@ -374,32 +600,44 @@ def format_indexed_text(op: str, target: str, res: Dict[str, Any], *, cli_prefix
             )
             identical_shared = 0
             for item in first.get("shared") or []:
-                slots = item.get("slot_differences") or []
-                lg = item.get("left_only_guards") or []
-                rg = item.get("right_only_guards") or []
-                if not slots and not lg and not rg:
+                reasons = _format_shared_diff_reasons(item)
+                if not reasons:
                     identical_shared += 1
                     continue
-                slot_txt = "；".join(f"{s['slot']}: {s['left']} ≠ {s['right']}" for s in slots) or "守卫条件差异"
-                out.append(f"  [共享异槽] #{item['left_position']}↔#{item['right_position']} [{item['kind']}] {item['shape']}  ({slot_txt})")
+                l_op = item.get("left") or {}
+                r_op = item.get("right") or {}
+                coords = (
+                    f"L{l_op.get('line') or '?'}({l_op.get('id') or '?'})"
+                    f"↔L{r_op.get('line') or '?'}({r_op.get('id') or '?'})"
+                )
+                out.append(
+                    f"  [共享差异] #{item.get('left_position', '?')}↔#{item.get('right_position', '?')} {coords} "
+                    f"[{item['kind']}] {item['shape']}  ({'；'.join(reasons)})"
+                )
             if identical_shared:
-                out.append(f"  （另有 {identical_shared} 项共享骨架槽位与守卫完全一致，已折叠）")
-            seen_fn_lo: Set[Tuple[Any, str]] = set()
+                out.append(f"  （另有 {identical_shared} 项共享骨架在槽位、条件、顺序、目标边与确定度上均一致，已折叠）")
             for item in first.get("left_only") or []:
                 src_l = (item.get("source_line") or item.get("label") or "").strip()
-                key_l = (item.get("line"), src_l)
-                if key_l in seen_fn_lo:
-                    continue
-                seen_fn_lo.add(key_l)
-                out.append(f"  [仅左] L{item.get('line')} [{item.get('kind')}] {src_l}")
-            seen_fn_ro: Set[Tuple[Any, str]] = set()
+                e_txt = (
+                    "  目标边: " + ", ".join(_format_edge_brief(e) for e in (item.get("edges") or []))
+                    if item.get("edges")
+                    else ""
+                )
+                g_txt = f"  条件: {item['guards']}" if item.get("guards") else ""
+                out.append(
+                    f"  [仅左] L{item.get('line')} [{item.get('kind')}] {src_l}{g_txt}{e_txt}  (op: {item.get('id') or '?'})"
+                )
             for item in first.get("right_only") or []:
                 src_r = (item.get("source_line") or item.get("label") or "").strip()
-                key_r = (item.get("line"), src_r)
-                if key_r in seen_fn_ro:
-                    continue
-                seen_fn_ro.add(key_r)
-                out.append(f"  [仅右] L{item.get('line')} [{item.get('kind')}] {src_r}")
+                e_txt = (
+                    "  目标边: " + ", ".join(_format_edge_brief(e) for e in (item.get("edges") or []))
+                    if item.get("edges")
+                    else ""
+                )
+                g_txt = f"  条件: {item['guards']}" if item.get("guards") else ""
+                out.append(
+                    f"  [仅右] L{item.get('line')} [{item.get('kind')}] {src_r}{g_txt}{e_txt}  (op: {item.get('id') or '?'})"
+                )
         else:
             for r in rows:
                 loc = f"{r.get('path') or '?'}:{r.get('line') or '?'}"
@@ -430,6 +668,8 @@ class CodeAtlasAITool:
 
     MAX_COMMANDS_PER_BATCH = 6
 
+    DEFAULT_MAX_SOURCE_CACHE_BYTES = 8 * 1024 * 1024  # 8 MiB cap to stay safe on multi-GB repos
+
     def __init__(
         self,
         root: str | Path,
@@ -439,6 +679,7 @@ class CodeAtlasAITool:
         max_read_lines: int = 45,
         default_context: int = 2,
         dedup_reads: bool = True,
+        max_source_cache_bytes: int = DEFAULT_MAX_SOURCE_CACHE_BYTES,
     ):
         self.root = Path(root).resolve()
         self.db_path = Path(db_path).resolve() if db_path else (self.root / "data" / "codeatlas.sqlite3")
@@ -447,8 +688,11 @@ class CodeAtlasAITool:
         self.max_read_lines = max(10, min(120, int(max_read_lines)))
         self.default_context = max(0, min(3, int(default_context)))
         self.dedup_reads = bool(dedup_reads)
+        self.max_source_cache_bytes = max(0, int(max_source_cache_bytes))
         self._seen_read_slices: Set[Tuple[str, int, int]] = set()
-        self._source_cache: Optional[List[Tuple[str, str]]] = None
+        self._source_cache: "OrderedDict[str, Tuple[str, int]]" = OrderedDict()
+        self._source_cache_bytes: int = 0
+        self._source_cache_complete: bool = False
 
     def execute_batch(self, commands: List[str]) -> str:
         outputs = []
@@ -512,7 +756,7 @@ class CodeAtlasAITool:
             if "=" in tok and tok.split("=", 1)[0] in (
                 "kind", "in", "module", "shape", "type", "expected_type",
                 "anchor", "anchor_entity", "anchor_path", "limit", "offset",
-                "detail_offset", "context", "peer", "force",
+                "detail_offset", "context", "peer", "force", "evidence", "no_evidence",
             ):
                 kk, vv = tok.split("=", 1)
                 kv[kk] = vv
@@ -598,7 +842,9 @@ class CodeAtlasAITool:
                 f"读局部原文请用 `read {p_part} {lo_s} {hi_s}`，查函数结构请传函数名或 `路径:单行号`。"
             )
 
-        peer = kv.get("peer") or (pos[1] if op == "compare" and len(pos) >= 2 else None)
+        raw_target = target
+        raw_peer = kv.get("peer") or (pos[1] if op == "compare" and len(pos) >= 2 else None)
+        peer = raw_peer
         target = self._resolve_shorthand_target(target, prefer_type_over_ctor=bool(op == "compare" and peer))
         if peer:
             peer = self._resolve_shorthand_target(peer, prefer_type_over_ctor=(op == "compare"))
@@ -606,6 +852,7 @@ class CodeAtlasAITool:
         if peer:
             kwargs["peer_target"] = peer
             ctx_n = 0
+            want_ev = False
         else:
             kwargs["limit"] = max(1, min(50, int(kv.get("limit") or 12)))
             kwargs["offset"] = max(0, int(kv.get("offset") or 0))
@@ -627,58 +874,104 @@ class CodeAtlasAITool:
                 kwargs["shape"] = kv["shape"]
             default_ctx = self.default_context if op in ("trace", "inspect") else 0
             ctx_n = int(kv.get("context", default_ctx))
+            want_ev = (
+                op in ("trace", "inspect")
+                and kv.get("evidence", "1") not in ("0", "false", "no")
+                and kv.get("no_evidence") not in ("1", "true", "yes")
+            )
 
         try:
-            res = query_with_context(self.store, op, target, context_lines=ctx_n, **kwargs)
+            res = query_with_context(self.store, op, target, context_lines=ctx_n, evidence=want_ev, **kwargs)
         except Exception as error:
             return f"{op} 查询失败: {error}"
         formatted = format_indexed_text(op, target, res, cli_prefix="")
+        if op == "compare" and raw_peer and formatted.startswith("[compare 无效自比拦截]"):
+            formatted = f"[compare 输入] 左侧=`{raw_target}`  右侧=`{raw_peer}`\n" + formatted
         if op == "trace":
             slot_supplement = self._string_slot_supplement(target, kv.get("kind"), res)
             if slot_supplement:
                 formatted = formatted + "\n" + slot_supplement
         return formatted
 
+    def _cache_source_if_fits(self, path: str, content: str) -> bool:
+        """Store `(content, byte_len)` in the bounded LRU cache if within budget.
+        Returns True if kept in cache, False if skipped/evicted due to byte limit.
+        """
+        if self.max_source_cache_bytes <= 0:
+            return False
+        nbytes = len(content.encode("utf-8", errors="ignore"))
+        if nbytes > self.max_source_cache_bytes:
+            return False
+        if path in self._source_cache:
+            _, old_nbytes = self._source_cache.pop(path)
+            self._source_cache_bytes -= old_nbytes
+        evicted = False
+        while self._source_cache and (self._source_cache_bytes + nbytes > self.max_source_cache_bytes):
+            _, (_, ev_bytes) = self._source_cache.popitem(last=False)
+            self._source_cache_bytes -= ev_bytes
+            evicted = True
+        self._source_cache[path] = (content, nbytes)
+        self._source_cache_bytes += nbytes
+        return not evicted
+
     def _iter_indexed_sources(self, scope_substr: str = ""):
-        """Stream `(path, content)` across ALL indexed partitions without any 500-file cap."""
+        """Stream `(path, content)` across ALL indexed partitions with a byte-bounded LRU cache.
+        Avoids loading entire multi-GB repositories into memory.
+        """
         import zlib
 
         scope_norm = (scope_substr or "").strip().casefold()
-        if self._source_cache is None:
-            loaded: List[Tuple[str, str]] = []
-            with self.store.read() as db:
-                sid = self.snapshot_id or self.store.current_snapshot_id()
-                if sid:
-                    sid_key = lookup(db, sid)
-                    if sid_key is not None:
-                        rows = db.execute(
-                            """
-                            SELECT s.value AS path, p.source AS blob
-                            FROM ca_files f
-                            JOIN ca_partition p ON p.id = f.part
-                            JOIN ca_string s ON s.id = p.path
-                            WHERE f.sid = ? AND p.source IS NOT NULL
-                            ORDER BY s.value
-                            """,
-                            (sid_key,),
-                        ).fetchall()
-                        for r in rows:
-                            path = r["path"] or ""
-                            blob = r["blob"]
-                            if not path or not blob:
-                                continue
-                            try:
-                                content = zlib.decompress(blob).decode("utf-8", errors="replace")
-                            except Exception:
-                                continue
-                            if content:
-                                loaded.append((path, content))
-            self._source_cache = loaded
+        if self._source_cache_complete:
+            for path, (content, _) in list(self._source_cache.items()):
+                if scope_norm and scope_norm not in path.casefold():
+                    continue
+                yield path, content
+            return
 
-        for path, content in self._source_cache:
-            if scope_norm and scope_norm not in path.casefold():
-                continue
-            yield path, content
+        fits_all = not scope_norm and self.max_source_cache_bytes > 0
+        with self.store.read() as db:
+            sid = self.snapshot_id or self.store.current_snapshot_id()
+            if not sid:
+                return
+            sid_key = lookup(db, sid)
+            if sid_key is None:
+                return
+            cur = db.execute(
+                """
+                SELECT s.value AS path, p.source AS blob
+                FROM ca_files f
+                JOIN ca_partition p ON p.id = f.part
+                JOIN ca_string s ON s.id = p.path
+                WHERE f.sid = ? AND p.source IS NOT NULL
+                ORDER BY s.value
+                """,
+                (sid_key,),
+            )
+            for r in cur:
+                path = r["path"] or ""
+                if not path:
+                    continue
+                if scope_norm and scope_norm not in path.casefold():
+                    continue
+                cached = self._source_cache.get(path)
+                if cached is not None:
+                    self._source_cache.move_to_end(path)
+                    yield path, cached[0]
+                    continue
+                blob = r["blob"]
+                if not blob:
+                    continue
+                try:
+                    content = zlib.decompress(blob).decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                if not content:
+                    continue
+                if not self._cache_source_if_fits(path, content):
+                    fits_all = False
+                yield path, content
+        if fits_all:
+            self._source_cache_complete = True
 
     def _string_slot_supplement(
         self,

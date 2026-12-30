@@ -23,6 +23,7 @@ _PEER_JOINS = """CROSS JOIN ca_partition p ON p.id=n.part
 class Reader:
     def __init__(self, db, sid):
         self.db=db
+        self.snapshot_id=sid
         self.sid=self.key(sid)
         self.extra_probes = 15
         self.names = {}
@@ -31,6 +32,7 @@ class Reader:
         self.text=lru_cache(1024)(partial(self._text,db))
         self.source=lru_cache(2)(partial(self._source,db))
         self.path=lru_cache(128)(partial(self._path,db))
+        self._block_cache={}
 
     def key(self,value):
         return lookup(self.db,value) or -1
@@ -49,16 +51,38 @@ class Reader:
         return db.execute('''SELECT s.value FROM ca_partition p
             JOIN ca_string s ON s.id=p.path WHERE p.id=?''',(part,)).fetchone()[0]
 
+    def _blocks(self, part):
+        from .source_blocks import blocks_present
+        return blocks_present(self.db, part)
+
+    def _window(self, part, lo, hi):
+        from .read_services import read_line_window
+        if len(self._block_cache) > 16:
+            # Keep the shared block cache byte-bounded (roughly 16 x 128 KiB).
+            for key in list(self._block_cache)[:8]:
+                self._block_cache.pop(key, None)
+        return read_line_window(self.db, part, lo, hi, block_cache=self._block_cache)
+
     def line(self,part,line):
+        if not line or line < 1:
+            return ''
+        if self._blocks(part):
+            return self._window(part, line, line).get(line, '')
         lines=self.source(part)
-        return lines[line-1] if line and 0<line<=len(lines) else ''
+        return lines[line-1] if 0<line<=len(lines) else ''
 
     def add_context(self, obj, row, radius):
         if radius:
-            lines = self.source(row['part'])
+            part = row['part']
             line = row['line'] or 0
-            obj['context'] = [dict(line=n, text=lines[n-1][:1024], is_target=n == line)
-                              for n in range(max(1, line-radius), min(len(lines), line+radius)+1)]
+            if self._blocks(part):
+                text = self._window(part, max(1, line-radius), line+radius)
+                obj['context'] = [dict(line=n, text=text.get(n, '')[:1024], is_target=n == line)
+                                  for n in sorted(text)]
+            else:
+                lines = self.source(part)
+                obj['context'] = [dict(line=n, text=lines[n-1][:1024], is_target=n == line)
+                                  for n in range(max(1, line-radius), min(len(lines), line+radius)+1)]
 
     def active(self,table,where,args=(),suffix=''):
         # The left hand index narrows by symbol/site before testing membership.
@@ -138,6 +162,43 @@ class Reader:
             earliest_end = end, start
             yield row, 'path:line'
 
+    def _shared_anchor_subjects(self, anchor_id, name_key):
+        """Compute anchor peers without a materialised ca_near table.
+
+        Equivalent to the historical two-direction caller/subject projection:
+        entities sharing an operation with the anchor, restricted to the target
+        name and the current snapshot, bounded to 32.
+        """
+        if not name_key or name_key < 0:
+            return []
+        out = []
+        seen = set()
+        try:
+            # anchor is the caller: its operation subjects
+            rows = self.db.execute("""SELECT DISTINCT u.subject FROM ca_files f
+                CROSS JOIN ca_operation o ON o.part=f.part
+                CROSS JOIN ca_use u ON u.part=o.part AND u.op=o.id
+                CROSS JOIN ca_node n ON n.part=u.part AND n.id=u.subject
+                WHERE f.sid=? AND o.caller=? AND u.subject!=? AND n.name=? LIMIT 32""",
+                (self.sid, anchor_id, anchor_id, name_key))
+            for r in rows:
+                if r[0] not in seen:
+                    seen.add(r[0]); out.append((r[0], 'shared operation'))
+            # anchor is a subject: operations using it and their callers
+            if len(out) < 32:
+                rows = self.db.execute("""SELECT DISTINCT o.caller FROM ca_files f
+                    CROSS JOIN ca_use u ON u.part=f.part
+                    CROSS JOIN ca_operation o ON o.part=u.part AND o.id=u.op
+                    CROSS JOIN ca_node n ON n.part=o.part AND n.id=o.caller
+                    WHERE f.sid=? AND u.subject=? AND o.caller!=? AND n.name=? LIMIT 32""",
+                    (self.sid, anchor_id, anchor_id, name_key))
+                for r in rows:
+                    if r[0] not in seen and len(out) < 32:
+                        seen.add(r[0]); out.append((r[0], 'shared operation'))
+        except Exception:
+            return []
+        return out
+
     def candidates(self,target,anchor,path,expected,expand):
         key=self.key(target)
         direct=self.node(key)
@@ -177,8 +238,7 @@ class Reader:
             if not base:
                 raise ValueError('unknown anchor_entity')
             path=path or self.path(base['part'])
-            preferred.extend((r[0],'shared operation') for r in self.db.execute(
-                'SELECT subject FROM ca_near WHERE sid=? AND anchor=? AND name=? LIMIT 32',(self.sid,aid,key)))
+            preferred.extend((r[0],'shared operation') for r in self._shared_anchor_subjects(aid,key))
             for e in islice(self.edge_rows(aid),32):
                 preferred.append((e['dst'] if e['src']==aid else e['src'],'direct relation'))
         if path:
@@ -315,8 +375,40 @@ class Reader:
             raise ValueError(message)
         return found[0]
 
+    def coverage_for_path(self, path):
+        from .coverage import coverage_row_for_path
+        row = coverage_row_for_path(self.db, self.snapshot_id, path)
+        if row is None:
+            return {"path": path, "state": "unknown", "gaps": [], "reason_codes": ["coverage_not_recorded"]}
+        return {"path": path, "state": row.get("state"), "gaps": list(row.get("gaps") or []),
+                "more_gaps": bool(row.get("more_gaps")),
+                "reason_codes": list(row.get("reason_codes") or [])}
+
+    def _pair_coverage_hints(self, left_info, right_info, left_ops, right_ops):
+        hints = []
+        for side, info, ops in (("left", left_info, left_ops), ("right", right_info, right_ops)):
+            state = info.get("state")
+            if state != "ok":
+                hints.append({"side": side, "path": info.get("path"), "state": state,
+                              "reason": "file_partial" if state == "partial" else
+                                        "file_failed" if state == "failed" else
+                                        "file_excluded" if state == "excluded" else
+                                        "coverage_unknown",
+                              "message": "该侧文件覆盖不完整或未知，不能据此断言行为相同。"})
+            if not ops:
+                hints.append({"side": side, "path": info.get("path"), "state": state,
+                              "reason": "no_operations",
+                              "message": "该侧未提取到操作；可能与解析/能力边界有关，不能解释为行为相同。"})
+        if not left_ops and not right_ops:
+            hints.append({"side": "both", "reason": "both_sides_no_operations",
+                          "message": "两侧均无操作，差异为空不代表行为相同。"})
+        return hints
+
     def compare_pair(self, target, peer_target):
         left, right = self.compare_target(target), self.compare_target(peer_target)
+        if left['id'] == right['id']:
+            eid = self.text(left['id'])
+            raise ValueError(f"[compare 无效自比拦截] 左右两侧目标最终解析到了同一个实体 {eid}；两端指向同一实体；请改用限定路径或不同实现进行比较 (self-compare rejected; use qualified path or a distinct implementation)")
         kind = self.text(left['kind'])
         if left['kind'] != right['kind']:
             raise ValueError('请同时指定两个函数、两个类型或两个文件')
@@ -333,7 +425,19 @@ class Reader:
             x = self.function_ops(left['id'], remaining)
             charge(len(x))
             y = self.function_ops(right['id'], remaining)
-            return dict(mode='function_pair', left=a, right=b, **compare_operations(x,y))
+            result = dict(mode='function_pair', left=a, right=b, **compare_operations(x,y))
+            left_cov = self.coverage_for_path(a.get("path") or "")
+            right_cov = self.coverage_for_path(b.get("path") or "")
+            hints = self._pair_coverage_hints(left_cov, right_cov, x, y)
+            unsupported = result.get("counts", {}).get("unsupported_left", 0) + \
+                result.get("counts", {}).get("unsupported_right", 0)
+            if unsupported:
+                hints.append({"side": "both", "reason": "unsupported_operations",
+                              "message": "存在空骨架/未支持的动态操作，已独立列出，未计入等价。"})
+            if hints:
+                result["coverage"] = {"left": left_cov, "right": right_cov, "hints": hints}
+                result["coverage_hints"] = hints
+            return result
 
         self.require_extras()
 
@@ -352,8 +456,38 @@ class Reader:
                 charge(fn['ops'])
                 yield self.entity(fn)
 
-        return compare_containers(a, b, members(left), members(right),
-                                  lambda fn: self.function_ops(self.key(fn['id'])))
+        result = compare_containers(a, b, members(left), members(right),
+                                    lambda fn: self.function_ops(self.key(fn['id'])))
+        left_cov = self.coverage_for_path(a.get("path") or "")
+        right_cov = self.coverage_for_path(b.get("path") or "")
+        hints = []
+        for side, info in (("left", left_cov), ("right", right_cov)):
+            if info.get("state") != "ok":
+                hints.append({"side": side, "path": info.get("path"), "state": info.get("state"),
+                              "reason": "file_partial" if info.get("state") == "partial" else
+                                        "file_failed" if info.get("state") == "failed" else
+                                        "file_excluded" if info.get("state") == "excluded" else
+                                        "coverage_unknown",
+                              "message": "容器所在文件覆盖不完整或未知，比较仅反映已提取结构。"})
+        for item in result.get("paired_functions") or []:
+            lcov = self.coverage_for_path((item.get("left_function") or {}).get("path") or "")
+            rcov = self.coverage_for_path((item.get("right_function") or {}).get("path") or "")
+            pair_hints = []
+            if lcov.get("state") != "ok" or rcov.get("state") != "ok":
+                pair_hints.append({"reason": "member_file_coverage_incomplete",
+                                   "left_state": lcov.get("state"), "right_state": rcov.get("state"),
+                                   "message": "成员所在文件覆盖不完整，差异不足时不能视为相同。"})
+            diff = item.get("diff") or {}
+            if diff.get("counts", {}).get("left") == 0 and diff.get("counts", {}).get("right") == 0:
+                pair_hints.append({"reason": "both_members_no_operations",
+                                   "message": "配对成员两侧均无操作，不能解释为行为相同。"})
+            if pair_hints:
+                item["coverage_hints"] = pair_hints
+                hints.extend(dict(h, side="pair", name=item.get("name")) for h in pair_hints)
+        if hints:
+            result["coverage"] = {"left": left_cov, "right": right_cov, "hints": hints}
+            result["coverage_hints"] = hints
+        return result
 
     def function_ops(self, eid, budget=4096):
         rows=[]
@@ -369,7 +503,7 @@ class Reader:
             rows.append(item)
         return rows
 
-    def read(self,op,target,anchor_entity,anchor_path,expected_type,limit,offset,detail_offset,kind,module,shape,peer_target,context_lines=0):
+    def read(self,op,target,anchor_entity,anchor_path,expected_type,limit,offset,detail_offset,kind,module,shape,peer_target,context_lines=0,evidence=False):
         if peer_target is not None:
             if op!='compare' or any((kind,module,shape,offset,detail_offset,anchor_entity,anchor_path,expected_type)):
                 raise ValueError('双目标对照不接受筛选、锚点或分页偏移')
@@ -380,10 +514,14 @@ class Reader:
                 obj=self.site(site)
                 self.add_context(obj, site, context_lines)
                 obj['edges'],obj['more_edges']=self.edges(site['id'],detail_offset,limit)
+                if evidence:
+                    from .evidence import attach_evidence_pairs
+                    attach_evidence_pairs(self,[(site,obj)])
                 return [obj],False
         it=self.candidates(target,anchor_entity,anchor_path,expected_type,op=='locate')
         page=list(islice(it,offset,offset+limit+1))
         output=[]
+        request_ev_pairs=[]
         for ent,reason in page[:limit]:
             eid=ent['id']
             row=dict(self.entity(ent),matched_by=reason)
@@ -446,5 +584,12 @@ class Reader:
                 if op=='trace':
                     self.add_context(obj, hit, context_lines)
                 row['operations'].append(obj)
+                if evidence:
+                    request_ev_pairs.append((hit,obj))
             row['more_operations']=len(items)>limit
+        if evidence and request_ev_pairs:
+            # One shared 131072-byte budget across every row and operation of
+            # this request; evidence markers reserve the inspect continuation.
+            from .evidence import attach_evidence_pairs
+            attach_evidence_pairs(self, request_ev_pairs)
         return output,len(page)>limit

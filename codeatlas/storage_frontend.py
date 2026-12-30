@@ -312,6 +312,11 @@ def build_storage_evidence(snapshot: Dict[str, Any], source_programs: List[Dict[
         path = sp.get("path") or getattr(program, "path", "")
         if program is None:
             continue
+        # Storage/alias evidence is the Python value-provider protocol; C struct
+        # pointers and other languages keep their own (unknown/conservative)
+        # semantics and must not be evaluated through Python alias assumptions.
+        if getattr(program, "language", "python") != "python":
+            continue
         for name, fn in program.functions.items():
             funcs.append((sp, program, path, name, fn))
     # A bare short name matching several source units is ambiguous; never

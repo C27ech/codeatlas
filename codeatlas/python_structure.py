@@ -196,8 +196,11 @@ file is never imported, compiled or executed.  Everything returned here is a
 from __future__ import annotations
 
 import ast
+import gc
 import os
 import posixpath
+import sys
+import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 __all__ = ["analyze_file", "resolve_import_targets", "resolve_call_candidates"]
@@ -294,6 +297,51 @@ def _param(arg: ast.arg, kind: str) -> Dict[str, Any]:
     }
 
 
+def _risky_fstring_node(node: ast.JoinedStr, wanted: Sequence[type]) -> bool:
+    """Whether one f-string has unreliable inner positions for Python <3.12."""
+    formatted = [sub for sub in ast.walk(node)
+                 if isinstance(sub, ast.FormattedValue)]
+    if not formatted:
+        return False
+    risky = bool(node.end_lineno and node.lineno
+                 and node.end_lineno > node.lineno)
+    if not risky:
+        for value in formatted:
+            if value.conversion not in (-1, None) or value.format_spec is not None:
+                risky = True
+                break
+            for sub in ast.walk(value):
+                if sub is not value and isinstance(sub, ast.JoinedStr):
+                    risky = True
+                    break
+            if risky:
+                break
+    if not risky:
+        return False
+    return wanted is None or any(isinstance(sub, tuple(wanted))
+                                 for sub in ast.walk(node))
+
+
+def _has_risky_fstrings(tree: ast.AST, wanted: Sequence[type]) -> bool:
+    """Detect f-strings whose inner node positions are unreliable on Python <3.12.
+
+    CPython 3.9 reports bogus ``lineno``/``col_offset`` values for expressions
+    inside f-strings that use a conversion (``!r``), a format spec, debug ``=``
+    or span multiple lines.  Affected files are re-analysed under Python 3.12 so
+    call sites and operations keep exact source positions.  ``wanted`` limits
+    detection to node types the caller actually reports (for example only
+    ``ast.Call`` for the pure structure layer).
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr) and _risky_fstring_node(node, wanted):
+            return True
+    return False
+
+
+class _RiskyFStringCall(Exception):
+    """Internal signal: host analysis found a risky f-string with a call."""
+
+
 # ---------------------------------------------------------------------------
 # Analyzer
 # ---------------------------------------------------------------------------
@@ -301,10 +349,12 @@ def _param(arg: ast.arg, kind: str) -> Dict[str, Any]:
 class _Analyzer:
     """Stateful single-file AST walk (one instance per analyze_file call)."""
 
-    def __init__(self, path: str, text: str, tree: ast.Module):
+    def __init__(self, path: str, text: str, tree: ast.Module,
+                 *, detect_risky_fstring_call: bool = False):
         self.path = path
         self.text = text
         self.tree = tree
+        self.detect_risky_fstring_call = bool(detect_risky_fstring_call)
 
         self.functions: List[Dict[str, Any]] = []
         self.calls: List[Dict[str, Any]] = []
@@ -347,6 +397,9 @@ class _Analyzer:
     def _walk(self, node: Optional[ast.AST]) -> None:
         if node is None:
             return
+        if (self.detect_risky_fstring_call and type(node) is ast.JoinedStr
+                and _risky_fstring_node(node, (ast.Call,))):
+            raise _RiskyFStringCall()
         # These cannot contain definitions, imports or nested calls. Attribute
         # chains may still start with a call, so continue at their base.
         while type(node) is ast.Attribute:
@@ -597,13 +650,162 @@ def _empty_info(path: str, line_count: int) -> Dict[str, Any]:
     }
 
 
-def analyze_file(path: str, text: str) -> Dict[str, Any]:
+def _analyze_tree(path: str, source: str, tree: ast.Module,
+                  line_count: int, *,
+                  detect_risky_fstring_call: bool = False) -> Dict[str, Any]:
+    """Build the public result from an already parsed ``ast.Module``.
+
+    Private helper shared with :mod:`codeatlas.python_syntax`, which analyses
+    the same tree for structural operations without re-running this walk.
+    The returned mapping is exactly the public ``analyze_file`` shape.
+    """
+    info = _empty_info(path, line_count)
+    analyzer = _Analyzer(path, source, tree,
+                         detect_risky_fstring_call=detect_risky_fstring_call)
+    analyzer.walk()
+    info.update({
+        "ok": True,
+        "error": None,
+        "functions": analyzer.functions,
+        "calls": analyzer.calls,
+        "imports": analyzer.imports,
+        "classes": analyzer.classes,
+        "top_level": analyzer.top_level,
+        "exports": analyzer.exports,
+        "duplicate_keys": analyzer.duplicate_keys,
+        "duplicate_class_keys": analyzer.duplicate_class_keys,
+    })
+    return info
+
+
+def _compat_structure(path: str, text: str, line_count: int,
+                      original_message: str) -> Optional[Dict[str, Any]]:
+    """Try the isolated Python 3.12 backend for source the host cannot parse.
+
+    Returns the child result on success, a clear error mapping when the
+    compatibility interpreter is unavailable, and ``None`` when no bridge is
+    appropriate (host >= 3.12 or already inside a compatibility child).
+    """
+    try:
+        from . import python_compat
+    except Exception:  # pragma: no cover - import of our own module failed
+        return None
+    if not python_compat.should_try_compat_for_syntax_error():
+        return None
+    try:
+        result = python_compat.structure_info(path, text)
+    except python_compat.CompatError as error:
+        info = _empty_info(path, line_count)
+        info["error"] = "%s [compatibility backend: %s]" % (
+            original_message or "SyntaxError", error)
+        return info
+    if not isinstance(result, dict):
+        info = _empty_info(path, line_count)
+        info["error"] = "%s [compatibility backend returned no structure]" % (
+            original_message or "SyntaxError")
+        return info
+    base = _empty_info(path, line_count)
+    for key, default in base.items():
+        if key not in result:
+            result[key] = default
+    return result
+
+
+def _attach_recovery_stubs(info: Dict[str, Any], source: str, path: str,
+                          removed: List[Dict[str, Any]]) -> None:
+    try:
+        from . import python_recovery
+    except Exception:
+        return
+    existing_keys = {str(f.get("key")) for f in info.get("functions") or []}
+    for rem in removed:
+        stub = python_recovery.valid_removed_stub(source, rem, path, existing_keys)
+        if not stub:
+            continue
+        existing_keys.add(stub["key"])
+        if stub["class_key"]:
+            for cls in info.get("classes") or []:
+                if cls.get("key") == stub["class_key"]:
+                    cls.setdefault("method_keys", []).append(stub["key"])
+                    break
+        info.setdefault("functions", []).append(stub)
+        info["functions"].sort(key=lambda f: (f["span"]["start_line"], f["span"]["start_col"]))
+        if not stub["parent_key"] and not stub["class_name"]:
+            info.setdefault("top_level", []).append({
+                "kind": "function", "name": stub["name"], "key": stub["key"],
+                "qualname": stub["qualname"], "line": stub["line"]})
+            info["top_level"].sort(key=lambda item: (item.get("line") or 0, item.get("key") or ""))
+            if not stub["name"].startswith("_") and stub["name"] not in info.get("exports", []):
+                info.setdefault("exports", []).append(stub["name"])
+
+
+def _recovered_structure(path: str, text: str, source: str,
+                          line_count: int) -> Optional[Dict[str, Any]]:
+    """Try local block recovery; return partial structure info when trusted
+    declarations/calls survive, otherwise None."""
+    try:
+        from . import python_recovery
+    except Exception:
+        return None
+    tree, gaps, removed = python_recovery.recover_tree(source, path)
+    if tree is None:
+        return None
+    info = _analyze_tree(path, source, tree, line_count)
+    # Preserve valid declarations whose bodies could not be parsed ("declared
+    # but body unreadable") without inventing any operations for them.
+    _attach_recovery_stubs(info, source, path, removed)
+    if not info.get("functions") and not info.get("classes") and not info.get("calls"):
+        return None
+    info.update({
+        "partial": True,
+        "syntax_state": "partial",
+        "syntax_gaps": list(gaps),
+        "recovery_gaps": list(gaps),
+        "removed_blocks": list(removed),
+    })
+    return info
+
+
+def _host_structure(path, source, line_count):
+    """Return local results, or the AST needed after a risky f-string."""
+    # The temporary AST is acyclic. Collecting while it is live promotes
+    # thousands of short-lived objects and repeatedly scans long-lived
+    # project data. Defer cyclic GC for one local parse/walk only. Never
+    # change another thread's policy or hold it across recovery or IPC.
+    defer = (len(source) >= 4096 and sys.implementation.name == "cpython"
+             and gc.isenabled() and threading.active_count() == 1)
+    if defer:
+        gc.disable()
+    try:
+        tree = ast.parse(source, filename=path or "<unknown>")
+        try:
+            result = _analyze_tree(path, source, tree, line_count,
+                                   detect_risky_fstring_call=sys.version_info[:2] < (3, 12))
+        except _RiskyFStringCall:
+            return None, tree
+        del tree
+        return result, None
+    finally:
+        if defer:
+            gc.enable()
+
+
+def analyze_file(path: str, text: str, *,
+                 include_operations: bool = False) -> Dict[str, Any]:
     """Extract syntax-level functions, calls and imports from Python source.
 
     Never raises for malformed Python: a syntax/parse error produces
     ``ok=False`` and a non-empty ``error`` message with empty result lists.
     The text is only parsed with :func:`ast.parse`.
+
+    When ``include_operations=True`` this delegates to
+    :func:`codeatlas.python_syntax.analyze_file` and additionally returns the
+    ``operations`` mapping (calls/reads/writes/branches with guards).  The
+    default result keeps the exact historical key set.
     """
+    if include_operations:
+        from . import python_syntax
+        return python_syntax.analyze_file(path, text)
     if isinstance(path, os.PathLike):
         path = os.fspath(path)
     elif path is None:
@@ -621,8 +823,25 @@ def analyze_file(path: str, text: str) -> Dict[str, Any]:
     # it, so drop it for parsing.  (Offsets on line 1 then ignore the BOM.)
     source = text[1:] if text.startswith("\ufeff") else text
     try:
-        tree = ast.parse(source, filename=path or "<unknown>")
-    except (SyntaxError, ValueError, TypeError, RecursionError) as exc:
+        result, tree = _host_structure(path, source, line_count)
+    except SyntaxError as exc:
+        message = str(exc).strip()
+        # Python 3.9 (and other pre-3.12 hosts) cannot parse match/case or
+        # newer syntax.  Retry under a local Python 3.12 in an isolated child
+        # process; the analysed file is only ever supplied as text.
+        compat = _compat_structure(path, text, line_count, message)
+        if compat is not None and compat.get("ok"):
+            return compat
+        # A local syntax error inside one block (for example one damaged
+        # function body) should not discard independent declarations.
+        recovered = _recovered_structure(path, text, source, line_count)
+        if recovered is not None:
+            return recovered
+        if compat is not None:
+            return compat
+        info["error"] = message or type(exc).__name__
+        return info
+    except (ValueError, TypeError, RecursionError) as exc:
         message = str(exc).strip()
         info["error"] = message or type(exc).__name__
         return info
@@ -630,21 +849,21 @@ def analyze_file(path: str, text: str) -> Dict[str, Any]:
         info["error"] = "MemoryError while parsing"
         return info
 
-    analyzer = _Analyzer(path, source, tree)
-    analyzer.walk()
-    info.update({
-        "ok": True,
-        "error": None,
-        "functions": analyzer.functions,
-        "calls": analyzer.calls,
-        "imports": analyzer.imports,
-        "classes": analyzer.classes,
-        "top_level": analyzer.top_level,
-        "exports": analyzer.exports,
-        "duplicate_keys": analyzer.duplicate_keys,
-        "duplicate_class_keys": analyzer.duplicate_class_keys,
-    })
-    return info
+    if result is not None:
+        return result
+    # Only risky pre-3.12 f-string calls need a compatibility parse.
+    try:
+        from . import python_compat
+        if python_compat.should_try_compat_for_syntax_error():
+            result = python_compat.structure_info(path, text)
+            if isinstance(result, dict):
+                for key, default in _empty_info(path, line_count).items():
+                    result.setdefault(key, default)
+                return result
+    except Exception:
+        # Preserve usable host results if the compatibility backend is absent.
+        pass
+    return _analyze_tree(path, source, tree, line_count)
 
 
 # ---------------------------------------------------------------------------

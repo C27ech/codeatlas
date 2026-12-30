@@ -13,6 +13,12 @@ DEFAULT_EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
                          "data", "web", "codeatlas", "tests", "scripts", "docs", "工程框架",
                          "fixtures"}
 SELECTED_ROLES = {"source", "ir", "assembly"}
+# Dependency/build/hidden trees are never traversed for coverage statistics;
+# default-excluded source-adjacent directories (scripts/docs/...) are counted
+# as explicit excluded inputs so denominators stay reviewable without reading
+# or analysing their contents.
+PRUNED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "data"}
+ENUMERABLE_EXCLUDED_DIRS = DEFAULT_EXCLUDED_DIRS - PRUNED_DIRS
 
 
 def fingerprint(path: Path):
@@ -39,6 +45,46 @@ def _walk(root: Path, excluded_dirs: Optional[Iterable[str]] = None) -> List[str
     return sorted(out)
 
 
+def _coverage_walk(root: Path, names: Iterable[str]):
+    """Enumerate non-pruned files plus explicit default-excluded inputs.
+
+    Returns (all_entries, pruned_roots).  Each entry is (rel, excluded_rule).
+    Hidden/dependency/build roots are pruned without traversal, so they are
+    reported as pruned_roots with inventory_complete=False rather than guessed.
+    """
+    pruned = []
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        if rel_dir == ".":
+            rel_dir = ""
+        keep = []
+        for d in sorted(dirnames):
+            rel = (rel_dir + "/" + d).lstrip("/")
+            full = Path(dirpath) / d
+            if d in PRUNED_DIRS or d.startswith("."):
+                pruned.append({"path": rel, "rule": "pruned_dependency_build_or_hidden",
+                               "traversed": False})
+                continue
+            if full.is_symlink():
+                pruned.append({"path": rel, "rule": "symlink_directory_not_followed",
+                               "traversed": False})
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        top = rel_dir.split("/", 1)[0] if rel_dir else ""
+        excluded_rule = None
+        if top in DEFAULT_EXCLUDED_DIRS or rel_dir in DEFAULT_EXCLUDED_DIRS:
+            excluded_rule = "excluded_dir:" + (top or rel_dir)
+        elif any(part in DEFAULT_EXCLUDED_DIRS for part in rel_dir.split("/") if part):
+            hit = next(part for part in rel_dir.split("/") if part in DEFAULT_EXCLUDED_DIRS)
+            excluded_rule = "excluded_dir:" + hit
+        for fn in sorted(filenames):
+            rel = (rel_dir + "/" + fn).lstrip("/")
+            out.append((rel, excluded_rule))
+    return out, pruned
+
+
 def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None,
                     config_path: Optional[str] = None,
                     excluded_dirs: Optional[Iterable[str]] = None,
@@ -62,14 +108,28 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
                 config = loaded
         except (OSError, ValueError):
             config = {}
-    paths = _walk(rootp, excluded_dirs)
+    # Coverage denominator: list non-pruned files on disk (including files in
+    # source-adjacent default-excluded dirs, which remain excluded), then add
+    # explicitly included/configured paths.  Pruned dependency trees are only
+    # recorded by rule, never scanned for a pseudo-precise count.
+    walked, pruned_roots = _coverage_walk(rootp, include or [])
+    if excluded_dirs is not None:
+        selected_dirs = set(DEFAULT_EXCLUDED_DIRS) - set(excluded_dirs)
+        walked = [(rel, None if not any(part in selected_dirs for part in rel.split("/")[:-1])
+                   else "excluded_dir:" + next(part for part in rel.split("/")[:-1] if part in selected_dirs))
+                  for rel, _rule in walked]
+        pruned_roots = []
+    rule_by_path = {rel: rule for rel, rule in walked}
+    paths = [rel for rel, _rule in walked]
+    forced_paths = set()
     if include:
         inc = [str(p).replace("\\", "/") for p in include]
         for p in inc:
-            if p not in paths and (rootp / p).exists():
+            if p not in rule_by_path and (rootp / p).exists():
                 paths.append(p)
+                rule_by_path[p] = None
+            forced_paths.add(p)
         paths = sorted(dict.fromkeys(paths))
-    selected_by_config: Optional[set] = None
     cfg_sources = config.get("sources")
     cfg_assembly = config.get("assembly_files") or []
     # Config-selected inputs may live inside default-excluded directories
@@ -81,8 +141,9 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
             if not rel:
                 continue
             rel = str(rel).replace("\\", "/")
-            if (rootp / rel).is_file() and rel not in paths:
+            if (rootp / rel).is_file() and rel not in rule_by_path:
                 paths.append(rel)
+                rule_by_path[rel] = None
         paths = sorted(dict.fromkeys(paths))
     if include:
         selected_scope = set(str(p).replace("\\", "/") for p in include)
@@ -117,17 +178,44 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
         if suffix == ".json":
             role = "ir" if looks_like_ir(full.name, data[:400]) else "document"
         supported = role in SELECTED_ROLES and readable
+        excluded_dir_reason = rule_by_path.get(rel)
         if selected_scope is not None:
             selected = rel in selected_scope and supported
         else:
-            selected = supported
+            selected = supported and not excluded_dir_reason and rel not in forced_paths or (
+                selected_scope is None and rel in forced_paths and supported)
+        if not readable:
+            exclusion = {"stage": "inventory", "code": "unreadable_input",
+                         "reason": "file_unreadable", "rule": "attempted fingerprint failed"}
+            input_state = "excluded"
+        elif selected:
+            exclusion = None
+            input_state = "selected"
+        elif excluded_dir_reason:
+            exclusion = {"stage": "inventory", "code": "excluded_dir",
+                         "reason": excluded_dir_reason, "rule": "DEFAULT_EXCLUDED_DIRS"}
+            input_state = "excluded"
+        elif not supported:
+            is_language = role not in SELECTED_ROLES
+            exclusion = {"stage": "inventory",
+                         "code": "unsupported_language" if is_language else "unsupported_role",
+                         "reason": ("unsupported_language:" + (suffix or role)) if is_language else ("unsupported_role:" + role),
+                         "rule": "role_or_language_registry"}
+            input_state = "excluded"
+        else:
+            exclusion = {"stage": "inventory", "code": "not_selected",
+                         "reason": ("not_selected_config" if selected_scope is not None else "not_selected"),
+                         "rule": "explicit_scope"}
+            input_state = "excluded"
         entry = {
             "path_id": "input:" + rel, "path": rel,
             "content_id": "sha256:" + digest, "hash": digest, "length": length,
             "role": role, "build_refs": ([Path(rel).stem] if role == "assembly" else []),
             "selected": bool(selected),
-            "input_state": ("selected" if selected else
-                            ("unsupported" if not supported else "not_selected")),
+            "excluded": not bool(selected),
+            "exclusion": exclusion,
+            "exclusion_reason": exclusion.get("reason") if exclusion else None,
+            "input_state": input_state,
             "analysis_state": "pending" if selected else "not_applicable",
             "diagnostic_refs": [] if readable else ["unreadable"],
         }
@@ -160,6 +248,7 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
         processed = min(offset + len(chunk_paths), len(selected_entries))
         remaining = max(0, len(selected_entries) - processed)
         next_offset = processed
+    excluded_entries = [e for e in entries if not e["selected"]]
     inv = {
         "schema": "inventory-1",
         "workspace": str(rootp),
@@ -167,8 +256,14 @@ def build_inventory(root: str | Path, *, include: Optional[Sequence[str]] = None
                   "selected_count": len(selected_entries),
                   "total_paths": len(entries)},
         "entries": entries,
+        "discovered": len(entries),
+        "selected": len(selected_entries),
+        "excluded": len(excluded_entries),
+        "pruned_roots": pruned_roots,
+        "inventory_complete": not pruned_roots,
         "counts": {
             "total": len(entries), "selected": len(selected_entries),
+            "excluded": len(excluded_entries),
             "processed": processed, "remaining": remaining,
             "deferred": remaining,
             "by_role": {r: sum(1 for e in entries if e["role"] == r)

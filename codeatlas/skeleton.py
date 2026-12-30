@@ -199,7 +199,28 @@ def _operation(op):
         return _parse(text.strip().removesuffix(';') if assignment else text, python, assignment)
 
     if kind == 'branch':
-        return parse(op['test'])
+        control = op.get('control')
+        if not control:
+            return parse(op['test'])
+        if not isinstance(control, dict) or control.get('uncertain_reason'):
+            raise ValueError
+        head = control['kind']
+        if head == 'for' and control.get('condition_absent'):
+            return ('for', ('absent',))
+        test = parse(op['test'])
+        if head in ('while', 'do', 'for', 'foreach', 'for_in'):
+            return (head, test)
+        if head != 'switch' or len(control['labels']) > 128:
+            raise ValueError
+        labels = []
+        for item in control['labels']:
+            if item['kind'] == 'default':
+                labels.append(('default',))
+            elif item['kind'] == 'case':
+                labels.append(('case', parse(item['text'])))
+            else:
+                raise ValueError
+        return ('switch', test, *labels)
     if kind == 'call':
         args = op.get('args', [])
         if not isinstance(args, (tuple, list)) or len(args) > 128:

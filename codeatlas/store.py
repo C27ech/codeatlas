@@ -194,6 +194,13 @@ class Store:
         # any transaction or current-pointer move.  Historical snapshots stay
         # readable through the legacy projection; current-version material
         # must recompute cleanly from its source/operations.
+        # Lazy local-evidence metadata is publication input only: it is never
+        # part of raw_json or the snapshot proof.  Shallow-copy so callers can
+        # still reuse/retry the same snapshot dict.
+        local_meta = raw.get("_local_flow") if isinstance(raw, dict) else None
+        if local_meta is not None:
+            raw = dict(raw)
+            raw.pop("_local_flow", None)
         from .proof_finalize import proof_snapshot_validation_errors
         proof_errors = proof_snapshot_validation_errors(raw, deep=True)
         if proof_errors:
@@ -221,7 +228,7 @@ class Store:
                  raw.get("parent_id"), raw.get("created_at"), raw.get("published_at"), raw.get("source_hash"),
                  snapshot_pages.encode(conn, raw)),
             )
-            relational.publish(conn, raw)
+            relational.publish(conn, raw, local_meta=local_meta)
             summary = {key: raw.get(key) for key in ("stats", "rebuild")}
             conn.execute("INSERT INTO snapshot_headers(snapshot_id,summary_json) VALUES(?,?)",
                          (raw["id"], json.dumps(summary, ensure_ascii=False)))
@@ -233,6 +240,85 @@ class Store:
     def publish_workspace(self, **options):
         from .stream_build import stream
         return stream(self, **options)
+
+    def index_coverage(self, *, snapshot_id=None, path=None, limit=50, offset=0):
+        """Return per-input coverage for a snapshot from indexed tables only."""
+        from . import coverage as coverage_mod
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer in 1..100")
+        if type(offset) is not int or offset < 0 or offset >= 2**63:
+            raise ValueError("offset must be a nonnegative SQLite integer")
+        if path is not None and (not isinstance(path, str) or not path):
+            raise ValueError("path must be a nonempty repository-relative path")
+        if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id):
+            raise ValueError("snapshot_id must be nonempty text")
+        with self.read() as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if snapshot_id is None:
+                row = db.execute("SELECT current_snapshot_id FROM project_state WHERE project_id=?",
+                                 (self.project_id,)).fetchone()
+                sid = row[0] if row else None
+            else:
+                sid = snapshot_id
+            if not sid:
+                raise ValueError("snapshot not indexed; rebuild before querying")
+            exists = db.execute("SELECT 1 FROM snapshots WHERE id=? AND project_id=?",
+                                (sid, self.project_id)).fetchone()
+            if not exists:
+                raise ValueError("snapshot not found for this project")
+            meta = coverage_mod.load_snapshot_meta(db, sid)
+            if meta is None:
+                null_summary = {k: None for k in
+                                ("discovered", "selected", "excluded", "ok", "partial", "failed")}
+                out = {
+                    "version": coverage_mod.COVERAGE_VERSION, "snapshot": sid,
+                    "status": "unknown", "summary": null_summary,
+                    "rows": [], "page": {"complete": True, "next_offset": None},
+                    "reason_codes": ["coverage_not_recorded"],
+                    "message": "此快照未记录覆盖资料，请重新发布以生成覆盖信息（republish required）",
+                }
+                if path is not None:
+                    out["requested_path"] = path
+                return out
+            rows, more = coverage_mod.coverage_rows_page(db, sid, path=path,
+                                                         limit=limit, offset=offset)
+            result = {
+                "version": coverage_mod.COVERAGE_VERSION,
+                "snapshot": sid,
+                "status": "ok",
+                "summary": meta["summary"],
+                "rows": rows,
+                "page": {"complete": not more,
+                         "next_offset": offset + limit if more else None},
+                "inventory_complete": meta["inventory_complete"],
+                "pruned_roots": meta["pruned_roots"],
+            }
+            if path is not None:
+                existing = coverage_mod.coverage_row_for_path(db, sid, path)
+                if existing is None:
+                    result["reason_codes"] = ["path_not_in_inventory"]
+                    result["requested_path"] = path
+            return result
+
+    def read_indexed_lines(self, path, start, end, *, snapshot_id=None, annotate=False):
+        """Read a bounded closed line range from indexed partitions only."""
+        from .read_services import read_indexed_lines_impl
+        return read_indexed_lines_impl(self, path, start, end,
+                                       snapshot_id=snapshot_id, annotate=annotate)
+
+    def iter_indexed_paths(self, *, snapshot_id=None, scope=""):
+        """Yield indexed non-directory paths in stable order without reading source."""
+        from .read_services import iter_indexed_paths_generator
+        return iter_indexed_paths_generator(self, snapshot_id=snapshot_id, scope=scope)
+
+    def search_indexed_text(self, pattern, *, snapshot_id=None, scope="",
+                            mode="literal", limit=18, offset=0, cursor=None):
+        """Search source lines in indexed partitions without full snapshot reads."""
+        from .read_services import search_indexed_text_impl
+        return search_indexed_text_impl(self, pattern, snapshot_id=snapshot_id,
+                                        scope=scope, mode=mode, limit=limit, offset=offset,
+                                        cursor=cursor)
 
     def query_indexed(self, op, target, *, snapshot_id=None, **options):
         with self.read() as db:
@@ -253,7 +339,7 @@ class Store:
             args=req.get('args')
             if (envelope or set(req)-{'v','op','snapshot','args'} or not isinstance(args,dict)
                     or 'target' not in args or set(args)-{'target','anchor_entity','anchor_path',
-                         'expected_type','kind','module','limit','offset','detail_offset','shape','peer_target','context_lines'}):
+                         'expected_type','kind','module','limit','offset','detail_offset','shape','peer_target','context_lines','evidence'}):
                 return query_api._err(None,'invalid_query','不支持的范围、权限或参数',req)
             try:
                 return self.query_indexed(op,snapshot_id=sid,**args)

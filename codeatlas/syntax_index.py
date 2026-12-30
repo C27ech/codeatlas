@@ -594,6 +594,18 @@ def link_syntax(programs: dict[str, ProgramModel], *, catalog=None, symbols=None
                             basis = "shadowed"
                             break
                 typ = local_types.get(receiver, receiver)
+                if not js and receiver and receiver not in local_types and receiver not in ("", "this"):
+                    # C#: a bare field used as a receiver (`helper.Twice()`) carries
+                    # its declared field type even though it is not a local.
+                    cls_model = p.types.get(fn.class_name) if fn.class_name else None
+                    if cls_model is None and fn.class_name:
+                        cls_model = next((t for name, t in p.types.items()
+                                          if name.split(".")[-1] == fn.class_name.split(".")[-1]), None)
+                    if cls_model is not None:
+                        for fld in cls_model.fields:
+                            if fld.name == receiver and fld.type_name:
+                                typ = fld.type_name
+                                break
                 if not js and typ:
                     # Generic/local annotations and qualified names all map to
                     # their declared type symbol for catalog lookup.
@@ -647,7 +659,7 @@ def syntax_report(p, key, assertions_enabled):
     fn = p.functions[key]
     info = p.extra["syntax"][key]
     groups = {"calls": [], "reads": [], "writes": [], "branches": []}
-    for site in info["sites"]:
+    for site in list(info["sites"]) + list(info.get("controls") or []):
         group = "branches" if site["category"] == "branch" else site["category"] + "s"
         groups[group].append(copy.deepcopy(site))
     counts = {k: len(v) for k, v in groups.items()}
@@ -681,7 +693,8 @@ def publish_syntax(builder, program, results, file_id):
                 scope = dict(entry=key, build_id=None, context="syntactic", caller_path=path)
                 op = dict(id=oid, kind=kind, entity_id=caller, function=key, path=path, file_id=file_id,
                           language=program.language, span=site["span"], line=line, col=col,
-                          op_key=site["op_key"], condition=guards, strength="candidate", evidence_ids=[],
+                          op_key=site["op_key"], condition=guards, guard_details=site.get("guard_details"),
+                          strength="candidate", evidence_ids=[],
                           callee_name=None, callee_entity=None, targets=[], target_closure="open",
                           call_kind=None, result=None, effect=False, args=[], arg_origins=[], param_map={},
                           binding_scope=scope, address=None, address_hex=None, build_id=None, location=None,
@@ -708,6 +721,8 @@ def publish_syntax(builder, program, results, file_id):
                 elif kind == "branch":
                     op.update(label="条件分支 · " + site["test"], test=site["test"], value=site["test"],
                               branch_kind=site["kind"], detail="源代码中的分支，未判断路径是否可达。")
+                    if site.get("control") is not None:
+                        op["control"] = site["control"]
                 else:
                     fid = site["field_entity"]
                     label = ("读取 " if kind == "read" else "写入 ") + site["display"]

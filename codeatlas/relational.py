@@ -33,8 +33,12 @@ def dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
-def publish(db, raw):
-    partitions.publish_full(db,raw,VERSION)
+def publish(db, raw, local_meta=None):
+    from .coverage import persist_coverage
+    partitions.publish_full(db,raw,VERSION,local_meta=local_meta)
+    coverage = raw.get('coverage')
+    if isinstance(coverage, dict) and coverage.get('version'):
+        persist_coverage(db, raw['id'], coverage)
     _inspection_material(db,raw)
 
 
@@ -103,12 +107,16 @@ def _inspection_material(db,raw):
 
 def query(db, project, sid, op, target, *, anchor_entity=None, anchor_path=None,
           expected_type=None, limit=12, offset=0, detail_offset=0, kind=None, module=None, shape=None,
-          peer_target=None, context_lines: int = 0):
+          peer_target=None, context_lines: int = 0, evidence: bool = False):
     """Resolve a bounded page of identities, then read only their local evidence."""
     if op not in ('locate','inspect','trace','compare') or not isinstance(target,str) or not target:
         raise ValueError('invalid indexed operation or target')
     if type(context_lines) is not int or not 0 <= context_lines <= 3:
         raise ValueError('context_lines must be an integer in 0..3')
+    if type(evidence) is not bool:
+        raise ValueError('evidence must be a boolean')
+    if evidence and op not in ('trace', 'inspect'):
+        raise ValueError('evidence=True is only supported for trace and inspect')
     if (type(limit) is not int or not 1 <= limit <= 100 or
             any(type(x) is not int or not 0 <= x < 2**63 for x in (offset, detail_offset))):
         raise ValueError('limit must be 1..100 and offset nonnegative')
@@ -124,9 +132,23 @@ def query(db, project, sid, op, target, *, anchor_entity=None, anchor_path=None,
     result = dict(snapshot=sid,version=VERSION,op=op,status='ok',rows=[],
                   coverage={'indexed':True,'closed':False},page={})
 
-    rows,more=Reader(db,sid).read(op,target,anchor_entity,anchor_path,expected_type,limit,offset,
-                                  detail_offset,kind,module,shape,peer_target,context_lines)
+    reader = Reader(db,sid)
+    reader.project_id = project
+    rows,more=reader.read(op,target,anchor_entity,anchor_path,expected_type,limit,offset,
+                                  detail_offset,kind,module,shape,peer_target,context_lines,evidence)
     result.update(rows=rows,page={'complete':not more,'next_offset':offset+limit if more else None})
+    if getattr(reader, 'evidence_default', None):
+        result['evidence_default'] = reader.evidence_default
+    try:
+        from .coverage import analysis_for_query
+        result['coverage']['analysis'] = analysis_for_query(
+            db, sid, project, op, target, rows, peer_target, reader)
+    except Exception:
+        # Coverage explanations must never break the existing query contract;
+        # an unexpected failure degrades to an explicit unknown state.
+        result['coverage']['analysis'] = {
+            'state': 'unknown', 'scope': 'snapshot',
+            'reason_codes': ['coverage_analysis_unavailable']}
     return result
 
 
